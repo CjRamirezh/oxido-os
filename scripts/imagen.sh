@@ -6,9 +6,12 @@
 #                                  (reemplaza TWRP; pide confirmación; verifica antes y después)
 #   scripts/imagen.sh restaurar    devuelve la recuperación original desde respaldo/recovery.img
 #   scripts/imagen.sh estado       dice qué hay ahora en la partición de recuperación
+#   scripts/imagen.sh rescatar     con la tablet en MODO DESCARGA: devuelve la recuperación original
+#                                  (para cuando no arranca nada y adb no responde)
 #
 # LineageOS no se toca: vive en la partición de arranque normal. Con Óxido OS instalado,
-# «adb reboot recovery» (o Volumen arriba + Encendido al encender) arranca Óxido OS.
+# Encendido + Volumen arriba (con el cable USB puesto) arranca Óxido OS. «adb reboot recovery»
+# también, pero deja guardada la orden: con una imagen que no arranca, la tablet queda en ciclo.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ADB=(adb ${SERIE:+-s "$SERIE"})
@@ -62,7 +65,7 @@ case "${1:-}" in
     read -r -p "Escribe SI (en mayúsculas) para continuar: " respuesta
     [ "$respuesta" = "SI" ] || { echo "Cancelado."; exit 1; }
     escribir "$IMAGEN"
-    echo "Listo. Para arrancar Óxido OS: adb reboot recovery"
+    echo "Listo. Para arrancar Óxido OS: con el cable USB puesto, Encendido + Volumen arriba hasta el logo."
     ;;
   restaurar)
     [ -f "$RESPALDO" ] || { echo "Falta $RESPALDO." >&2; exit 1; }
@@ -70,6 +73,17 @@ case "${1:-}" in
     read -r -p "Devolver la recuperación original (TWRP). Escribe SI para continuar: " respuesta
     [ "$respuesta" = "SI" ] || { echo "Cancelado."; exit 1; }
     escribir "$RESPALDO"
+    ;;
+  rescatar)
+    # Modo descarga: Encendido + Volumen abajo hasta que la pantalla se apague; ahí Volumen arriba +
+    # Volumen abajo; y Volumen arriba para continuar. No hay adb: se escribe con Heimdall.
+    [ -f "$RESPALDO" ] || { echo "Falta $RESPALDO." >&2; exit 1; }
+    HEIMDALL="$(command -v heimdall || true)"
+    [ -n "$HEIMDALL" ] || HEIMDALL="$HOME/Android/heimdall/raiz/usr/bin/heimdall"
+    [ -x "$HEIMDALL" ] || { echo "Falta Heimdall (paquete heimdall-flash)." >&2; exit 1; }
+    "$HEIMDALL" detect || { echo "No veo la tablet en modo descarga." >&2; exit 1; }
+    "$HEIMDALL" flash --RECOVERY "$RESPALDO"
+    echo "Listo: la tablet reinicia en TWRP; ahí, Reboot › System."
     ;;
   estado)
     comprobar_tablet
@@ -81,5 +95,5 @@ case "${1:-}" in
       echo "En la partición de recuperación hay otra cosa (ni el respaldo ni la imagen actual)."
     fi
     ;;
-  *) sed -n 2,11p "$0" ;;
+  *) sed -n 2,14p "$0" ;;
 esac

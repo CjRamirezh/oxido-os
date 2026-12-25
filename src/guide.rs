@@ -83,27 +83,29 @@ puede hacer en la tablet sin tocar su arranque, encerrando el programa en una ca
         body: "La tablet arranca imágenes 'Android boot image'. La de Óxido OS lleva el mismo kernel que ya usa tu \
 tablet (sale del respaldo) y, como disco de inicio, un solo programa: Óxido OS con el nombre /init.\n\nVa en la \
 partición de recuperación, no en la de arranque: el arranque normal de esta tablet ignora el disco de inicio, y \
-además así LineageOS queda intacto. Encender normal = LineageOS; encender en modo recuperación = Óxido OS.",
-        code: Some("PERFIL=imagen scripts/directo.sh compilar\nscripts/imagen.py respaldo/recovery.img dist/oxido-directo dist/oxido-recuperacion.img"),
+además así LineageOS queda intacto. Encender normal = LineageOS; encender en modo recuperación = Óxido OS.\n\nEl disco de inicio va comprimido con xz porque el cargador de arranque de esta tablet solo le deja unos 16 MB: con 19 MB llegó cortado y la tablet quedó reiniciándose sin parar.",
+        code: Some("scripts/imagen.sh construir    # compila y arma dist/oxido-recuperacion.img"),
         warning: None,
     },
     Step {
         title: "Instálala y arranca en Óxido OS",
         body: "Este paso sí escribe en la tablet: reemplaza TWRP por Óxido OS en la partición de recuperación. Hazlo \
-mirando la pantalla, con el respaldo del paso 2 en el PC. Después, 'adb reboot recovery' (o encender con Volumen \
-arriba + Encendido) arranca Óxido OS sin Android.\n\nDentro de Óxido OS, el panel rápido tiene 'Reiniciar en \
-Android' y 'Apagar tablet'. Si la pantalla táctil no respondiera, Volumen + y Volumen − juntos dos segundos \
-reinician hacia Android.",
-        code: Some("scripts/imagen.sh instalar     # pide confirmación; verifica antes y después\nadb reboot recovery"),
-        warning: Some("Pierdes TWRP mientras Óxido OS esté en esa partición (se restaura con el paso siguiente). Aún no se ha probado en tu tablet: la primera vez puede no arrancar; en ese caso, mantén Encendido + Volumen abajo unos 10 segundos para reiniciar hacia LineageOS."),
+mirando la pantalla, con el respaldo del paso 2 en el PC. Después, con el cable USB conectado al PC, mantén \
+Encendido + Volumen arriba hasta que aparezca el logo: arranca Óxido OS sin Android.\n\nDentro de Óxido OS, el \
+panel rápido tiene 'Reiniciar en Android' y 'Apagar tablet'. Si la pantalla táctil no respondiera, Volumen + y \
+Volumen − juntos dos segundos reinician hacia Android.\n\nProbado en esta tablet el 25-12-2026: Óxido OS partió \
+como primer programa a los 4 segundos de arrancar el kernel.",
+        code: Some("scripts/imagen.sh instalar     # pide confirmación; verifica antes y después\n# luego, en la tablet: Encendido + Volumen arriba"),
+        warning: Some("Pierdes TWRP mientras Óxido OS esté en esa partición (se restaura con el paso siguiente). 'adb reboot recovery' también arranca Óxido OS, pero deja guardada la orden de entrar a recuperación: con una imagen que no arranca, la tablet queda reiniciándose sin parar hasta rescatarla por el modo descarga."),
     },
     Step {
         title: "Cómo volver a LineageOS",
         body: "LineageOS nunca se toca: está en su partición y arranca con un encendido normal. Para recuperar TWRP, \
-escribe de vuelta el respaldo de la partición de recuperación desde LineageOS.\n\nSi algo más se rompiera, el modo \
-descarga (Volumen arriba + Volumen abajo al conectar el USB) permite escribir cualquier partición con Odin o \
-Heimdall. Mientras el modo descarga funcione, la tablet se puede recuperar.",
-        code: Some("scripts/imagen.sh restaurar    # devuelve TWRP desde respaldo/recovery.img\n# o a mano:\nadb root && adb push respaldo/recovery.img /data/local/tmp/\nadb shell dd if=/data/local/tmp/recovery.img of=/dev/block/by-name/recovery"),
+escribe de vuelta el respaldo de la partición de recuperación desde LineageOS.\n\nSi la tablet quedara \
+reiniciándose sin parar, entra al modo descarga: Encendido + Volumen abajo hasta que la pantalla se apague, ahí \
+Volumen arriba + Volumen abajo, y Volumen arriba para continuar. Desde el PC, Heimdall escribe la recuperación \
+original. Así se rescató esta tablet el 25-12-2026. Mientras el modo descarga funcione, la tablet se puede recuperar.",
+        code: Some("scripts/imagen.sh restaurar    # devuelve TWRP desde respaldo/recovery.img\nscripts/imagen.sh rescatar     # lo mismo, con la tablet en modo descarga"),
         warning: None,
     },
 ];

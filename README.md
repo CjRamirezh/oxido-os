@@ -17,33 +17,34 @@ PDFCraft, Música y Gestor de apps) son las mismas en los cuatro casos.
 
 Comprobado en la tablet real (25-12-2026, SM-T510 con LineageOS 21 de 32 bits):
 
+- **Óxido OS arrancando solo, sin Android**, desde la partición de recuperación: el kernel lo pone
+  a correr como proceso 1 a los 4,4 segundos de partir. En la primera sesión corrió 8 minutos con
+  uso real (táctil, apps), sin errores en el registro del kernel, y «Reiniciar en Android» devolvió
+  LineageOS. Lo vio una persona en la pantalla y quedó en el registro del kernel y en el del sistema.
 - La app de Android: pantalla completa con el chip gráfico (Mali-G71, Vulkan), táctil, PDFCraft
   abriendo y dibujando PDF, Música sonando, batería/memoria/brillo reales, lista y apertura de
   las apps de Android, y vuelta con el botón Inicio. Está puesta como pantalla de inicio.
-- Sin Android (detenido de verdad: sin su motor de apps, su servidor de sistema ni su compositor
-  de pantalla): el kernel aceptó y envió al panel las imágenes de Óxido OS; toques por el
-  dispositivo táctil del kernel, capturas del propio programa, la app Monitor mostrando el uso
-  real de cada núcleo y los programas vivos, apagar y encender el panel, y la hora local correcta.
-  Con Monitor animando: 8,7 ms por fotograma. Al terminar, Android vuelve a levantarse solo.
-- El ensayo «como init» encerrado en una carpeta vacía: monta `/dev`, `/proc`, `/sys` y su disco
-  de datos (la partición `cache`) y guarda ahí su estado.
+- Sin Android y sin reiniciar (Android detenido de verdad): pantalla, táctil con el dedo, botones,
+  la app Monitor con el uso real de cada núcleo, dormir y despertar el panel, y la hora local.
+  Los colores se comprobaron a ojo con `--prueba-pantalla`. Con Monitor animando: 8,7 ms por
+  fotograma. Al terminar, Android vuelve a levantarse solo.
+- El ensayo «como init» encerrado en una carpeta vacía, tanto bajo Android como dentro de TWRP
+  (donde Android nunca corrió): monta `/dev`, `/proc`, `/sys` y su disco de datos (la partición
+  `cache`), guarda ahí su estado y deja su registro en `registro.txt`.
 
 No comprobado:
 
-- **Nadie ha mirado la pantalla física en el modo sin Android.** Todo lo anterior se verificó por
-  capturas del programa y por el registro del kernel. El orden de los colores se confirmó por dos
-  fuentes (el formato que usa Android y el que usa TWRP en este panel), pero falta el ojo humano:
-  `scripts/directo.sh correr 15 --prueba-pantalla` muestra barras que deben verse, de izquierda a
-  derecha: blanco, amarillo, celeste, verde, magenta, rojo, azul, negro.
-- **La imagen de arranque no se ha instalado ni arrancado en la tablet.** Está armada
-  (`dist/oxido-recuperacion.img`) y su arranque se ensayó en el emulador, pero no en el equipo.
-- En el modo sin Android no hay sonido ni manejo del Wi-Fi (se ve si hay conexión, nada más).
+- Sin Android no hay sonido ni manejo del Wi-Fi (se ve si hay conexión, nada más).
+- «Apagar tablet» desde Óxido OS, y que Óxido OS borre la orden de arranque que deja
+  `adb reboot recovery` (está hecho y probado en el emulador, no en la tablet).
+- Sesiones largas: consumo de batería, temperatura y memoria con el sistema corriendo por horas.
 
 ## Requisitos (ya instalados en este PC, en la carpeta personal)
 
 - Rust con los objetivos `armv7-linux-androideabi`, `aarch64-linux-android` y `x86_64-linux-android`.
 - SDK y NDK de Android en `~/Android/Sdk`, y un JDK (solo para la única clase Java de la app).
 - QEMU y un kernel para el emulador en `~/Android/qemu`.
+- Heimdall en `~/Android/heimdall` (solo para rescatar la tablet por el modo descarga).
 - El código de PDFCraft en `externos/pdfcraft` (carpeta o enlace). Es un proyecto aparte que no viene en este
   repositorio; de ahí salen el motor y el dibujante de PDF.
 
@@ -97,12 +98,30 @@ scripts/imagen.sh construir        # arma dist/oxido-recuperacion.img
 scripts/imagen.sh estado           # qué hay hoy en la partición de recuperación (solo lee)
 scripts/imagen.sh instalar         # ESCRIBE en la tablet (pide confirmación)
 scripts/imagen.sh restaurar        # devuelve TWRP desde respaldo/recovery.img
+scripts/imagen.sh rescatar         # lo mismo con la tablet en modo descarga (si no arranca nada)
 ```
 
 La imagen va en la partición de **recuperación**, no en la de arranque, por dos razones: el
 arranque normal de esta tablet ignora el disco de inicio (`skip_initramfs`), y así LineageOS queda
-intacto. Encender normal = LineageOS; `adb reboot recovery` = Óxido OS. Dentro, el panel rápido
-ofrece «Reiniciar en Android» y «Apagar tablet».
+intacto. Encender normal = LineageOS; encender en modo recuperación = Óxido OS. Dentro, el panel
+rápido ofrece «Reiniciar en Android» y «Apagar tablet».
+
+Para arrancar Óxido OS, con el cable USB conectado al PC, se mantiene **Encendido + Volumen
+arriba** hasta que aparezca el logo. Así no queda nada guardado: si la imagen fallara, el siguiente
+encendido va a LineageOS. `adb reboot recovery` también sirve, pero deja en la partición `misc` la
+orden de arrancar en recuperación; Óxido OS la borra al partir, pero si la imagen no llega a
+arrancar, la tablet queda reiniciándose sin parar (aviso de cargador desbloqueado, logo, y de nuevo).
+
+Dos cosas que costó aprender (ver el historial de git del 25-12-2026):
+
+- **El disco de inicio no puede pasar de unos 16 MB.** El cargador de arranque lo pone en
+  `0x89000000` y lo que sigue queda encima. Con 19 MB llegó cortado: el kernel anotó
+  «uncompression error» y se cayó al segundo. Por eso va comprimido con xz (12 MB) y
+  `scripts/imagen.py` se niega a armar uno más grande que el de la recuperación original.
+- **Del ciclo de reinicios se sale por el modo descarga**: Encendido + Volumen abajo hasta que la
+  pantalla se apague, ahí Volumen arriba + Volumen abajo, y Volumen arriba para continuar. Con la
+  tablet en ese modo, `scripts/imagen.sh rescatar` devuelve la recuperación original (TWRP) con
+  Heimdall. El registro del kernel de los arranques fallidos queda en `/proc/last_kmsg`.
 
 El respaldo de las particiones de arranque está en `respaldo/` (no va en git), con sus sumas en
 `respaldo/SHA256SUMS`.
