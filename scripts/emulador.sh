@@ -15,6 +15,8 @@ cd "$(dirname "$0")/.."
 Q="$HOME/Android/qemu"
 QEMU="$Q/raiz/usr/bin/qemu-system-x86_64"
 export LD_LIBRARY_PATH="$Q/raiz/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+# La ventana del emulador es un módulo aparte: hay que decirle dónde quedó.
+export QEMU_MODULE_DIR="$Q/raiz/usr/lib/x86_64-linux-gnu/qemu"
 KERNEL="$(ls "$Q"/raiz/boot/vmlinuz-* | sort -V | tail -1)"
 VERSION="${KERNEL##*/vmlinuz-}"
 MODULOS="/lib/modules/$VERSION/kernel"
