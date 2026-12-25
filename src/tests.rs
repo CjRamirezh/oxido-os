@@ -1,0 +1,568 @@
+//! Pruebas que usan Óxido OS como una persona usaría la tablet:
+//! pantalla de 1920×1200 píxeles a densidad 1,5 (1280×800 puntos), toques y
+//! deslizamientos con el dedo (eventos táctiles + puntero, como los manda la
+//! pantalla táctil real), teclado para escribir y nada de atajos internos para
+//! abrir apps: todo se hace tocando lo que se ve en pantalla.
+
+use super::*;
+use egui::{accesskit::Role, Event, Key, PointerButton, TouchDeviceId, TouchId, TouchPhase};
+use egui_kittest::{kittest::Queryable, Harness};
+
+const LANDSCAPE: [f32; 2] = [1280.0, 800.0];
+const PORTRAIT: [f32; 2] = [800.0, 1280.0];
+
+fn tablet_with(app: OsApp, size: [f32; 2]) -> Harness<'static, OsApp> {
+    Harness::builder()
+        .with_size(vec2(size[0], size[1]))
+        .with_pixels_per_point(1.5) // densidad real de la SM-T510
+        .with_step_dt(1.0 / 60.0)
+        .with_context_setup(apply_style)
+        .build_ui_state(|ui, app: &mut OsApp| app.frame(ui), app)
+}
+
+/// Carpeta de datos nueva y vacía para cada prueba (como una tablet recién estrenada).
+fn fresh_dir() -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join("datos-de-prueba")
+        .join(format!("{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+fn fresh_app() -> OsApp {
+    let mut app = OsApp::create_in(None, fresh_dir());
+    // Las pruebas no hacen sonar los altavoces: el tiempo de la canción avanza en silencio.
+    app.music.audio_off = true;
+    app
+}
+
+/// Tablet ya en el escritorio (como tras desbloquear).
+fn tablet(size: [f32; 2]) -> Harness<'static, OsApp> {
+    let mut app = fresh_app();
+    app.phase = Phase::Desktop;
+    let mut h = tablet_with(app, size);
+    h.run_steps(3);
+    h
+}
+
+fn touch(h: &Harness<'static, OsApp>, phase: TouchPhase, pos: Pos2) {
+    h.event(Event::Touch { device_id: TouchDeviceId(1), id: TouchId(0), phase, pos, force: Some(0.4) });
+}
+
+/// Un toque con el dedo: lo mismo que envía la pantalla táctil (toque + puntero emulado).
+fn tap_at(h: &mut Harness<'static, OsApp>, pos: Pos2) {
+    touch(h, TouchPhase::Start, pos);
+    h.event(Event::PointerMoved(pos));
+    h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Default::default() });
+    h.step();
+    touch(h, TouchPhase::End, pos);
+    h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: Default::default() });
+    h.event(Event::PointerGone);
+    h.step();
+    h.step();
+}
+
+/// Toca lo que en pantalla tenga ese nombre.
+fn tap(h: &mut Harness<'static, OsApp>, label: &str) {
+    let r = h.get_by_label(label).rect();
+    tap_at(h, r.center());
+}
+
+/// Deslizar el dedo de `a` a `b` en varios pasos, como un gesto real.
+fn swipe(h: &mut Harness<'static, OsApp>, a: Pos2, b: Pos2, steps: usize) {
+    touch(h, TouchPhase::Start, a);
+    h.event(Event::PointerMoved(a));
+    h.event(Event::PointerButton { pos: a, button: PointerButton::Primary, pressed: true, modifiers: Default::default() });
+    h.step();
+    for i in 1..=steps {
+        let p = a + (b - a) * (i as f32 / steps as f32);
+        touch(h, TouchPhase::Move, p);
+        h.event(Event::PointerMoved(p));
+        h.step();
+    }
+    touch(h, TouchPhase::End, b);
+    h.event(Event::PointerButton { pos: b, button: PointerButton::Primary, pressed: false, modifiers: Default::default() });
+    h.event(Event::PointerGone);
+    h.step();
+    h.step();
+}
+
+fn type_line(h: &mut Harness<'static, OsApp>, text: &str) {
+    h.event(Event::Text(text.to_string()));
+    h.step();
+    h.key_press(Key::Enter);
+    h.step();
+    h.step();
+}
+
+// ------------------------------------------------------------------
+
+#[test]
+fn enciende_arranca_y_se_desbloquea_deslizando() {
+    let mut h = tablet_with(fresh_app(), LANDSCAPE);
+    h.run_steps(30);
+    assert!(matches!(h.state().phase, Phase::Boot(_)), "debe empezar en la pantalla de arranque");
+    // El arranque dura unos 4,4 s.
+    h.run_steps(60 * 5);
+    assert!(h.state().phase == Phase::Lock, "tras arrancar debe mostrar la pantalla de bloqueo");
+    // Un deslizamiento corto no desbloquea.
+    swipe(&mut h, pos2(640.0, 600.0), pos2(640.0, 560.0), 6);
+    assert!(h.state().phase == Phase::Lock, "un gesto corto no debe desbloquear");
+    // Deslizar hacia arriba desbloquea.
+    swipe(&mut h, pos2(640.0, 650.0), pos2(640.0, 300.0), 20);
+    assert!(h.state().phase == Phase::Desktop, "deslizar hacia arriba debe desbloquear");
+}
+
+#[test]
+fn cada_app_se_abre_tocando_su_icono_y_vuelve_con_inicio() {
+    let mut h = tablet(LANDSCAPE);
+    for id in AppId::ALL {
+        tap(&mut h, id.name());
+        assert_eq!(h.state().current, Some(id), "tocar «{}» debe abrirla", id.name());
+        tap(&mut h, "Inicio");
+        assert_eq!(h.state().current, None, "Inicio debe volver al escritorio desde {}", id.name());
+    }
+    assert_eq!(h.state().open.len(), AppId::ALL.len(), "todas quedan en recientes");
+}
+
+#[test]
+fn el_dock_abre_apps() {
+    let mut h = tablet(LANDSCAPE);
+    tap(&mut h, "Dock Archivos");
+    assert_eq!(h.state().current, Some(AppId::Files));
+}
+
+#[test]
+fn recientes_cambia_y_cierra_apps() {
+    let mut h = tablet(LANDSCAPE);
+    tap(&mut h, "Notas");
+    tap(&mut h, "Inicio");
+    tap(&mut h, "Archivos");
+    tap(&mut h, "Recientes");
+    assert!(h.state().show_recents);
+    tap(&mut h, "Reciente Notas");
+    assert_eq!(h.state().current, Some(AppId::Notes));
+    tap(&mut h, "Recientes");
+    tap(&mut h, "Cerrar Archivos");
+    assert!(!h.state().open.contains(&AppId::Files));
+    tap(&mut h, "Cerrar todo");
+    assert!(h.state().open.is_empty() && h.state().current.is_none());
+}
+
+#[test]
+fn botones_de_la_ventana_minimizar_y_cerrar() {
+    let mut h = tablet(LANDSCAPE);
+    tap(&mut h, "Calculadora");
+    tap(&mut h, "Minimizar app");
+    assert_eq!(h.state().current, None);
+    assert!(h.state().open.contains(&AppId::Calc), "minimizar la deja abierta");
+    tap(&mut h, "Calculadora");
+    tap(&mut h, "Cerrar app");
+    assert!(!h.state().open.contains(&AppId::Calc), "cerrar la quita de recientes");
+}
+
+#[test]
+fn panel_rapido_cambia_ajustes_y_se_cierra() {
+    let mut h = tablet(LANDSCAPE);
+    tap(&mut h, "Panel rápido");
+    assert!(h.state().quick_panel);
+    let dark = h.state().settings.dark;
+    tap(&mut h, "Modo oscuro");
+    assert_ne!(h.state().settings.dark, dark);
+    tap(&mut h, "Modo avión");
+    assert!(h.state().settings.airplane);
+    tap(&mut h, "Modo avión");
+    // Tocar fuera del panel lo cierra.
+    tap_at(&mut h, pos2(640.0, 700.0));
+    assert!(!h.state().quick_panel);
+}
+
+#[test]
+fn terminal_con_comandos_reales() {
+    let mut h = tablet(LANDSCAPE);
+    tap(&mut h, "Terminal");
+    type_line(&mut h, "mkdir proyectos");
+    type_line(&mut h, "cd proyectos");
+    type_line(&mut h, "echo hola tablet > saludo.txt");
+    type_line(&mut h, "cat saludo.txt");
+    type_line(&mut h, "pwd");
+    {
+        let s = h.state();
+        assert!(s.fs.is_dir("/home/usuario/proyectos"));
+        assert_eq!(s.fs.read("/home/usuario/proyectos/saludo.txt").map(String::as_str), Some("hola tablet"));
+        assert!(s.term.lines.iter().any(|l| l == "hola tablet"), "cat debe mostrar el contenido");
+        assert!(s.term.lines.iter().any(|l| l == "/home/usuario/proyectos"));
+    }
+    type_line(&mut h, "comando_que_no_existe");
+    assert!(h.state().term.lines.last().unwrap().contains("comando no encontrado"));
+    type_line(&mut h, "abrir dibujo");
+    assert_eq!(h.state().current, Some(AppId::Paint));
+}
+
+#[test]
+fn terminal_bloquear_y_reiniciar() {
+    let mut h = tablet(LANDSCAPE);
+    tap(&mut h, "Terminal");
+    type_line(&mut h, "bloquear");
+    assert!(h.state().phase == Phase::Lock);
+    tap(&mut h, "Desbloquear");
+    assert!(h.state().phase == Phase::Desktop);
+    assert_eq!(h.state().current, Some(AppId::Terminal), "al desbloquear sigue la app abierta");
+    h.state_mut().term_focus = true;
+    h.step();
+    type_line(&mut h, "reiniciar");
+    assert!(matches!(h.state().phase, Phase::Boot(_)));
+    assert!(h.state().open.is_empty());
+}
+
+#[test]
+fn dibujar_con_el_dedo_y_deshacer() {
+    let mut h = tablet(LANDSCAPE);
+    tap(&mut h, "Dibujo");
+    let c = h.get_by_label("Lienzo").rect();
+    swipe(&mut h, c.left_center() + vec2(80.0, 0.0), c.center() + vec2(100.0, 120.0), 25);
+    swipe(&mut h, c.center() - vec2(0.0, 150.0), c.center() + vec2(0.0, 150.0), 25);
+    {
+        let s = &h.state().paint.strokes;
+        assert_eq!(s.len(), 2, "cada trazo con el dedo es un trazo");
+        assert!(s.iter().all(|t| t.points.len() >= 10), "los trazos deben seguir el dedo");
+        assert!(s.iter().flat_map(|t| &t.points).all(|p| c.contains(*p)), "nada se dibuja fuera del lienzo");
+    }
+    tap(&mut h, "Deshacer");
+    assert_eq!(h.state().paint.strokes.len(), 1);
+    tap(&mut h, "Borrar todo");
+    assert!(h.state().paint.strokes.is_empty());
+}
+
+#[test]
+fn calculadora_a_toques() {
+    let mut h = tablet(LANDSCAPE);
+    tap(&mut h, "Calculadora");
+    for k in ["1", "2", "×", "3", "="] {
+        tap(&mut h, k);
+    }
+    assert_eq!(h.state().calc.display, "36");
+    for k in ["C", "7", ",", "5", "+", "2", ",", "5", "="] {
+        tap(&mut h, k);
+    }
+    assert_eq!(h.state().calc.display, "10");
+    for k in ["C", "9", "÷", "0", "="] {
+        tap(&mut h, k);
+    }
+    assert_eq!(h.state().calc.display, "Error", "dividir entre cero no debe colgar la app");
+    for k in ["C", "1", "0", "÷", "4", "="] {
+        tap(&mut h, k);
+    }
+    assert_eq!(h.state().calc.display, "2,5");
+}
+
+#[test]
+fn archivos_navegar_editar_y_volver_atras() {
+    let mut h = tablet(LANDSCAPE);
+    tap(&mut h, "Archivos");
+    tap(&mut h, "Documentos");
+    assert_eq!(h.state().files.cwd, "/home/usuario/Documentos");
+    tap(&mut h, "ideas.txt");
+    assert_eq!(h.state().files.open.as_deref(), Some("/home/usuario/Documentos/ideas.txt"));
+    // Escribir en el editor: tocar el texto y teclear.
+    let editor = h.get_by_role(Role::MultilineTextInput).rect();
+    tap_at(&mut h, editor.center());
+    h.key_press(Key::End);
+    h.event(Event::Text("\n- Probado en la tablet".into()));
+    h.step();
+    tap(&mut h, "Guardar");
+    assert!(h.state().fs.read("/home/usuario/Documentos/ideas.txt").unwrap().contains("Probado en la tablet"));
+    // Atrás: cierra el archivo, luego sube de carpeta, luego sale de la app.
+    tap(&mut h, "Atrás");
+    assert!(h.state().files.open.is_none());
+    tap(&mut h, "Atrás");
+    assert_eq!(h.state().files.cwd, "/home/usuario");
+}
+
+#[test]
+fn notas_crear_y_escribir() {
+    let mut h = tablet(LANDSCAPE);
+    tap(&mut h, "Notas");
+    let before = h.state().notes.len();
+    tap(&mut h, "+  Nueva nota");
+    assert_eq!(h.state().notes.len(), before + 1);
+    let title = h.get_by_role(Role::TextInput).rect();
+    tap_at(&mut h, title.center());
+    h.event(Event::Text("Prueba real".into()));
+    h.step();
+    assert_eq!(h.state().notes[0].title, "Prueba real");
+}
+
+#[test]
+fn ajustes_muestran_el_estado_real_de_la_tablet() {
+    let mut h = tablet(LANDSCAPE);
+    tap(&mut h, "Ajustes");
+    tap(&mut h, "Acerca de la tablet");
+    let _ = h.get_by_label("Galaxy Tab A 10.1 (2019) · SM-T510 (solo Wi-Fi)");
+    let _ = h.get_by_label("Bootloader desbloqueado · LineageOS instalado");
+    tap(&mut h, "Fondo de pantalla");
+    let _ = h.get_by_label("Océano");
+}
+
+#[test]
+fn guia_parte_de_la_tablet_ya_desbloqueada() {
+    let mut h = tablet(LANDSCAPE);
+    tap(&mut h, "Guía tablet");
+    let s = h.state();
+    assert!(s.guide_done[2] && s.guide_done[3], "desbloqueo OEM y bootloader vienen hechos");
+    assert_eq!(s.guide_step, 1, "empieza por guardar LineageOS");
+    tap(&mut h, "Marcar como hecho");
+    assert!(h.state().guide_done[1]);
+    assert_eq!(h.state().guide_step, 2);
+    tap(&mut h, "Cómo volver a LineageOS");
+    assert_eq!(h.state().guide_step, 9);
+}
+
+/// Comprueba que nada se sale de la pantalla ni se pisa, en horizontal y en vertical.
+fn check_home_layout(size: [f32; 2]) {
+    let h = tablet(size);
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(size[0], size[1]));
+    let note = h.get_by_label("Widget de notas").rect();
+    let mut rects = vec![("Widget de notas".to_string(), note)];
+    for id in AppId::ALL {
+        rects.push((id.name().to_string(), h.get_by_label(id.name()).rect()));
+    }
+    for id in [AppId::Files, AppId::Pdf, AppId::Notes, AppId::Terminal, AppId::Store] {
+        let n = format!("Dock {}", id.name());
+        rects.push((n.clone(), h.get_by_label(&n).rect()));
+    }
+    for (name, r) in &rects {
+        assert!(screen.contains_rect(*r), "{name} se sale de la pantalla {size:?}: {r:?}");
+    }
+    for (i, (a, ra)) in rects.iter().enumerate() {
+        for (b, rb) in rects.iter().skip(i + 1) {
+            let overlap = ra.intersect(*rb);
+            assert!(
+                !overlap.is_positive() || overlap.area() < 1.0,
+                "{a} {ra:?} y {b} {rb:?} se pisan en {size:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn escritorio_cabe_en_horizontal() {
+    check_home_layout(LANDSCAPE);
+}
+
+#[test]
+fn escritorio_cabe_en_vertical() {
+    check_home_layout(PORTRAIT);
+}
+
+#[test]
+fn todas_las_apps_se_dibujan_en_ambas_orientaciones() {
+    for size in [LANDSCAPE, PORTRAIT] {
+        for id in AppId::ALL {
+            let mut app = fresh_app();
+            app.phase = Phase::Desktop;
+            app.open_app(id);
+            let mut h = tablet_with(app, size);
+            // Si falta algún símbolo de la fuente, la prueba falla (como se vería un cuadrado vacío).
+            h.run_steps(10);
+            let _ = h.get_by_label("Cerrar app");
+        }
+    }
+}
+
+#[test]
+fn bateria_baja_con_el_uso_y_el_ahorro_la_alarga() {
+    let mut a = tablet(LANDSCAPE);
+    let mut b = tablet(LANDSCAPE);
+    b.state_mut().settings.saver = true;
+    let (sa, sb) = (a.state().battery, b.state().battery);
+    a.run_steps(600);
+    b.run_steps(600);
+    let da = sa - a.state().battery;
+    let db = sb - b.state().battery;
+    assert!(da > 0.0 && db > 0.0, "la batería debe bajar con el tiempo");
+    assert!(db < da, "el ahorro de energía debe gastar menos");
+}
+
+// ---------- sistema de archivos y terminal sin interfaz ----------
+
+#[test]
+fn rutas_relativas_y_protegidas() {
+    use shell::Vfs;
+    assert_eq!(Vfs::resolve("/home/usuario", "../usuario/./Documentos"), "/home/usuario/Documentos");
+    assert_eq!(Vfs::resolve("/sistema", "~"), "/home/usuario");
+    assert_eq!(Vfs::resolve("/", ".."), "/");
+    let mut fs = Vfs::new();
+    assert!(fs.remove("/sistema").is_err(), "las carpetas del sistema están protegidas");
+    assert!(fs.write("/no/existe.txt", "x").is_err());
+    fs.mkdir("/home/usuario/a").unwrap();
+    fs.write("/home/usuario/a/b.txt", "x").unwrap();
+    fs.remove("/home/usuario/a").unwrap();
+    assert!(!fs.exists("/home/usuario/a/b.txt"), "borrar una carpeta borra su contenido");
+}
+
+/// En la tablet no habrá fuentes de emoji del PC: todo texto del sistema debe
+/// poder dibujarse solo con las fuentes que lleva la app.
+#[test]
+fn todos_los_textos_se_dibujan_sin_fuentes_del_sistema() {
+    let sources = [include_str!("main.rs"), include_str!("apps.rs"), include_str!("guide.rs"), include_str!("shell.rs"), include_str!("pdfapp.rs"), include_str!("store.rs"), include_str!("music.rs")];
+    let chars: std::collections::BTreeSet<char> = sources.iter().flat_map(|s| s.chars()).filter(|c| !c.is_ascii()).collect();
+    let missing = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let m2 = missing.clone();
+    let mut h = Harness::builder().build_ui(move |ui| {
+        let mut out = m2.lock().unwrap();
+        out.clear();
+        for c in &chars {
+            if !ui.fonts_mut(|f| f.has_glyph(&FontId::proportional(14.0), *c)) {
+                out.push(*c);
+            }
+        }
+    });
+    h.run_steps(1);
+    assert!(missing.lock().unwrap().is_empty(), "faltan símbolos en las fuentes: {}", missing.lock().unwrap());
+}
+
+// ---------- teclado en pantalla ----------
+
+/// Escribe tocando las teclas del teclado en pantalla, letra a letra.
+fn type_on_screen(h: &mut Harness<'static, OsApp>, text: &str) {
+    for c in text.chars() {
+        let label = match c {
+            ' ' => "Tecla espacio".to_string(),
+            '\n' => "Tecla intro".to_string(),
+            c => format!("Tecla {c}"),
+        };
+        if c.is_ascii_digit() && h.query_by_label(&label).is_none() {
+            tap(h, "Tecla números");
+        }
+        if c.is_alphabetic() && h.query_by_label(&label).is_none() {
+            tap(h, "Tecla letras");
+        }
+        tap(h, &label);
+    }
+}
+
+#[test]
+fn teclado_aparece_al_tocar_un_campo_y_escribe() {
+    let mut h = tablet(LANDSCAPE);
+    tap(&mut h, "Notas");
+    assert!(h.query_by_label("Tecla q").is_none(), "sin campo tocado no hay teclado");
+    tap(&mut h, "+  Nueva nota");
+    let title = h.get_by_role(Role::TextInput).rect();
+    tap_at(&mut h, title.center());
+    assert!(h.state().kb.visible(), "tocar un campo abre el teclado");
+    // Mayúscula de un solo uso, luego minúsculas.
+    tap(&mut h, "Tecla mayúsculas");
+    type_on_screen(&mut h, "mi diseno");
+    // Quitar las dos últimas letras y escribirlas con ñ; luego una vocal con tilde.
+    for _ in 0..2 {
+        tap(&mut h, "Tecla borrar");
+    }
+    type_on_screen(&mut h, "ño ");
+    tap(&mut h, "Tecla tilde");
+    type_on_screen(&mut h, "u");
+    assert_eq!(h.state().notes[0].title, "Mi diseño ú");
+}
+
+#[test]
+fn teclado_escribe_comandos_en_la_terminal_y_numeros() {
+    let mut h = tablet(LANDSCAPE);
+    tap(&mut h, "Terminal");
+    h.run_steps(3);
+    assert!(h.state().kb.visible(), "la terminal abre el teclado al empezar");
+    type_on_screen(&mut h, "mkdir tablet2\n");
+    h.run_steps(3);
+    assert!(h.state().fs.is_dir("/home/usuario/tablet2"), "intro ejecuta el comando escrito con el teclado");
+    assert!(h.state().kb.visible(), "la terminal sigue lista para escribir tras intro");
+}
+
+#[test]
+fn teclado_no_tapa_el_campo_y_se_oculta() {
+    let mut h = tablet(LANDSCAPE);
+    tap(&mut h, "Terminal");
+    h.run_steps(3);
+    let kb = h.get_by_label("Teclado").rect();
+    let input = h.get_by_role(Role::TextInput).rect();
+    assert!(input.bottom() <= kb.top(), "la línea de comandos queda por encima del teclado");
+    tap(&mut h, "Ocultar teclado");
+    h.run_steps(4);
+    assert!(!h.state().kb.visible());
+    // Tocar el campo lo vuelve a abrir; salir de la app lo cierra.
+    let input = h.get_by_role(Role::TextInput).rect();
+    tap_at(&mut h, input.center());
+    assert!(h.state().kb.visible());
+    tap(&mut h, "Minimizar app");
+    h.run_steps(4);
+    assert!(!h.state().kb.visible(), "al salir de la app el teclado se va");
+}
+
+#[test]
+fn teclado_se_cierra_al_tocar_fuera() {
+    let mut h = tablet(LANDSCAPE);
+    tap(&mut h, "Notas");
+    let editor = h.get_by_role(Role::MultilineTextInput).rect();
+    tap_at(&mut h, editor.center());
+    assert!(h.state().kb.visible());
+    // Tocar la lista de notas (fuera del campo y del teclado).
+    tap_at(&mut h, pos2(140.0, 300.0));
+    h.run_steps(4);
+    assert!(!h.state().kb.visible());
+}
+
+#[test]
+fn teclado_aguanta_una_pulsacion_larga() {
+    let mut h = tablet(LANDSCAPE);
+    tap(&mut h, "Terminal");
+    h.run_steps(3);
+    // Un dedo real mantiene la tecla unos 150-300 ms (10-20 fotogramas).
+    let r = h.get_by_label("Tecla mayúsculas").rect();
+    touch(&h, TouchPhase::Start, r.center());
+    h.event(Event::PointerMoved(r.center()));
+    h.event(Event::PointerButton { pos: r.center(), button: PointerButton::Primary, pressed: true, modifiers: Default::default() });
+    h.run_steps(20);
+    assert!(h.state().kb.visible(), "mantener una tecla no debe cerrar el teclado");
+    touch(&h, TouchPhase::End, r.center());
+    h.event(Event::PointerButton { pos: r.center(), button: PointerButton::Primary, pressed: false, modifiers: Default::default() });
+    h.run_steps(5);
+    type_on_screen(&mut h, "ls");
+    assert_eq!(h.state().term.input, "Ls");
+}
+
+#[test]
+fn teclado_se_puede_desactivar_en_ajustes() {
+    let mut h = tablet(LANDSCAPE);
+    tap(&mut h, "Ajustes");
+    tap(&mut h, "Pantalla");
+    h.state_mut().kb.enabled = false;
+    tap(&mut h, "Inicio");
+    tap(&mut h, "Terminal");
+    h.run_steps(3);
+    assert!(!h.state().kb.visible());
+    assert!(h.query_by_label("Tecla q").is_none());
+}
+
+#[test]
+fn teclado_cabe_en_vertical() {
+    let mut h = tablet(PORTRAIT);
+    tap(&mut h, "Notas");
+    let editor = h.get_by_role(Role::MultilineTextInput).rect();
+    tap_at(&mut h, editor.center());
+    assert!(h.state().kb.visible());
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(PORTRAIT[0], PORTRAIT[1]));
+    for k in ["Tecla q", "Tecla p", "Tecla ñ", "Tecla borrar", "Ocultar teclado", "Tecla intro"] {
+        assert!(screen.contains_rect(h.get_by_label(k).rect()), "{k} se sale de la pantalla en vertical");
+    }
+    h.key_press(Key::End);
+    h.step();
+    type_on_screen(&mut h, "\nhola\nadios");
+    assert!(h.state().notes[0].body.contains("hola\nadios"), "en una nota, intro hace salto de línea");
+}
+
+// Pruebas de PDFCraft y del gestor de apps.
+include!("tests_pdf.rs");
+
+// Pruebas de la app Música.
+include!("tests_music.rs");

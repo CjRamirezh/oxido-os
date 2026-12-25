@@ -1,0 +1,41 @@
+[package]
+name = "oxido-os"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "oxido-os"
+path = "src/main.rs"
+
+[dependencies]
+eframe = "0.37"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+image ={ version = "0.25", default-features = false, features = ["png"] }
+# PDFCraft, instalado como app de Óxido OS: su motor (abrir, editar, guardar) y su
+# dibujante de páginas, tomados tal cual de la copia local del proyecto PDFCraft.
+pdfcraft-engine = { path = "externos/pdfcraft/crates/engine" }
+pdfcraft-render = { path = "externos/pdfcraft/crates/render" }
+rodio = { version = "0.21", default-features = false, features = ["playback", "symphonia-all"] }
+symphonia = { version = "0.5.4", default-features = false }
+
+[profile.dev]
+opt-level = 1
+
+# El motor de PDFCraft dibuja mucho más rápido optimizado, también en depuración.
+[profile.dev.package."*"]
+opt-level = 2
+
+[dev-dependencies]
+egui_kittest = "0.37"
+
+# Las mismas versiones de bibliotecas que usa PDFCraft (su espacio de trabajo las fija así).
+[patch.crates-io]
+hayro = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
+hayro-interpret = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
+hayro-syntax = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
+hayro-jbig2 = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
+hayro-cmap = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
+hayro-postscript = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
+lopdf = { path = "externos/pdfcraft/vendor/lopdf" }
+vello_common = { path = "externos/pdfcraft/vendor/vello_common" }
+vello_cpu = { path = "externos/pdfcraft/vendor/vello_cpu" }
