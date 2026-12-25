@@ -44,7 +44,8 @@ No comprobado:
 - Rust con los objetivos `armv7-linux-androideabi`, `aarch64-linux-android` y `x86_64-linux-android`.
 - SDK y NDK de Android en `~/Android/Sdk`, y un JDK (solo para la única clase Java de la app).
 - QEMU y un kernel para el emulador en `~/Android/qemu`.
-- PDFCraft en `~/ArtCraft/pdfcraft` (de ahí salen el motor y el dibujante de PDF).
+- El código de PDFCraft en `externos/pdfcraft` (carpeta o enlace). Es un proyecto aparte que no viene en este
+  repositorio; de ahí salen el motor y el dibujante de PDF.
 
 ## En el PC
 

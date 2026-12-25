@@ -39,7 +39,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 chrono-tz = { version = "0.10", default-features = false }
 image ={ version = "0.25", default-features = false, features = ["png"] }
 # PDFCraft, instalado como app de Óxido OS: su motor (abrir, editar, guardar) y su
-# dibujante de páginas, tomados tal cual de la copia local del proyecto PDFCraft.
+# dibujante de páginas, tomados tal cual del proyecto PDFCraft, cuyo código se deja
+# (carpeta o enlace) en externos/pdfcraft; no viene en este repositorio.
 pdfcraft-engine = { path = "externos/pdfcraft/crates/engine" }
 pdfcraft-render = { path = "externos/pdfcraft/crates/render" }
 rodio = { version = "0.21", default-features = false, features = ["playback", "symphonia-all"], optional = true }
