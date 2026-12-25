@@ -119,9 +119,48 @@ pub fn preparar_sistema() -> PathBuf {
         registrar("sin disco de datos: el sistema no recordará los cambios");
         PathBuf::from("/tmp/oxido")
     });
+    cargar_modulos(Path::new("/modulos"));
     let _ = std::fs::create_dir_all(&datos);
     quitar_orden_de_recuperacion();
     datos
+}
+
+/// Carga los módulos del kernel (controladores) que vengan en una carpeta del disco de inicio,
+/// en orden alfabético. La tablet no los necesita (su kernel trae todo dentro); el emulador
+/// del PC sí: su pantalla y su puntero son módulos.
+pub fn cargar_modulos(carpeta: &Path) {
+    let Ok(dir) = std::fs::read_dir(carpeta) else { return };
+    let mut archivos: Vec<PathBuf> = dir.flatten().map(|e| e.path()).filter(|p| p.to_string_lossy().contains(".ko")).collect();
+    archivos.sort();
+    let sin_opciones = CString::new("").unwrap();
+    for ruta in archivos {
+        let Ok(f) = std::fs::File::open(&ruta) else { continue };
+        // Bandera 4 = el archivo viene comprimido (zstd, xz o gzip): el kernel lo descomprime.
+        let comprimido = !ruta.to_string_lossy().ends_with(".ko");
+        let banderas: libc::c_int = if comprimido { 4 } else { 0 };
+        let r = unsafe { libc::syscall(libc::SYS_finit_module, std::os::fd::AsRawFd::as_raw_fd(&f), sin_opciones.as_ptr(), banderas) };
+        if r == 0 {
+            registrar(&format!("módulo cargado: {}", ruta.display()));
+        } else {
+            registrar(&format!("no se pudo cargar el módulo {}: {}", ruta.display(), std::io::Error::last_os_error()));
+        }
+    }
+}
+
+/// Opciones que llegan por la línea de órdenes del kernel: `oxido.densidad=1`, `oxido.giro=90`,
+/// `oxido.segundos=30`, `oxido.abrir=pdf`. Devuelve pares (nombre, valor).
+pub fn opciones_del_kernel() -> Vec<(String, String)> {
+    opciones_en(&std::fs::read_to_string("/proc/cmdline").unwrap_or_default())
+}
+
+/// Lo mismo a partir de un texto (para las pruebas).
+pub fn opciones_en(linea: &str) -> Vec<(String, String)> {
+    linea
+        .split_whitespace()
+        .filter_map(|p| p.strip_prefix("oxido."))
+        .filter_map(|p| p.split_once('='))
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
 }
 
 /// Manda la salida normal y la de errores al registro del kernel (`/dev/kmsg`).

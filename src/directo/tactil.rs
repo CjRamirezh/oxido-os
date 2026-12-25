@@ -265,6 +265,11 @@ impl Dispositivo {
     }
 }
 
+/// Cuántos dispositivos de entrada conoce el kernel ahora (para notar cuando aparece uno nuevo).
+pub fn cuantos_hay() -> usize {
+    std::fs::read_dir("/dev/input").map(|d| d.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("event")).count()).unwrap_or(0)
+}
+
 /// Abre todos los dispositivos de entrada que sirven: paneles táctiles y botones.
 pub fn abrir_todos() -> Vec<Dispositivo> {
     let mut lista = Vec::new();

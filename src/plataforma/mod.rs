@@ -11,11 +11,13 @@ pub fn registrar(texto: &str) {
     #[cfg(all(target_os = "android", feature = "android"))]
     android::logcat(texto);
     #[cfg(not(all(target_os = "android", feature = "android")))]
-    if AL_KERNEL.load(std::sync::atomic::Ordering::Relaxed) {
+    {
+        use std::io::Write;
         // En el registro del kernel se mezcla con todo lo demás: la etiqueta permite encontrarlo.
-        eprintln!("oxido: {texto}");
-    } else {
-        eprintln!("{texto}");
+        // Va en una sola escritura: el kernel guarda cada escritura como una línea aparte.
+        let etiqueta = if AL_KERNEL.load(std::sync::atomic::Ordering::Relaxed) { "oxido: " } else { "" };
+        let linea = format!("{etiqueta}{texto}\n");
+        let _ = std::io::stderr().write_all(linea.as_bytes());
     }
 }
 

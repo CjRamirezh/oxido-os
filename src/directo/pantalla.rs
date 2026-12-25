@@ -6,6 +6,7 @@ use crate::raster::{Dano, Lienzo};
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd;
+use std::path::Path;
 
 const FBIOGET_VSCREENINFO: libc::c_ulong = 0x4600;
 const FBIOPUT_VSCREENINFO: libc::c_ulong = 0x4601;
@@ -168,6 +169,8 @@ const _: () = assert!(std::mem::size_of::<WinConfigData>() == 1040);
 const S3CFB_WIN_CONFIG: libc::c_ulong = (1 << 30) | ((std::mem::size_of::<WinConfigData>() as libc::c_ulong) << 16) | ((b'F' as libc::c_ulong) << 8) | 209;
 const DECON_WIN_STATE_BUFFER: u32 = 2;
 /// Bytes en memoria: rojo, verde, azul, transparencia (lo mismo que usa el dibujante).
+/// En esta orden el nombre sigue el convenio de Android (bytes en orden); el kernel lo
+/// traduce a su nombre interno ABGR, que es el mismo formato con que TWRP pinta este panel.
 const DECON_PIXEL_FORMAT_RGBA_8888: u32 = 2;
 /// Canal de entrada IDMA_G0: en este chip va siempre en la ventana 3.
 const IDMA_G0: u32 = 0;
@@ -365,19 +368,32 @@ impl Pantalla {
             var.xres, var.yres, var.xres_virtual, var.yres_virtual, var.bits_per_pixel, fix.line_length, fix.smem_len,
             var.red.offset, var.green.offset, var.blue.offset, var.transp.offset, var.transp.length
         ));
-        let mut mem = unsafe { libc::mmap(std::ptr::null_mut(), mem_len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, fd, 0) };
+        // En la tablet (hay asignador ION) se usa siempre el camino de Samsung, el mismo de
+        // Android: es el que está comprobado y no depende de si el kernel conserva o no la
+        // memoria del framebuffer. (Además, en este equipo el framebuffer clásico informa mal
+        // el orden de los colores: TWRP tiene que corregirlo a mano.) En un PC o emulador no
+        // hay ION y se usa el framebuffer clásico.
         let mut decon = None;
-        if mem == libc::MAP_FAILED {
-            let clasico = etapa(&format!("acceder a la memoria de la pantalla ({mem_len} bytes)"));
-            // El kernel no entrega el framebuffer: probar el camino de Samsung (ION + DECON).
+        let mut error_decon = None;
+        if Path::new("/dev/ion").exists() && std::env::var_os("OXIDO_FB_CLASICO").is_none() {
             // Con margen: si el chip leyera un poco más allá de la imagen, que no se salga de la memoria.
             match Self::abrir_decon((var.xres as usize * var.yres as usize * 4 + 256 * 1024).next_multiple_of(4096)) {
                 Ok(d) => {
-                    crate::plataforma::registrar("pantalla: framebuffer clásico no disponible; usando ION + DECON (Samsung)");
+                    crate::plataforma::registrar("pantalla: usando ION + DECON (Samsung)");
                     decon = Some(d);
-                    mem = std::ptr::null_mut();
                 }
-                Err(e) => return Err(io::Error::new(e.kind(), format!("{clasico}; y el camino de Samsung tampoco: {e}"))),
+                Err(e) => error_decon = Some(e),
+            }
+        }
+        let mut mem = std::ptr::null_mut();
+        if decon.is_none() {
+            mem = unsafe { libc::mmap(std::ptr::null_mut(), mem_len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, fd, 0) };
+            if mem == libc::MAP_FAILED {
+                let clasico = etapa(&format!("acceder a la memoria de la pantalla ({mem_len} bytes)"));
+                return Err(match error_decon {
+                    Some(e) => io::Error::new(e.kind(), format!("{clasico}; y el camino de Samsung tampoco: {e}")),
+                    None => clasico,
+                });
             }
         }
         let nombre = String::from_utf8_lossy(&fix.id).trim_end_matches('\0').to_string();

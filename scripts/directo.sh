@@ -23,24 +23,30 @@ cd "$(dirname "$0")/.."
 SDK="${ANDROID_HOME:-$HOME/Android/Sdk}"
 NDK="${ANDROID_NDK_HOME:-$(ls -d "$SDK"/ndk/* | sort -V | tail -1)}"
 BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
-TRIPLE=aarch64-linux-android
+# ARQ=x86_64 compila el mismo programa para el emulador del PC (scripts/emulador.sh).
+ARQ="${ARQ:-aarch64}"
+TRIPLE="$ARQ-linux-android"
 ADB=(adb ${SERIE:+-s "$SERIE"})
 D=/data/local/tmp/oxido
 PROG="target/$TRIPLE/release/oxido-directo"
 
 case "${1:-}" in
   compilar)
-    export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$BIN/${TRIPLE}26-clang"
-    export CC_aarch64_linux_android="$BIN/${TRIPLE}26-clang"
-    export CXX_aarch64_linux_android="$BIN/${TRIPLE}26-clang++"
-    export AR_aarch64_linux_android="$BIN/llvm-ar"
+    MAYUS="$(echo "$ARQ" | tr 'a-z' 'A-Z')"
+    export "CARGO_TARGET_${MAYUS}_LINUX_ANDROID_LINKER=$BIN/${TRIPLE}26-clang"
+    export "CC_${ARQ}_linux_android=$BIN/${TRIPLE}26-clang"
+    export "CXX_${ARQ}_linux_android=$BIN/${TRIPLE}26-clang++"
+    export "AR_${ARQ}_linux_android=$BIN/llvm-ar"
     # Estático: el programa no depende de ninguna biblioteca de Android.
-    export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C target-feature=+crt-static"
-    cargo build --release --no-default-features --bin oxido-directo --target "$TRIPLE"
+    export "CARGO_TARGET_${MAYUS}_LINUX_ANDROID_RUSTFLAGS=-C target-feature=+crt-static"
+    # PERFIL=imagen compila más lento pero deja el programa más chico (para la imagen de arranque).
+    PERFIL="${PERFIL:-release}"
+    cargo build --profile "$PERFIL" --no-default-features --bin oxido-directo --target "$TRIPLE"
     mkdir -p dist
-    cp "$PROG" dist/oxido-directo
-    "$BIN/llvm-strip" dist/oxido-directo
-    ls -lh dist/oxido-directo
+    SALIDA=dist/oxido-directo; [ "$ARQ" = aarch64 ] || SALIDA="dist/oxido-directo-$ARQ"
+    cp "target/$TRIPLE/$PERFIL/oxido-directo" "$SALIDA"
+    "$BIN/llvm-strip" "$SALIDA"
+    ls -lh "$SALIDA"
     ;;
   subir)
     "${ADB[@]}" shell "mkdir -p $D/control $D/datos"

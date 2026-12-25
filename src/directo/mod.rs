@@ -161,21 +161,33 @@ pub struct PuenteLinux {
 
 impl PuenteLinux {
     pub fn nuevo() -> Self {
-        let bateria = ["/sys/class/power_supply/battery", "/sys/class/power_supply/BAT0", "/sys/class/power_supply/BAT1"]
-            .iter()
-            .map(PathBuf::from)
-            .find(|p| p.join("capacity").exists());
-        let brillo = std::fs::read_dir("/sys/class/backlight").ok().and_then(|d| {
-            d.flatten().find_map(|e| {
-                let max: f32 = std::fs::read_to_string(e.path().join("max_brightness")).ok()?.trim().parse().ok()?;
-                (max > 0.0).then(|| (e.path().join("brightness"), max))
-            })
-        });
-        PuenteLinux { bateria, brillo, inicio: false }
+        let mut p = PuenteLinux { bateria: None, brillo: None, inicio: false };
+        p.buscar();
+        p
+    }
+
+    /// Busca la batería y la luz de pantalla entre los archivos del kernel. Se repite mientras
+    /// falte alguna: al arrancar como init pueden aparecer un poco después que nosotros.
+    fn buscar(&mut self) {
+        if self.bateria.is_none() {
+            self.bateria = ["/sys/class/power_supply/battery", "/sys/class/power_supply/BAT0", "/sys/class/power_supply/BAT1"]
+                .iter()
+                .map(PathBuf::from)
+                .find(|p| p.join("capacity").exists());
+        }
+        if self.brillo.is_none() {
+            self.brillo = std::fs::read_dir("/sys/class/backlight").ok().and_then(|d| {
+                d.flatten().find_map(|e| {
+                    let max: f32 = std::fs::read_to_string(e.path().join("max_brightness")).ok()?.trim().parse().ok()?;
+                    (max > 0.0).then(|| (e.path().join("brightness"), max))
+                })
+            });
+        }
     }
 
     /// Apaga o enciende la luz de la pantalla (para «dormir» la tablet).
-    pub fn luz(&self, nivel: f32) {
+    pub fn luz(&mut self, nivel: f32) {
+        self.buscar();
         if let Some((ruta, max)) = &self.brillo {
             let _ = std::fs::write(ruta, format!("{}", (nivel.clamp(0.0, 1.0) * max).round() as u32));
         }
@@ -194,6 +206,7 @@ impl Puente for PuenteLinux {
     }
 
     fn leer(&mut self) -> Lectura {
+        self.buscar();
         let mut l = Lectura::default();
         if let Some((total, usada)) = crate::plataforma::leer_meminfo() {
             l.mem_total_mib = Some(total);
@@ -379,6 +392,26 @@ pub fn principal(mut o: Opciones) -> i32 {
     if o.inicio {
         // Primer programa del sistema: montar lo básico antes que nada.
         o.datos = inicio::preparar_sistema();
+        // Ajustes que vienen por la línea de órdenes del kernel (los usa el emulador).
+        for (nombre, valor) in inicio::opciones_del_kernel() {
+            match nombre.as_str() {
+                "densidad" => {
+                    if let Some(d) = valor.parse().ok().filter(|d| (0.5..=4.0).contains(d)) {
+                        o.densidad = d;
+                    }
+                }
+                "giro" => {
+                    if let Some(g) = Giro::desde(&valor) {
+                        o.giro = g;
+                        o.giro_elegido = true;
+                    }
+                }
+                "segundos" => o.segundos = valor.parse().ok(),
+                "abrir" => o.abrir = AppId::from_name(&valor),
+                "zona" => o.zona = Some(valor),
+                _ => registrar(&format!("opción del kernel desconocida: oxido.{nombre}")),
+            }
+        }
         if inicio::somos_init() {
             // Un init no puede morir: ante un fallo grave, se reinicia hacia Android.
             let anterior = std::panic::take_hook();
@@ -413,6 +446,8 @@ pub fn principal(mut o: Opciones) -> i32 {
     };
     registrar(&format!("pantalla: {} · camino: {}", pantalla.descripcion(), pantalla.camino()));
     let mut entradas = tactil::abrir_todos();
+    let mut entradas_vistas = tactil::cuantos_hay();
+    let mut revisar_entradas = Instant::now();
     for d in &entradas {
         registrar(&format!("entrada: {}", d.descripcion()));
     }
@@ -444,7 +479,7 @@ pub fn principal(mut o: Opciones) -> i32 {
 
     let mut puente = PuenteLinux::nuevo();
     puente.inicio = o.inicio;
-    let luz = PuenteLinux::nuevo();
+    let mut luz = PuenteLinux::nuevo();
     let mut os = OsApp::create_in(None, o.datos.clone());
     os.equipo = Equipo::con_puente(Box::new(puente));
     // Sin Android no hay servicio de sonido: Música avanza en silencio por ahora.
@@ -480,6 +515,20 @@ pub fn principal(mut o: Opciones) -> i32 {
         if o.segundos.is_some_and(|s| ahora >= s) {
             registrar("tiempo cumplido: saliendo");
             break;
+        }
+
+        // Al arrancar como init, el panel táctil puede aparecer después que nosotros:
+        // cada tanto se mira si el kernel tiene dispositivos nuevos.
+        if revisar_entradas.elapsed() > Duration::from_secs(2) {
+            revisar_entradas = Instant::now();
+            let hay = tactil::cuantos_hay();
+            if hay != entradas_vistas {
+                entradas_vistas = hay;
+                entradas = tactil::abrir_todos();
+                for d in &entradas {
+                    registrar(&format!("entrada (nueva revisión): {}", d.descripcion()));
+                }
+            }
         }
 
         // 2. Leer el panel y los botones.

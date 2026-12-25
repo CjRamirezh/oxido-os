@@ -208,6 +208,12 @@ impl OsApp {
         match serde_json::from_str::<Estado>(&texto) {
             Ok(e) if e.version <= VERSION => {
                 self.aplicar_estado(e);
+                crate::plataforma::registrar(&format!(
+                    "estado anterior recuperado: {} notas, {} trazos, modo {}",
+                    self.notes.len(),
+                    self.paint.strokes.len(),
+                    if self.settings.dark { "oscuro" } else { "claro" }
+                ));
                 // Lo recién leído ya está en disco: no hace falta volver a escribirlo.
                 self.guardado.ultimo = serde_json::to_string(&self.estado()).ok();
             }
@@ -242,10 +248,29 @@ impl OsApp {
         let ruta = archivo(&self.data_dir);
         let temporal = ruta.with_extension("json.nuevo");
         let _ = std::fs::create_dir_all(&self.data_dir);
-        let bien = std::fs::write(&temporal, &texto).and_then(|()| std::fs::rename(&temporal, &ruta)).is_ok();
+        let bien = escribir_seguro(&temporal, &ruta, texto.as_bytes()).is_ok();
         if bien {
             self.guardado.ultimo = Some(texto);
         }
         bien
     }
+}
+
+/// Escribe `datos` en `temporal`, espera a que estén de verdad en el disco y recién entonces
+/// lo deja con el nombre `destino`. Sin esa espera, un corte de energía justo después de
+/// guardar dejaba el archivo vacío (visto en el emulador al «desenchufarlo»).
+fn escribir_seguro(temporal: &Path, destino: &Path, datos: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut f = std::fs::File::create(temporal)?;
+    f.write_all(datos)?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(temporal, destino)?;
+    // El cambio de nombre también tiene que llegar al disco: se sincroniza la carpeta.
+    if let Some(carpeta) = destino.parent() {
+        if let Ok(d) = std::fs::File::open(carpeta) {
+            let _ = d.sync_all();
+        }
+    }
+    Ok(())
 }

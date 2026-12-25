@@ -1,4 +1,5 @@
-//! Contenido de la app "Guía tablet": los pasos para llevar el OS a la SM-T510 real.
+//! Contenido de la app "Guía tablet": los pasos para llevar el OS a la SM-T510 real,
+//! tal como se recorrieron con la tablet de la persona (diciembre de 2026).
 
 pub struct Step {
     pub title: &'static str,
@@ -10,96 +11,99 @@ pub struct Step {
 pub const STEPS: [Step; 10] = [
     Step {
         title: "Conoce tu tablet",
-        body: "Tu Galaxy Tab A 10.1 (2019) solo Wi-Fi es el modelo SM-T510. Su nombre clave interno es \
-'gta3xlwifi'. Lleva un procesador Samsung Exynos 7904 con 8 núcleos ARM de 64 bits \
-(2 × Cortex-A73 a 1,8 GHz y 6 × Cortex-A53 a 1,6 GHz), GPU Mali-G71 MP2, 2 o 3 GB de RAM, \
-pantalla de 10,1\" a 1920 × 1200 y batería de 6150 mAh.\n\n\
-Para Rust esto significa compilar para la arquitectura aarch64 (ARMv8-A). Este simulador usa la \
-misma proporción de pantalla: 1280 × 800 puntos equivalen a 1920 × 1200 píxeles a densidad 1,5.",
-        code: Some("Arquitectura:  aarch64 (ARMv8-A, 64 bits)\nObjetivo Rust: aarch64-unknown-none"),
+        body: "Tu Galaxy Tab A 10.1 (2019) solo Wi-Fi es el modelo SM-T510, nombre clave 'gta3xlwifi'. Medido en tu \
+propia tablet: procesador Samsung Exynos 7904 de 8 núcleos (2 × Cortex-A73 a 1,8 GHz y 6 × Cortex-A53 a 1,6 GHz), \
+gráficos Mali-G71, 2 GB de memoria (1909 MiB utilizables), panel de 1200 × 1920 píxeles (está montado en vertical) \
+y batería de 6150 mAh.\n\n\
+Un detalle que importa: el kernel es de 64 bits, pero tu LineageOS es de 32 bits. Por eso la app de Android de \
+Óxido OS se compila para 32 bits, y el Óxido OS que corre sin Android es un programa estático de 64 bits, que no \
+necesita nada de Android.",
+        code: Some("Kernel:            Linux 4.4.177 (64 bits)\nLineageOS 21:      Android 14, sistema de 32 bits\nApp de Android:    armv7-linux-androideabi\nSin Android:       aarch64-linux-android, enlazado estático"),
         warning: None,
     },
     Step {
         title: "Guarda tu LineageOS",
-        body: "Tu tablet ya lleva LineageOS. Antes de probar un kernel propio, guarda una copia de la partición de \
-arranque (boot) de LineageOS: si tu OS no arranca, volver a escribir esa copia te devuelve a LineageOS en un \
-minuto, sin perder tus datos.\n\nHazlo desde el recovery (TWRP: Copia de seguridad › Boot) o, si tienes root \
-activado en LineageOS, desde el PC con adb. Guarda también el .zip de LineageOS que instalaste.",
-        code: Some("# con root (Opciones de desarrollador › depuración como root)\nadb root\nadb shell dd if=/dev/block/by-name/boot of=/sdcard/boot-lineage.img\nadb pull /sdcard/boot-lineage.img"),
-        warning: Some("Comprueba que la copia está en tu PC antes de escribir nada en la tablet."),
+        body: "Antes de escribir nada en la tablet, guarda una copia de las particiones de arranque. Con ellas en el PC, \
+cualquier prueba se puede deshacer.\n\nYa hay una copia hecha el 25 de diciembre de 2026 en la carpeta respaldo/ del \
+proyecto: boot, recovery (tu TWRP), dtb, dtbo y vbmeta, con sus sumas de comprobación. Si cambias de ROM o de \
+recuperación, vuelve a hacerla.",
+        code: Some("adb root\nfor p in boot recovery dtb dtbo vbmeta; do\n  adb exec-out \"dd if=/dev/block/by-name/$p bs=1M\" > respaldo/$p.img\ndone\nsha256sum respaldo/*.img"),
+        warning: Some("Comprueba que la copia está en tu PC (y que las sumas calzan) antes de escribir nada en la tablet."),
     },
     Step {
         title: "Activa el desbloqueo OEM",
         body: "En Android: Ajustes › Acerca de la tablet › Información de software. Toca 7 veces 'Número de \
-compilación' hasta que aparezca 'Modo desarrollador activado'.\n\nLuego ve a Ajustes › Opciones de \
-desarrollador y activa 'Desbloqueo OEM'.\n\nYa hecho en tu tablet: para instalar LineageOS hizo falta este paso. \
-En LineageOS, activa igualmente las Opciones de desarrollador (Ajustes › Acerca de la tablet › Número de \
-compilación) y la 'Depuración USB', que usarás con adb.",
+compilación' hasta que aparezca 'Modo desarrollador activado'. Luego, en Opciones de desarrollador, activa \
+'Desbloqueo OEM'.\n\nYa hecho en tu tablet: para instalar LineageOS hizo falta este paso. Lo que sí necesitas a \
+mano son las Opciones de desarrollador con 'Depuración USB' y 'Depuración como root' activadas: es como el PC habla \
+con la tablet. Ojo: en tu tablet la depuración se apaga al reiniciar y hay que volver a activarla.",
         code: None,
         warning: None,
     },
     Step {
         title: "Desbloquea el bootloader",
-        body: "Apaga la tablet. Mantén pulsados Volumen arriba y Volumen abajo a la vez y conecta el cable USB \
-al PC: entrarás en el modo descarga (pantalla azul de advertencia). Mantén pulsado Volumen arriba para \
-entrar en la opción de desbloqueo y confirma.\n\nLa tablet se borrará y reiniciará. Repasa el asistente \
-inicial, vuelve a Opciones de desarrollador y comprueba que 'Desbloqueo OEM' sigue activo y en gris.\n\nYa hecho \
-en tu tablet: está desbloqueada y arranca LineageOS, así que el cargador ya acepta imágenes de arranque que no son \
-de Samsung. Ese es justo el requisito para probar tu propio kernel.",
+        body: "Con la tablet apagada, Volumen arriba y Volumen abajo a la vez mientras conectas el cable USB: entras al \
+modo descarga, y manteniendo Volumen arriba se desbloquea el cargador de arranque (borra la tablet).\n\nYa hecho en \
+tu tablet: está desbloqueada y con la verificación de arranque desactivada, así que acepta imágenes que no son de \
+Samsung. Ese es justo el requisito para arrancar tu propio sistema.",
         code: None,
         warning: None,
     },
     Step {
-        title: "Instala la herramienta para flashear",
-        body: "Samsung no usa fastboot. Para escribir particiones necesitas Heimdall (código abierto, funciona en \
-Linux, macOS y Windows) u Odin (solo Windows, no oficial). Con la tablet en modo descarga, comprueba que el PC \
-la detecta.",
-        code: Some("# Linux (Debian/Ubuntu)\nsudo apt install heimdall-flash\nheimdall detect\nheimdall print-pit --no-reboot"),
+        title: "Óxido OS sobre Android",
+        body: "El primer paso, sin riesgo: este mismo sistema compilado como app de Android y elegido como pantalla de \
+inicio. La tablet enciende y muestra Óxido OS; por debajo, LineageOS pone los controladores (pantalla, táctil, \
+sonido, Wi-Fi). La batería, la memoria y el brillo que ves son los reales, Música suena por los parlantes y desde \
+el Gestor de apps se abren las apps de Android.\n\nPara deshacerlo: Ajustes de Android › Apps › Apps \
+predeterminadas › App de inicio.",
+        code: Some("scripts/android.sh instalar\nadb shell cmd package set-home-activity cl.oxido.os/.OxidoActivity"),
         warning: None,
     },
     Step {
-        title: "Prepara Rust para ARM",
-        body: "Instala el objetivo sin sistema operativo de Rust. Un kernel propio no usa la biblioteca estándar: \
-empieza con #![no_std] y #![no_main], un pequeño punto de entrada en ensamblador que prepara la pila, y un \
-script de enlace que coloca el código donde el cargador lo espera.",
-        code: Some("rustup target add aarch64-unknown-none\ncargo new oxido-kernel\n# en src/main.rs:\n#![no_std]\n#![no_main]\n\ncargo build --release --target aarch64-unknown-none"),
+        title: "Óxido OS sin Android (sin reiniciar)",
+        body: "El segundo paso: Óxido OS como único programa en pantalla, hablando directo con el kernel. Se detiene \
+Android (sin reiniciar), y un programa estático en Rust toma la pantalla y el táctil: cada píxel lo calcula el \
+procesador, sin el chip gráfico. Al terminar, Android vuelve solo.\n\nEn esta tablet la pantalla no se maneja \
+como en un PC: hay que pedirle memoria al kernel (ION) y entregársela al controlador de pantalla de Samsung, igual \
+que hace Android. Para salir a mano: Volumen + y Volumen − juntos dos segundos, o 'Volver a Android' en el panel rápido.",
+        code: Some("scripts/directo.sh compilar\nscripts/directo.sh subir\nscripts/directo.sh correr 120     # dos minutos sin Android"),
         warning: None,
     },
     Step {
-        title: "Empaqueta el kernel como boot.img",
-        body: "El cargador de Samsung arranca imágenes de tipo Android boot image. Tu kernel debe llevar la \
-cabecera de imagen arm64 de Linux (para que el cargador lo acepte) y empaquetarse con mkbootimg junto con el \
-árbol de dispositivos (DTB) del modelo. Después se escribe en la partición BOOT.",
-        code: Some("aarch64-linux-gnu-objcopy -O binary kernel.elf Image\nmkbootimg --kernel Image --dtb sm-t510.dtb -o boot.img\nheimdall flash --BOOT boot.img"),
-        warning: Some("Esto sustituye el arranque de LineageOS: la tablet no entrará en LineageOS hasta que restaures la copia del paso 2. Comprueba antes con 'heimdall print-pit' el nombre exacto de la partición."),
-    },
-    Step {
-        title: "Tu primer píxel",
-        body: "El cargador deja la pantalla encendida. Si tu kernel conoce la dirección del framebuffer (aparece en \
-el árbol de dispositivos o en las fuentes del kernel de Samsung para este modelo), basta con escribir colores \
-en esa memoria para ver tu OS en la pantalla real. Al no tener consola serie fácil, la pantalla será tu forma \
-de depurar: pinta colores distintos en cada etapa del arranque.",
-        code: Some("let fb = 0x_DIRECCION_FB as *mut u32; // del device tree\nfor i in 0..(1920 * 1200) {\n    unsafe { fb.add(i).write_volatile(0x1E1E2E); }\n}"),
+        title: "Ensaya el arranque en el emulador",
+        body: "Antes de tocar el arranque de la tablet, se ensaya en el PC: un emulador (QEMU) enciende un kernel Linux \
+corriente y lo primero y único que pone a correr es Óxido OS. Así se prueba lo que solo pasa al arrancar de verdad: \
+montar /dev, /proc y /sys, encontrar el disco de datos, y reiniciar o apagar al terminar.\n\nEl mismo ensayo se \
+puede hacer en la tablet sin tocar su arranque, encerrando el programa en una carpeta vacía.",
+        code: Some("scripts/emulador.sh preparar\nscripts/emulador.sh correr            # en una ventana\nscripts/directo.sh ensayo-inicio 60   # en la tablet, sin flashear"),
         warning: None,
     },
     Step {
-        title: "Elige el camino realista",
-        body: "Escribir drivers para el táctil, el Wi-Fi y la GPU desde cero es un proyecto de años. Como ya tienes \
-LineageOS, el primer paso sin riesgo es compilar este mismo escritorio en Rust como app de Android (eframe también \
-funciona en Android) y elegirlo como pantalla de inicio: la tablet arrancará directamente en Óxido OS sobre los \
-drivers de LineageOS, sin tocar el arranque.\n\nMás adelante, el siguiente paso es arrancar un Linux mínimo para esta tablet (busca 'gta3xlwifi' en la wiki de postmarketOS para ver \
-el estado del soporte) y ejecutar encima tu escritorio en Rust, como este simulador, directamente sobre la pantalla. Así aprovechas los \
-drivers que ya existen y tu OS se ve y se comporta como el que has diseñado aquí.",
-        code: None,
+        title: "Arma la imagen de arranque",
+        body: "La tablet arranca imágenes 'Android boot image'. La de Óxido OS lleva el mismo kernel que ya usa tu \
+tablet (sale del respaldo) y, como disco de inicio, un solo programa: Óxido OS con el nombre /init.\n\nVa en la \
+partición de recuperación, no en la de arranque: el arranque normal de esta tablet ignora el disco de inicio, y \
+además así LineageOS queda intacto. Encender normal = LineageOS; encender en modo recuperación = Óxido OS.",
+        code: Some("PERFIL=imagen scripts/directo.sh compilar\nscripts/imagen.py respaldo/recovery.img dist/oxido-directo dist/oxido-recuperacion.img"),
         warning: None,
+    },
+    Step {
+        title: "Instálala y arranca en Óxido OS",
+        body: "Este paso sí escribe en la tablet: reemplaza TWRP por Óxido OS en la partición de recuperación. Hazlo \
+mirando la pantalla, con el respaldo del paso 2 en el PC. Después, 'adb reboot recovery' (o encender con Volumen \
+arriba + Encendido) arranca Óxido OS sin Android.\n\nDentro de Óxido OS, el panel rápido tiene 'Reiniciar en \
+Android' y 'Apagar tablet'. Si la pantalla táctil no respondiera, Volumen + y Volumen − juntos dos segundos \
+reinician hacia Android.",
+        code: Some("scripts/imagen.sh instalar     # pide confirmación; verifica antes y después\nadb reboot recovery"),
+        warning: Some("Pierdes TWRP mientras Óxido OS esté en esa partición (se restaura con el paso siguiente). Aún no se ha probado en tu tablet: la primera vez puede no arrancar; en ese caso, mantén Encendido + Volumen abajo unos 10 segundos para reiniciar hacia LineageOS."),
     },
     Step {
         title: "Cómo volver a LineageOS",
-        body: "Si tu kernel no arranca, entra en modo descarga (con la tablet apagada, Volumen arriba + Volumen abajo \
-y conectar el USB) y escribe la copia del paso 2. LineageOS volverá con tus datos.\n\nSi algo más se rompe, \
-reinstala el .zip de LineageOS desde el recovery (adb sideload) o, como último recurso, el firmware original de \
-Samsung con Odin o Heimdall. Mientras el modo descarga funcione, la tablet se puede recuperar.",
-        code: Some("heimdall flash --BOOT boot-lineage.img\n# o desde el recovery:\nadb sideload lineage-<versión>-gta3xlwifi.zip"),
+        body: "LineageOS nunca se toca: está en su partición y arranca con un encendido normal. Para recuperar TWRP, \
+escribe de vuelta el respaldo de la partición de recuperación desde LineageOS.\n\nSi algo más se rompiera, el modo \
+descarga (Volumen arriba + Volumen abajo al conectar el USB) permite escribir cualquier partición con Odin o \
+Heimdall. Mientras el modo descarga funcione, la tablet se puede recuperar.",
+        code: Some("scripts/imagen.sh restaurar    # devuelve TWRP desde respaldo/recovery.img\n# o a mano:\nadb root && adb push respaldo/recovery.img /data/local/tmp/\nadb shell dd if=/data/local/tmp/recovery.img of=/dev/block/by-name/recovery"),
         warning: None,
     },
 ];

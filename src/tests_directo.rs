@@ -380,3 +380,12 @@ fn como_init_ofrece_reiniciar_y_apagar_en_vez_de_salir() {
     assert!(!p.accion("reiniciar"));
     assert!(!crate::directo::inicio::somos_init());
 }
+
+#[test]
+fn opciones_por_la_linea_del_kernel() {
+    use crate::directo::inicio::opciones_en;
+    let linea = "console=ttyS0 quiet oxido.densidad=1 root=/dev/ram0 oxido.giro=90 oxido.sinvalor oxido.abrir=pdf";
+    let o = opciones_en(linea);
+    assert_eq!(o, vec![("densidad".to_string(), "1".to_string()), ("giro".to_string(), "90".to_string()), ("abrir".to_string(), "pdf".to_string())]);
+    assert!(opciones_en("").is_empty());
+}

@@ -59,6 +59,13 @@ jni = "0.21"
 android_logger = "0.15"
 log = "0.4"
 
+# Para la imagen de arranque: lo más chico y rápido posible (tarda bastante más en compilar).
+[profile.imagen]
+inherits = "release"
+lto = "thin"
+codegen-units = 1
+strip = true
+
 [profile.dev]
 opt-level = 1
 
