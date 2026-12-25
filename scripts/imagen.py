@@ -9,9 +9,9 @@ el nombre /init: lo primero y lo único que el kernel pone a correr.
 
 No escribe nada en la tablet: solo arma el archivo.
 """
-import gzip
 import hashlib
 import io
+import lzma
 import struct
 import sys
 
@@ -97,11 +97,19 @@ def disco_de_inicio(programa, extras=()):
             *extras,
         ]
     )
-    comprimido = io.BytesIO()
-    # mtime=0: la misma entrada da siempre el mismo archivo.
-    with gzip.GzipFile(fileobj=comprimido, mode="wb", compresslevel=9, mtime=0) as g:
-        g.write(disco)
-    return comprimido.getvalue()
+    return comprimir(disco)
+
+
+def comprimir(datos):
+    """Comprime con xz, como lo entiende el kernel al arrancar.
+
+    Con gzip el disco de inicio pesaba 19 MB y la tablet no arrancaba: su cargador de arranque
+    deja unos 16 MB para el disco de inicio (lo pone en 0x89000000 y lo que sigue queda encima),
+    así que llegaba cortado y el kernel se caía al segundo de partir. Con xz pesa 12 MB.
+    El kernel solo acepta la comprobación CRC32; el diccionario de 8 MiB es memoria que pide al descomprimir.
+    """
+    filtros = [{"id": lzma.FILTER_LZMA2, "preset": 9 | lzma.PRESET_EXTREME, "dict_size": 8 << 20}]
+    return lzma.compress(datos, format=lzma.FORMAT_XZ, check=lzma.CHECK_CRC32, filters=filtros)
 
 
 def armar(respaldo, programa):
@@ -156,12 +164,20 @@ def main():
         raise SystemExit("el programa no es un ejecutable de 64 bits para ARM (aarch64)")
     imagen, ramdisk_n = armar(respaldo, programa)
     particion = len(respaldo)
+    # El único tamaño de disco de inicio que se sabe que este cargador acepta es el de la
+    # recuperación original (15,2 MB arranca; 19,2 MB no): no pasarse de ahí.
+    probado = len(leer_imagen(respaldo)["ramdisk"])
+    if ramdisk_n > probado:
+        raise SystemExit(
+            f"el disco de inicio pesa {ramdisk_n} bytes y el más grande que se sabe que arranca pesa {probado}: "
+            "la tablet quedaría reiniciándose sin parar. Hay que achicar el programa."
+        )
     if len(imagen) > particion:
         raise SystemExit(f"la imagen ({len(imagen)} bytes) no cabe en la partición de recuperación ({particion} bytes): compila con PERFIL=imagen")
     # Comprobación: al volver a leer la imagen deben salir el mismo kernel y el mismo dtbo del respaldo.
     de_vuelta, original = leer_imagen(imagen), leer_imagen(respaldo)
     assert de_vuelta["kernel"] == original["kernel"] and de_vuelta["dtbo"] == original["dtbo"]
-    assert gzip.decompress(de_vuelta["ramdisk"]).count(programa) == 1
+    assert lzma.decompress(de_vuelta["ramdisk"]).count(programa) == 1
     open(sys.argv[3], "wb").write(imagen)
     print(f"{sys.argv[3]}: {len(imagen)} bytes (disco de inicio {ramdisk_n} bytes; quedan {particion - len(imagen)} libres en la partición)")
     print("sha256:", hashlib.sha256(imagen).hexdigest())

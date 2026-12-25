@@ -23,8 +23,11 @@ suma_tablet() { "${ADB[@]}" shell -n "head -c $1 $PARTICION | sha256sum" | cut -
 comprobar_tablet() {
   "${ADB[@]}" get-state >/dev/null 2>&1 || { echo "No veo la tablet por adb." >&2; exit 1; }
   [ "$("${ADB[@]}" shell -n id -u | tr -d '\r')" = 0 ] || { echo "Hace falta root: adb root" >&2; exit 1; }
-  local modelo; modelo="$("${ADB[@]}" shell -n getprop ro.product.vendor.model | tr -d '\r')"
-  [ "$modelo" = "SM-T510" ] || { echo "Esto es solo para la SM-T510 (conectada: $modelo)." >&2; exit 1; }
+  # Sirve desde Android (con root) y desde TWRP, que la llama por su nombre de fábrica.
+  local modelo equipo
+  modelo="$("${ADB[@]}" shell -n getprop ro.product.vendor.model | tr -d '\r')"
+  equipo="$("${ADB[@]}" shell -n getprop ro.product.device | tr -d '\r')"
+  [ "$modelo" = "SM-T510" ] || [ "$equipo" = "gta3xlwifi" ] || { echo "Esto es solo para la SM-T510 (conectada: $modelo $equipo)." >&2; exit 1; }
 }
 
 escribir() {  # escribir <archivo local>
@@ -42,7 +45,7 @@ escribir() {  # escribir <archivo local>
 case "${1:-}" in
   construir)
     [ -f "$RESPALDO" ] || { echo "Falta $RESPALDO (el respaldo de la recuperación; de ahí sale el kernel)." >&2; exit 1; }
-    PERFIL=imagen scripts/directo.sh compilar
+    scripts/directo.sh compilar
     python3 scripts/imagen.py "$RESPALDO" dist/oxido-directo "$IMAGEN"
     ;;
   instalar)

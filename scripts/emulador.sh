@@ -23,7 +23,7 @@ MODULOS="/lib/modules/$VERSION/kernel"
 TAMANO="${TAMANO:-1280x800}"
 DENSIDAD="${DENSIDAD:-1}"
 ANCHO="${TAMANO%x*}"; ALTO="${TAMANO#*x}"
-DISCO_INICIO=dist/emulador-inicio.gz
+DISCO_INICIO=dist/emulador-inicio.xz
 DISCO_DATOS=dist/emulador-datos.img
 
 preparar() {
