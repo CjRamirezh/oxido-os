@@ -234,6 +234,9 @@ pub struct OsApp {
     pub store: store::StoreState,
     pub installed: Vec<AppId>,
     pub data_dir: std::path::PathBuf,
+    /// El equipo real (batería, memoria, brillo) o, en el PC, uno simulado.
+    pub equipo: plataforma::Equipo,
+    pub charging: bool,
     pub battery: f32,
     pub boot_time: f64,
     pub toast: Option<(String, f64)>,
@@ -246,7 +249,7 @@ pub struct OsApp {
 }
 
 impl OsApp {
-    #[cfg(feature = "ventana")]
+    #[cfg(all(feature = "ventana", not(target_os = "android")))]
     fn new(cc: &eframe::CreationContext<'_>, shot_path: Option<String>) -> Self {
         apply_style(&cc.egui_ctx);
         Self::create(shot_path)
@@ -266,6 +269,8 @@ impl OsApp {
             store: store::StoreState::new(),
             installed: store::load_installed(&data),
             data_dir: data,
+            equipo: plataforma::Equipo::simulado(),
+            charging: false,
             phase: if skip_intro { Phase::Desktop } else { Phase::Boot(0.0) },
             open: Vec::new(),
             current: None,
@@ -352,7 +357,15 @@ impl OsApp {
         self.toast = Some((msg.into(), t));
     }
 
+    /// Memoria total del equipo en MiB: la real, o la de la tablet en el simulador.
+    pub fn mem_total(&self) -> u32 {
+        self.equipo.lectura.mem_total_mib.unwrap_or(plataforma::MEMORIA_TABLET_MIB)
+    }
+
     pub fn mem_used(&self) -> u32 {
+        if let Some(m) = self.equipo.lectura.mem_usada_mib {
+            return m;
+        }
         let per = |a: &AppId| match a {
             AppId::Paint => 180,
             AppId::Monitor => 90,
@@ -369,6 +382,7 @@ impl OsApp {
             uptime_s: now - self.boot_time,
             open_apps: self.open.iter().map(|a| a.name().to_string()).collect(),
             mem_used_mb: self.mem_used(),
+            mem_total_mb: self.mem_total(),
             battery: self.battery,
             wifi: if self.settings.wifi && !self.settings.airplane { self.settings.wifi_ssid.clone() } else { None },
             installed: self.installed.iter().map(|a| (a.name().to_string(), store::meta(*a).version)).collect(),
@@ -678,10 +692,28 @@ impl OsApp {
             }
         }
 
-        // Batería simulada.
-        let dt = ctx.input(|i| i.stable_dt).min(0.1);
-        let drain = if self.settings.saver { 0.004 } else { 0.008 + 0.01 * self.settings.brightness };
-        self.battery = (self.battery - drain * dt).max(1.0);
+        // Datos del equipo: reales si los hay (tablet); si no, batería simulada.
+        if self.equipo.actualizar(now) {
+            let l = self.equipo.lectura.clone();
+            if let Some(b) = l.bateria {
+                self.battery = b;
+            }
+            self.charging = l.cargando.unwrap_or(false);
+            if let Some(w) = l.wifi {
+                self.settings.wifi = w;
+                self.settings.wifi_ssid = w.then(|| l.red.clone().unwrap_or_else(|| "Red Wi-Fi".into()));
+            }
+        }
+        if self.equipo.lectura.bateria.is_none() {
+            let dt = ctx.input(|i| i.stable_dt).min(0.1);
+            let drain = if self.settings.saver { 0.004 } else { 0.008 + 0.01 * self.settings.brightness };
+            self.battery = (self.battery - drain * dt).max(1.0);
+        }
+        self.equipo.poner_brillo(self.settings.brightness);
+        // La tecla «atrás» de Android (o Escape en el PC) hace lo mismo que el botón Atrás.
+        if self.phase == Phase::Desktop && ctx.input(|i| i.key_pressed(egui::Key::BrowserBack)) {
+            self.go_back();
+        }
 
         // El sistema ocupa siempre la pantalla entera, de borde a borde.
         let full = ctx.content_rect();
@@ -700,9 +732,9 @@ impl OsApp {
             self.kb.target = None;
         }
 
-        // Brillo: oscurece la pantalla entera.
+        // Brillo: si el equipo no cambia el brillo de verdad, se oscurece el dibujo.
         let dim = ((1.0 - self.settings.brightness) * 0.65 * 255.0) as u8;
-        if dim > 0 {
+        if dim > 0 && !self.equipo.brillo_real {
             let p = ctx.layer_painter(LayerId::new(Order::Foreground, Id::unique("brillo")));
             p.rect_filled(ctx.content_rect(), 0.0, Color32::from_black_alpha(dim));
         }
@@ -798,9 +830,9 @@ impl OsApp {
         p.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * prog, 6.0)), 3.0, orange);
 
         let log = [
-            "[0.000] oxido-kernel 0.1.0 aarch64 — hola desde Rust",
+            "[0.000] oxido 0.2.0 — hola desde Rust",
             "[0.012] CPU0-1: Cortex-A73 @ 1.8 GHz · CPU2-7: Cortex-A53 @ 1.6 GHz",
-            "[0.031] memoria: 3072 MiB detectados",
+            &format!("[0.031] memoria: {} MiB detectados", self.mem_total()),
             "[0.140] pantalla: framebuffer 1920x1200 32bpp",
             "[0.402] táctil: panel capacitivo listo",
             "[0.760] almacenamiento: eMMC montado en /",
@@ -946,7 +978,7 @@ impl OsApp {
         p.text(
             c1.left_top() + vec2(18.0, 90.0),
             Align2::LEFT_TOP,
-            format!("Memoria {} / 3072 MiB · {} apps abiertas", self.mem_used(), self.open.len()),
+            format!("Memoria {} / {} MiB · {} apps abiertas", self.mem_used(), self.mem_total(), self.open.len()),
             FontId::proportional(13.0),
             Color32::from_white_alpha(200),
         );
@@ -1163,7 +1195,13 @@ impl OsApp {
         let bat = Rect::from_min_size(pos2(x - 26.0, y - 6.0), vec2(24.0, 12.0));
         p.rect_stroke(bat, 3.0, Stroke::new(1.4, Color32::WHITE), StrokeKind::Inside);
         p.rect_filled(Rect::from_min_size(pos2(bat.right(), y - 3.0), vec2(2.0, 6.0)), 1.0, Color32::WHITE);
-        let fill_col = if self.battery < 15.0 { Color32::from_rgb(255, 90, 80) } else { Color32::WHITE };
+        let fill_col = if self.charging {
+            Color32::from_rgb(120, 230, 140) // cargando
+        } else if self.battery < 15.0 {
+            Color32::from_rgb(255, 90, 80)
+        } else {
+            Color32::WHITE
+        };
         p.rect_filled(
             Rect::from_min_size(bat.min + vec2(2.5, 2.5), vec2((bat.width() - 5.0) * self.battery / 100.0, bat.height() - 5.0)),
             1.0,

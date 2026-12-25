@@ -302,7 +302,10 @@ fn ajustes_muestran_el_estado_real_de_la_tablet() {
     tap(&mut h, "Ajustes");
     tap(&mut h, "Acerca de la tablet");
     let _ = h.get_by_label("Galaxy Tab A 10.1 (2019) · SM-T510 (solo Wi-Fi)");
-    let _ = h.get_by_label("Bootloader desbloqueado · LineageOS instalado");
+    let _ = h.get_by_label("Bootloader desbloqueado · LineageOS 21 (32 bits)");
+    // La tablet de la persona es la de 2 GB: el simulador ya no supone 3 GB.
+    let _ = h.get_by_label("2 GB (1909 MiB utilizables)");
+    let _ = h.get_by_label("Óxido OS 0.2 (simulador)");
     tap(&mut h, "Fondo de pantalla");
     let _ = h.get_by_label("Océano");
 }
@@ -566,3 +569,69 @@ include!("tests_pdf.rs");
 
 // Pruebas de la app Música.
 include!("tests_music.rs");
+
+
+// ---------- equipo real (batería, memoria, brillo) ----------
+
+/// Un equipo de mentira que informa lo que la tablet real informó el 25-12-2026.
+struct EquipoDePrueba {
+    brillos: std::sync::Arc<std::sync::Mutex<Vec<f32>>>,
+}
+
+impl plataforma::Puente for EquipoDePrueba {
+    fn nombre(&self) -> &'static str {
+        "Android"
+    }
+    fn leer(&mut self) -> plataforma::Lectura {
+        plataforma::Lectura {
+            bateria: Some(67.0),
+            cargando: Some(true),
+            mem_total_mib: Some(1909),
+            mem_usada_mib: Some(1210),
+            wifi: Some(true),
+            red: None,
+        }
+    }
+    fn brillo(&mut self, nivel: f32) -> bool {
+        self.brillos.lock().unwrap().push(nivel);
+        true
+    }
+}
+
+#[test]
+fn con_equipo_real_muestra_bateria_y_memoria_reales() {
+    let brillos = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut app = fresh_app();
+    app.phase = Phase::Desktop;
+    app.equipo = plataforma::Equipo::con_puente(Box::new(EquipoDePrueba { brillos: brillos.clone() }));
+    let mut h = tablet_with(app, LANDSCAPE);
+    h.run_steps(3);
+    assert_eq!(h.state().battery, 67.0);
+    assert!(h.state().charging);
+    assert_eq!(h.state().mem_used(), 1210);
+    assert_eq!(h.state().mem_total(), 1909);
+    // El brillo de Ajustes llega a la pantalla real, una sola vez mientras no cambie.
+    assert_eq!(brillos.lock().unwrap().as_slice(), &[0.85]);
+    assert!(h.state().equipo.brillo_real);
+    // La batería real no se «gasta» sola como la simulada.
+    h.run_steps(120);
+    assert_eq!(h.state().battery, 67.0);
+}
+
+#[test]
+fn sin_equipo_real_la_bateria_es_simulada() {
+    let mut h = tablet(LANDSCAPE);
+    let antes = h.state().battery;
+    h.run_steps(200);
+    assert!(h.state().battery < antes, "la batería simulada baja con el tiempo");
+    assert!(!h.state().equipo.es_real());
+    assert_eq!(h.state().mem_total(), plataforma::MEMORIA_TABLET_MIB);
+}
+
+#[test]
+fn meminfo_se_interpreta_como_en_la_tablet() {
+    // Tal cual lo entregó la SM-T510.
+    let texto = "MemTotal:        1955172 kB\nMemFree:           55216 kB\nMemAvailable:     640260 kB\nBuffers:            5880 kB\n";
+    assert_eq!(plataforma::memoria_de(texto), Some((1909, 1284)));
+    assert_eq!(plataforma::memoria_de("nada"), None);
+}

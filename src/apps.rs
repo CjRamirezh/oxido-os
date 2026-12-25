@@ -194,17 +194,24 @@ impl OsApp {
                 heading(ui, pal, "Acerca de la tablet");
                 card(ui, pal, |ui| {
                     egui::Grid::new("about").num_columns(2).spacing([40.0, 10.0]).show(ui, |ui| {
+                        let memoria = format!("2 GB ({} MiB utilizables)", self.mem_total());
+                        let sistema = format!("Óxido OS 0.2 ({})", self.equipo.origen());
+                        let kernel = match self.equipo.origen() {
+                            "simulador" => "simulado en el PC",
+                            "Android" => "Linux 4.4 (el de LineageOS; Óxido OS corre como app)",
+                            _ => "Linux 4.4 (Óxido OS es el único programa en pantalla)",
+                        };
                         let rows = [
                             ("Modelo", "Galaxy Tab A 10.1 (2019) · SM-T510 (solo Wi-Fi)"),
                             ("Nombre clave", "gta3xlwifi"),
                             ("Procesador", "Exynos 7904 · 2× Cortex-A73 1,8 GHz + 6× Cortex-A53 1,6 GHz"),
                             ("Gráficos", "Mali-G71 MP2"),
-                            ("Memoria", "2 GB o 3 GB (según versión; el simulador asume 3 GB)"),
+                            ("Memoria", memoria.as_str()),
                             ("Pantalla", "10,1\" TFT · 1920 × 1200"),
                             ("Batería", "6150 mAh"),
-                            ("Sistema", "Óxido OS 0.1 (simulador)"),
-                            ("Estado real", "Bootloader desbloqueado · LineageOS instalado"),
-                            ("Kernel", "oxido 0.1.0 · aarch64"),
+                            ("Sistema", sistema.as_str()),
+                            ("Estado real", "Bootloader desbloqueado · LineageOS 21 (32 bits)"),
+                            ("Kernel", kernel),
                             ("Escrito en", "Rust"),
                         ];
                         for (k, v) in rows {
@@ -806,7 +813,8 @@ impl OsApp {
                     p.add(Shape::line(pts, Stroke::new(2.0, pal.accent)));
                     ui.add_space(6.0);
                     ui.label(RichText::new("Memoria").size(16.0).strong().color(pal.text));
-                    ui.add(egui::ProgressBar::new(mem as f32 / 3072.0).desired_height(14.0).text(format!("{mem} MiB de 3072 MiB")));
+                    let total = self.mem_total();
+                    ui.add(egui::ProgressBar::new(mem as f32 / total as f32).desired_height(14.0).text(format!("{mem} MiB de {total} MiB")));
                     ui.label(RichText::new(format!("Encendido: {}", crate::shell::fmt_uptime(uptime))).size(13.0).color(pal.sub));
                 });
             });

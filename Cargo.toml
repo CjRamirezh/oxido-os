@@ -43,6 +43,8 @@ eframe = { version = "0.37", optional = true }
 eframe = { version = "0.37", optional = true, default-features = false, features = ["default_fonts", "wgpu", "android-native-activity"] }
 winit = { version = "0.30", default-features = false, features = ["android-native-activity"] }
 # Los avisos de las bibliotecas (wgpu, winit) van a logcat.
+# Llamadas a Android (batería, Wi-Fi, brillo) desde Rust.
+jni = "0.21"
 android_logger = "0.15"
 log = "0.4"
 

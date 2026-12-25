@@ -28,7 +28,7 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
 
     super::registrar_fallos();
     android_logger::init_once(
-        android_logger::Config::default().with_max_level(log::LevelFilter::Warn).with_tag("OxidoOS-lib"),
+        android_logger::Config::default().with_max_level(log::LevelFilter::Error).with_tag("OxidoOS-lib"),
     );
     logcat("arrancando Óxido OS");
 
@@ -39,6 +39,7 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
         .join("oxido-datos");
     logcat(&format!("datos en {}", datos.display()));
 
+    let app_puente = app.clone();
     let mut options = eframe::NativeOptions::default();
     options.android_app = Some(app);
     // El chip gráfico de la tablet (Mali-G71) admite menos que los límites normales de wgpu:
@@ -60,6 +61,7 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
         Box::new(move |cc| {
             crate::apply_style(&cc.egui_ctx);
             let mut os = OsApp::create_in(None, datos);
+            os.equipo = super::Equipo::con_puente(Box::new(PuenteAndroid { app: app_puente }));
             // `setprop debug.oxido.abrir <app>` abre una app al empezar (para pruebas desde el PC).
             if let Some(id) = propiedad("debug.oxido.abrir").as_deref().and_then(crate::AppId::from_name) {
                 os.phase = Phase::Desktop;
@@ -85,4 +87,74 @@ pub fn propiedad(nombre: &str) -> Option<String> {
         return None;
     }
     Some(String::from_utf8_lossy(&buf[..n as usize]).into_owned())
+}
+
+/// Batería, Wi-Fi y brillo reales, preguntándole a Android por JNI (métodos de `OxidoActivity`).
+#[cfg(feature = "android")]
+struct PuenteAndroid {
+    app: winit::platform::android::activity::AndroidApp,
+}
+
+#[cfg(feature = "android")]
+impl PuenteAndroid {
+    /// Ejecuta `f` con el entorno Java y la actividad. `None` si algo falla (queda en logcat).
+    fn con_java<T>(&self, f: impl FnOnce(&mut jni::JNIEnv, &jni::objects::JObject) -> jni::errors::Result<T>) -> Option<T> {
+        let vm = unsafe { jni::JavaVM::from_raw(self.app.vm_as_ptr() as *mut _) }.ok()?;
+        let mut env = vm.attach_current_thread().ok()?;
+        let actividad = unsafe { jni::objects::JObject::from_raw(self.app.activity_as_ptr() as jni::sys::jobject) };
+        match f(&mut env, &actividad) {
+            Ok(v) => Some(v),
+            Err(e) => {
+                let _ = env.exception_clear();
+                logcat(&format!("llamada a Android falló: {e}"));
+                None
+            }
+        }
+    }
+}
+
+#[cfg(feature = "android")]
+impl super::Puente for PuenteAndroid {
+    fn nombre(&self) -> &'static str {
+        "Android"
+    }
+
+    fn leer(&mut self) -> super::Lectura {
+        let mut l = super::Lectura::default();
+        if let Some((total, usada)) = super::leer_meminfo() {
+            l.mem_total_mib = Some(total);
+            l.mem_usada_mib = Some(usada);
+        }
+        let texto = self.con_java(|env, act| {
+            let s = env.call_method(act, "estado", "()Ljava/lang/String;", &[])?.l()?;
+            let s: String = env.get_string(&jni::objects::JString::from(s))?.into();
+            Ok(s)
+        });
+        if let Some(texto) = texto {
+            leer_estado(&texto, &mut l);
+        }
+        l
+    }
+
+    fn brillo(&mut self, nivel: f32) -> bool {
+        self.con_java(|env, act| {
+            env.call_method(act, "brillo", "(F)V", &[jni::objects::JValue::Float(nivel)])?;
+            Ok(())
+        })
+        .is_some()
+    }
+}
+
+/// Interpreta el texto de `OxidoActivity.estado()`: `bateria=66;cargando=1;wifi=1`.
+pub fn leer_estado(texto: &str, l: &mut super::Lectura) {
+    for par in texto.split(';') {
+        let Some((k, v)) = par.split_once('=') else { continue };
+        match k {
+            "bateria" => l.bateria = v.parse().ok().filter(|b: &f32| (0.0..=100.0).contains(b)),
+            "cargando" => l.cargando = Some(v == "1"),
+            "wifi" => l.wifi = Some(v == "1"),
+            "red" if !v.is_empty() => l.red = Some(v.to_string()),
+            _ => {}
+        }
+    }
 }

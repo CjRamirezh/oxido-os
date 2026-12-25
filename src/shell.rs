@@ -173,6 +173,7 @@ pub struct SysInfo {
     pub uptime_s: f64,
     pub open_apps: Vec<String>,
     pub mem_used_mb: u32,
+    pub mem_total_mb: u32,
     pub battery: f32,
     pub wifi: Option<String>,
     /// Apps instaladas: nombre visible y versión.
@@ -342,7 +343,7 @@ impl Terminal {
                     "           GPU: Mali-G71 MP2".to_string(),
                     "           Pantalla: 1920x1200".to_string(),
                     format!("           Encendido: {}", fmt_uptime(info.uptime_s)),
-                    format!("           Memoria: {} MiB / 3072 MiB", info.mem_used_mb),
+                    format!("           Memoria: {} MiB / {} MiB", info.mem_used_mb, info.mem_total_mb),
                     format!("           Bateria: {:.0}%", info.battery),
                     format!(
                         "           Wi-Fi: {}",
@@ -356,9 +357,9 @@ impl Terminal {
                 out.push("          total     usado     libre".into());
                 out.push(format!(
                     "Mem:   {:>7}   {:>7}   {:>7}   (MiB)",
-                    3072,
+                    info.mem_total_mb,
                     info.mem_used_mb,
-                    3072 - info.mem_used_mb.min(3072)
+                    info.mem_total_mb - info.mem_used_mb.min(info.mem_total_mb)
                 ));
             }
             "ps" => {

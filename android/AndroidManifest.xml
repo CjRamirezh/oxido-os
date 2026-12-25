@@ -6,6 +6,8 @@
     android:versionName="0.2.0">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
+    <!-- Para saber si hay Wi-Fi (no da acceso a Internet ni a la ubicación). -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <application
         android:label="Óxido OS"

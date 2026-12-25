@@ -39,7 +39,7 @@ cp "$SO" "$TMP/lib/$ABI/liboxido_os.so"
 
 # La única clase Java (OxidoActivity): javac + d8 → classes.dex.
 mkdir -p "$TMP/clases" "$TMP/dex"
-JAVAC="$(command -v javac || ls "$HOME"/Android/jdk/bin/javac "$HOME"/Android/jdk/*/bin/javac 2>/dev/null | head -1)"
+JAVAC="$(command -v javac || { ls "$HOME"/Android/jdk/bin/javac "$HOME"/Android/jdk/*/bin/javac 2>/dev/null || true; } | head -1)"
 [ -x "$JAVAC" ] || { echo "falta javac (un JDK): instálalo o descomprime uno en ~/Android/jdk" >&2; exit 1; }
 "$JAVAC" -nowarn --release 8 -cp "$PLATFORM" -d "$TMP/clases" $(find android/java -name '*.java') 2>&1 | grep -v "^warning\|^Note:" || true
 "$BT/d8" --lib "$PLATFORM" --min-api $API --output "$TMP/dex" $(find "$TMP/clases" -name '*.class')
