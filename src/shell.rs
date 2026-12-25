@@ -370,7 +370,7 @@ impl Terminal {
                     out.push(format!("  {:>3}  {}", 100 + i, a));
                 }
             }
-            "fecha" | "date" => out.push(chrono::Local::now().format("%d/%m/%Y %H:%M:%S").to_string()),
+            "fecha" | "date" => out.push(crate::ahora_local().format("%d/%m/%Y %H:%M:%S").to_string()),
             "abrir" | "open" => match args.first() {
                 None => out.push("abrir: indica una app (ajustes, notas, terminal, dibujo, calculadora, archivos, monitor, guia, pdfcraft, apps)".into()),
                 Some(a) => return TermAction::Open(a.to_string()),

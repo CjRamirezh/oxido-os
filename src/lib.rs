@@ -660,14 +660,36 @@ fn meses(n: u32) -> &'static str {
     ][(n as usize + 11) % 12]
 }
 
+/// Zona horaria elegida a mano (p. ej. «America/Santiago»). Sin ella se usa la del sistema
+/// anfitrión; hace falta cuando Óxido OS corre sin Android, que es quien la sabría.
+static ZONA: std::sync::OnceLock<chrono_tz::Tz> = std::sync::OnceLock::new();
+
+/// Fija la zona horaria por su nombre IANA. `false` si el nombre no existe (o ya había una).
+pub fn fijar_zona(nombre: &str) -> bool {
+    nombre.trim().parse::<chrono_tz::Tz>().map(|z| ZONA.set(z).is_ok()).unwrap_or(false)
+}
+
+/// La fecha y hora locales de este momento.
+pub fn ahora_local() -> chrono::NaiveDateTime {
+    hora_local_de(chrono::Utc::now())
+}
+
+/// La hora local que corresponde a un instante dado.
+pub fn hora_local_de(instante: chrono::DateTime<chrono::Utc>) -> chrono::NaiveDateTime {
+    match ZONA.get() {
+        Some(z) => instante.with_timezone(z).naive_local(),
+        None => instante.with_timezone(&chrono::Local).naive_local(),
+    }
+}
+
 pub fn fecha_larga() -> String {
     use chrono::Datelike;
-    let n = chrono::Local::now();
+    let n = ahora_local();
     format!("{} {} de {}", dias(n.weekday().num_days_from_monday()), n.day(), meses(n.month()))
 }
 
 pub fn hora() -> String {
-    chrono::Local::now().format("%H:%M").to_string()
+    ahora_local().format("%H:%M").to_string()
 }
 
 #[cfg(feature = "ventana")]

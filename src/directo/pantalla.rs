@@ -2,7 +2,7 @@
 //! en la tablet, `/dev/fb0` en un PC o emulador): una zona de memoria donde cada
 //! número es un píxel. Sin Android, sin servidor gráfico.
 
-use crate::raster::Lienzo;
+use crate::raster::{Dano, Lienzo};
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd;
@@ -446,8 +446,8 @@ impl Pantalla {
     }
 
     /// Copia lo dibujado a la pantalla, girándolo si hace falta, y le pide al kernel mostrarlo.
-    /// `filas` limita la copia a las filas (de lo dibujado) que cambiaron; solo se usa sin giro.
-    pub fn mostrar(&mut self, lienzo: &Lienzo, giro: Giro, filas: Option<(usize, usize)>) -> io::Result<()> {
+    /// `dano` es la zona de lo dibujado que cambió (`None` = copiar todo).
+    pub fn mostrar(&mut self, lienzo: &Lienzo, giro: Giro, dano: Option<Dano>) -> io::Result<()> {
         let (lw, lh) = giro.logico(self.ancho, self.alto);
         if lienzo.ancho != lw || lienzo.alto != lh {
             return Err(io::Error::other("lo dibujado no tiene el tamaño de la pantalla"));
@@ -455,15 +455,19 @@ impl Pantalla {
         let (sr, sg, sb, op) = (self.rojo, self.verde, self.azul, self.opaco);
         let directo = sr == 0 && sg == 8 && sb == 16;
         let (w, h) = (self.ancho, self.alto);
+        // La zona que cambió, llevada a filas del panel según el giro.
+        let filas = dano.map(|d| match giro {
+            Giro::Normal => (d.y0, d.y1),
+            Giro::Invertido => (h.saturating_sub(d.y1), h.saturating_sub(d.y0)),
+            Giro::Derecha => (d.x0, d.x1),
+            Giro::Izquierda => (h.saturating_sub(d.x1), h.saturating_sub(d.x0)),
+        });
         // Destino: la imagen de atrás (Samsung) o la memoria del framebuffer clásico.
         let (mem, paso, directo, conv_op, filas) = match &mut self.decon {
             Some(d) => {
                 // Con dos imágenes alternadas, la de atrás tiene dos fotogramas de atraso:
                 // hay que copiarle lo que cambió ahora y lo que cambió en el anterior.
-                let ahora = match (giro, filas) {
-                    (Giro::Normal, Some(f)) => Some(f),
-                    _ => None,
-                };
+                let ahora = filas;
                 let copiar = if d.completos > 0 {
                     d.completos -= 1;
                     None
@@ -517,9 +521,9 @@ impl Pantalla {
                 }
             }
         };
-        let (y0, y1) = match (giro, filas) {
-            (Giro::Normal, Some((a, b))) => (a.min(h), b.min(h)),
-            _ => (0, h),
+        let (y0, y1) = match filas {
+            Some((a, b)) => (a.min(h), b.min(h)),
+            None => (0, h),
         };
         let hilos = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 8);
         let total = y1.saturating_sub(y0);

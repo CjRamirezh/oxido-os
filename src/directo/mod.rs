@@ -9,7 +9,7 @@ pub mod pantalla;
 pub mod tactil;
 
 use crate::plataforma::{registrar, Equipo, Lectura, Puente};
-use crate::raster::{Dibujante, Lienzo};
+use crate::raster::{Dano, Dibujante, Lienzo};
 use crate::{AppId, OsApp, Phase};
 use egui::{pos2, vec2, Event, PointerButton, Pos2, Rect, TouchDeviceId, TouchId, TouchPhase, ViewportId};
 use pantalla::{Giro, Pantalla};
@@ -40,6 +40,10 @@ pub struct Opciones {
     pub png: Option<PathBuf>,
     /// Tamaño en píxeles para `png` (por defecto el de la tablet en vertical, 1200×1920).
     pub tamano: (usize, usize),
+    /// Con `png`: cuántos fotogramas correr para medir el rendimiento.
+    pub medir: u32,
+    /// Zona horaria (nombre IANA). `None` = la guardada en los datos, o la de Chile continental.
+    pub zona: Option<String>,
 }
 
 impl Opciones {
@@ -57,6 +61,8 @@ impl Opciones {
             info: false,
             png: None,
             tamano: (1200, 1920),
+            medir: 30,
+            zona: None,
         };
         let mut i = 1;
         let valor = |i: &mut usize| -> Result<String, String> {
@@ -81,6 +87,8 @@ impl Opciones {
                 "--prueba-pantalla" => o.prueba_pantalla = true,
                 "--info" => o.info = true,
                 "--png" => o.png = Some(valor(&mut i)?.into()),
+                "--zona" => o.zona = Some(valor(&mut i)?),
+                "--medir" => o.medir = valor(&mut i)?.parse().map_err(|_| "número de fotogramas no válido".to_string())?,
                 "--tamano" => {
                     let v = valor(&mut i)?;
                     let par = v.split_once('x').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)));
@@ -108,9 +116,11 @@ pub const AYUDA: &str = "Óxido OS directo sobre el kernel Linux (sin Android)
   --abrir <app>         abrir una app al empezar
   --fb <ruta>           framebuffer a usar (por defecto lo busca)
   --prueba-pantalla     mostrar barras de colores y salir
+  --zona <nombre>       zona horaria, p. ej. America/Santiago (se recuerda para la próxima vez)
   --info                decir qué pantalla y entradas hay, y salir
   --png <archivo>       sin pantalla: dibujar en memoria y guardar la imagen
   --tamano <AxB>        tamaño en píxeles para --png (por defecto 1200x1920)
+  --medir <n>           con --png: correr n fotogramas y decir cuánto tarda cada etapa
 
 Para salir en la tablet: mantén Volumen+ y Volumen− a la vez dos segundos.";
 
@@ -243,6 +253,8 @@ pub struct Motor {
     pub lienzo: Lienzo,
     pub densidad: f32,
     pub fotogramas: u64,
+    /// Segundos acumulados en cada etapa: decidir qué pintar (egui), partirlo en triángulos y pintarlos.
+    pub tiempos: [f64; 3],
 }
 
 impl Motor {
@@ -250,15 +262,22 @@ impl Motor {
     pub fn nuevo(ancho: usize, alto: usize, densidad: f32) -> Self {
         let ctx = egui::Context::default();
         crate::apply_style(&ctx);
-        Motor { ctx, dibujante: Dibujante::nuevo(), lienzo: Lienzo::nuevo(ancho, alto), densidad, fotogramas: 0 }
+        let mut dibujante = Dibujante::nuevo();
+        // OXIDO_HILOS=n fuerza el número de hilos del dibujante (para medir).
+        if let Some(n) = std::env::var("OXIDO_HILOS").ok().and_then(|v| v.parse().ok()) {
+            dibujante.hilos = n;
+        }
+        Motor { ctx, dibujante, lienzo: Lienzo::nuevo(ancho, alto), densidad, fotogramas: 0, tiempos: [0.0; 3] }
     }
 
     pub fn cambiar_tamano(&mut self, ancho: usize, alto: usize) {
         self.lienzo = Lienzo::nuevo(ancho, alto);
+        self.dibujante.repintar_todo = true;
     }
 
-    /// Corre un fotograma: devuelve cuánto esperar antes del siguiente si no pasa nada.
-    pub fn fotograma(&mut self, os: &mut OsApp, tiempo: f64, eventos: Vec<Event>) -> Duration {
+    /// Corre un fotograma. Devuelve cuánto esperar antes del siguiente si no pasa nada,
+    /// y la zona de la imagen que cambió (`None` = quedó igual).
+    pub fn fotograma(&mut self, os: &mut OsApp, tiempo: f64, eventos: Vec<Event>) -> (Duration, Option<Dano>) {
         let tam = vec2(self.lienzo.ancho as f32 / self.densidad, self.lienzo.alto as f32 / self.densidad);
         let mut entrada = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, tam)),
@@ -268,12 +287,20 @@ impl Motor {
             ..Default::default()
         };
         entrada.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(self.densidad);
+        let t0 = Instant::now();
         let salida = self.ctx.run_ui(entrada, |ui| os.frame(ui));
+        let t1 = Instant::now();
         self.dibujante.actualizar_texturas(&salida.textures_delta);
         let primitivas = self.ctx.tessellate(salida.shapes, salida.pixels_per_point);
-        self.dibujante.pintar(&mut self.lienzo, &primitivas, salida.pixels_per_point);
+        let t2 = Instant::now();
+        let dano = self.dibujante.pintar(&mut self.lienzo, &primitivas, salida.pixels_per_point);
+        let t3 = Instant::now();
+        self.tiempos[0] += (t1 - t0).as_secs_f64();
+        self.tiempos[1] += (t2 - t1).as_secs_f64();
+        self.tiempos[2] += (t3 - t2).as_secs_f64();
         self.fotogramas += 1;
-        salida.viewport_output.get(&ViewportId::ROOT).map(|v| v.repaint_delay).unwrap_or(Duration::from_millis(500))
+        let espera = salida.viewport_output.get(&ViewportId::ROOT).map(|v| v.repaint_delay).unwrap_or(Duration::from_millis(500));
+        (espera, dano)
     }
 
 }
@@ -284,18 +311,6 @@ pub fn guardar_png(lienzo: &Lienzo, ruta: &Path) -> Result<(), String> {
         let _ = std::fs::create_dir_all(dir);
     }
     image::save_buffer(ruta, &lienzo.rgba(), lienzo.ancho as u32, lienzo.alto as u32, image::ExtendedColorType::Rgba8).map_err(|e| e.to_string())
-}
-
-/// Primera y última fila que cambiaron entre dos imágenes del mismo tamaño.
-pub fn filas_cambiadas(antes: &Lienzo, ahora: &Lienzo) -> Option<(usize, usize)> {
-    if antes.ancho != ahora.ancho || antes.alto != ahora.alto {
-        return Some((0, ahora.alto));
-    }
-    let w = ahora.ancho;
-    let distinta = |y: usize| antes.px[y * w..(y + 1) * w] != ahora.px[y * w..(y + 1) * w];
-    let primera = (0..ahora.alto).find(|y| distinta(*y))?;
-    let ultima = (primera..ahora.alto).rev().find(|y| distinta(*y)).unwrap_or(primera);
-    Some((primera, ultima + 1))
 }
 
 /// Barras de colores con letreros: sirve para comprobar colores y orientación del panel.
@@ -317,6 +332,7 @@ fn patron(l: &mut Lienzo) {
 /// Punto de entrada del sistema directo. Devuelve el código de salida del programa.
 pub fn principal(o: Opciones) -> i32 {
     crate::plataforma::registrar_fallos();
+    elegir_zona(&o);
     if let Some(ruta) = &o.png {
         return solo_png(&o, ruta);
     }
@@ -364,7 +380,6 @@ pub fn principal(o: Opciones) -> i32 {
 
     let mut motor = Motor::nuevo(lw, lh, o.densidad);
     let mut traductor = Traductor::nuevo((pantalla.ancho as f32, pantalla.alto as f32), giro, o.densidad);
-    let mut previo = Lienzo::nuevo(lw, lh);
     let mut primero = true;
     let inicio = Instant::now();
     let mut dormida = false;
@@ -453,7 +468,6 @@ pub fn principal(o: Opciones) -> i32 {
             giro = giro.siguiente();
             let (w, h) = giro.logico(pantalla.ancho, pantalla.alto);
             motor.cambiar_tamano(w, h);
-            previo = Lienzo::nuevo(w, h);
             traductor.giro = giro;
             pantalla.repintar_todo();
             primero = true;
@@ -466,16 +480,14 @@ pub fn principal(o: Opciones) -> i32 {
 
         // 4. Un fotograma: el sistema decide qué pintar y el dibujante pone los píxeles.
         let t0 = Instant::now();
-        let pedida = motor.fotograma(&mut os, ahora, eventos);
+        let (pedida, dano) = motor.fotograma(&mut os, ahora, eventos);
         let t1 = Instant::now();
-        let cambio = if primero { Some((0, motor.lienzo.alto)) } else { filas_cambiadas(&previo, &motor.lienzo) };
-        if let Some(filas) = cambio {
-            if let Err(e) = pantalla.mostrar(&motor.lienzo, giro, Some(filas)) {
+        let cambio = if primero { Some(Dano::todo(motor.lienzo.ancho, motor.lienzo.alto)) } else { dano };
+        if let Some(zona) = cambio {
+            if let Err(e) = pantalla.mostrar(&motor.lienzo, giro, Some(zona)) {
                 registrar(&format!("no se pudo mostrar: {e}"));
                 return 3;
             }
-            std::mem::swap(&mut previo, &mut motor.lienzo);
-            // El lienzo de trabajo queda con la imagen vieja; el próximo fotograma lo repinta entero.
             primero = false;
         }
         let t2 = Instant::now();
@@ -483,18 +495,22 @@ pub fn principal(o: Opciones) -> i32 {
         t_mostrar += (t2 - t1).as_secs_f64();
         n_medidos += 1;
         if ultimo_informe.elapsed() > Duration::from_secs(10) {
+            let ms = |s: f64| s * 1000.0 / n_medidos as f64;
             registrar(&format!(
-                "rendimiento: {} fotogramas · pintar {:.1} ms · mostrar {:.1} ms (promedio)",
+                "rendimiento: {} fotogramas · {:.1} ms (decidir {:.1} · triángulos {:.1} · pintar {:.1}) · mostrar {:.1} ms",
                 n_medidos,
-                t_pintar * 1000.0 / n_medidos as f64,
-                t_mostrar * 1000.0 / n_medidos as f64
+                ms(t_pintar),
+                ms(motor.tiempos[0]),
+                ms(motor.tiempos[1]),
+                ms(motor.tiempos[2]),
+                ms(t_mostrar)
             ));
+            motor.tiempos = [0.0; 3];
             (t_pintar, t_mostrar, n_medidos) = (0.0, 0.0, 0);
             ultimo_informe = Instant::now();
         }
         if let Some(ruta) = capturar {
-            // La imagen recién mostrada quedó en `previo`.
-            match guardar_png(&previo, &ruta) {
+            match guardar_png(&motor.lienzo, &ruta) {
                 Ok(()) => registrar(&format!("captura guardada en {}", ruta.display())),
                 Err(e) => registrar(&format!("no se pudo guardar la captura: {e}")),
             }
@@ -518,20 +534,59 @@ fn solo_png(o: &Opciones, ruta: &Path) -> i32 {
         os.open_app(id);
     }
     let mut motor = Motor::nuevo(o.tamano.0, o.tamano.1, o.densidad);
-    let t0 = Instant::now();
-    let n = 30;
-    for i in 0..n {
+    let n = o.medir.max(1);
+    // Los primeros fotogramas preparan letras y texturas: no cuentan para la medida.
+    for i in 0..5 {
         motor.fotograma(&mut os, i as f64 / 60.0, Vec::new());
     }
-    let por_fotograma = t0.elapsed().as_secs_f64() * 1000.0 / n as f64;
+    motor.tiempos = [0.0; 3];
+    let t0 = Instant::now();
+    for i in 0..n {
+        // OXIDO_TODO=1 mide el peor caso: repintar la pantalla entera en cada fotograma.
+        if std::env::var_os("OXIDO_TODO").is_some() {
+            motor.dibujante.repintar_todo = true;
+        }
+        // Con el tiempo avanzando: así se miden también las animaciones.
+        motor.fotograma(&mut os, (5 + i) as f64 / 60.0, Vec::new());
+    }
+    let ms = |s: f64| s * 1000.0 / n as f64;
+    let por_fotograma = ms(t0.elapsed().as_secs_f64());
     match guardar_png(&motor.lienzo, ruta) {
         Ok(()) => {
-            registrar(&format!("imagen guardada en {} ({:.1} ms por fotograma)", ruta.display(), por_fotograma));
+            registrar(&format!(
+                "imagen guardada en {} · {:.1} ms por fotograma (decidir {:.1} · triángulos {:.1} · pintar {:.1})",
+                ruta.display(),
+                por_fotograma,
+                ms(motor.tiempos[0]),
+                ms(motor.tiempos[1]),
+                ms(motor.tiempos[2])
+            ));
             0
         }
         Err(e) => {
             registrar(&format!("no se pudo guardar la imagen: {e}"));
             1
         }
+    }
+}
+
+/// Zona horaria por defecto: la de la persona dueña de la tablet.
+pub const ZONA_INICIAL: &str = "America/Santiago";
+
+/// Sin Android nadie nos dice la hora local: la zona viene de `--zona`, del archivo
+/// `zona-horaria` en la carpeta de datos, o es la inicial.
+fn elegir_zona(o: &Opciones) {
+    let archivo = o.datos.join("zona-horaria");
+    let guardada = std::fs::read_to_string(&archivo).ok();
+    let nombre = o.zona.clone().or(guardada.clone()).unwrap_or_else(|| ZONA_INICIAL.to_string());
+    let nombre = nombre.trim().to_string();
+    if crate::fijar_zona(&nombre) {
+        if o.zona.is_some() && guardada.as_deref().map(str::trim) != Some(nombre.as_str()) {
+            let _ = std::fs::create_dir_all(&o.datos);
+            let _ = std::fs::write(&archivo, &nombre);
+        }
+    } else {
+        registrar(&format!("zona horaria desconocida: {nombre}; uso {ZONA_INICIAL}"));
+        crate::fijar_zona(ZONA_INICIAL);
     }
 }
