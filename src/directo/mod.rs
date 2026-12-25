@@ -5,6 +5,7 @@
 //! Es el mismo sistema (las mismas apps) que el simulador y la app de Android; solo
 //! cambia quién pone los píxeles y de dónde vienen los toques.
 
+pub mod inicio;
 pub mod pantalla;
 pub mod tactil;
 
@@ -44,12 +45,17 @@ pub struct Opciones {
     pub medir: u32,
     /// Zona horaria (nombre IANA). `None` = la guardada en los datos, o la de Chile continental.
     pub zona: Option<String>,
+    /// Óxido OS es el primer programa del sistema: monta lo básico y, al terminar, reinicia o apaga.
+    pub inicio: bool,
+    /// El giro vino por la línea de órdenes (si no, se usa el que la persona dejó).
+    pub giro_elegido: bool,
+    /// Ensayo de `inicio` bajo Android: encerrarse antes en esta carpeta vacía.
+    pub ensayo: Option<PathBuf>,
 }
 
-impl Opciones {
-    /// Lee las opciones de la línea de órdenes. `Err` trae el texto de ayuda o el error.
-    pub fn de_argumentos(args: &[String]) -> Result<Opciones, String> {
-        let mut o = Opciones {
+impl Default for Opciones {
+    fn default() -> Self {
+        Opciones {
             datos: PathBuf::from("oxido-datos"),
             control: None,
             giro: Giro::Normal,
@@ -63,7 +69,17 @@ impl Opciones {
             tamano: (1200, 1920),
             medir: 30,
             zona: None,
-        };
+            inicio: false,
+            giro_elegido: false,
+            ensayo: None,
+        }
+    }
+}
+
+impl Opciones {
+    /// Lee las opciones de la línea de órdenes. `Err` trae el texto de ayuda o el error.
+    pub fn de_argumentos(args: &[String]) -> Result<Opciones, String> {
+        let mut o = Opciones::default();
         let mut i = 1;
         let valor = |i: &mut usize| -> Result<String, String> {
             *i += 1;
@@ -76,6 +92,12 @@ impl Opciones {
                 "--giro" => {
                     let v = valor(&mut i)?;
                     o.giro = Giro::desde(&v).ok_or_else(|| format!("giro desconocido: {v} (usa 0, 90, 180 o 270)"))?;
+                    o.giro_elegido = true;
+                }
+                "--inicio" => o.inicio = true,
+                "--ensayo-inicio" => {
+                    o.ensayo = Some(valor(&mut i)?.into());
+                    o.inicio = true;
                 }
                 "--densidad" => o.densidad = valor(&mut i)?.parse().map_err(|_| "densidad no válida".to_string())?,
                 "--segundos" => o.segundos = Some(valor(&mut i)?.parse().map_err(|_| "segundos no válidos".to_string())?),
@@ -118,6 +140,11 @@ pub const AYUDA: &str = "Óxido OS directo sobre el kernel Linux (sin Android)
   --prueba-pantalla     mostrar barras de colores y salir
   --zona <nombre>       zona horaria, p. ej. America/Santiago (se recuerda para la próxima vez)
   --info                decir qué pantalla y entradas hay, y salir
+  --inicio              comportarse como primer programa del sistema (montar /dev, /proc, /sys
+                        y el disco de datos). Se activa solo cuando el kernel lo arranca como init.
+  --ensayo-inicio <carpeta>
+                        ensayar lo anterior bajo Android: se encierra en esa carpeta vacía, con
+                        montajes propios que no se ven desde fuera (las demás rutas son relativas a ella)
   --png <archivo>       sin pantalla: dibujar en memoria y guardar la imagen
   --tamano <AxB>        tamaño en píxeles para --png (por defecto 1200x1920)
   --medir <n>           con --png: correr n fotogramas y decir cuánto tarda cada etapa
@@ -128,6 +155,8 @@ Para salir en la tablet: mantén Volumen+ y Volumen− a la vez dos segundos.";
 pub struct PuenteLinux {
     bateria: Option<PathBuf>,
     brillo: Option<(PathBuf, f32)>,
+    /// Óxido OS es todo el sistema (no hay Android al que volver sin reiniciar).
+    pub inicio: bool,
 }
 
 impl PuenteLinux {
@@ -142,7 +171,7 @@ impl PuenteLinux {
                 (max > 0.0).then(|| (e.path().join("brightness"), max))
             })
         });
-        PuenteLinux { bateria, brillo }
+        PuenteLinux { bateria, brillo, inicio: false }
     }
 
     /// Apaga o enciende la luz de la pantalla (para «dormir» la tablet).
@@ -192,7 +221,11 @@ impl Puente for PuenteLinux {
 
     fn acciones(&self) -> Vec<(&'static str, &'static str)> {
         // Las atiende el bucle principal (devuelven `false` en `accion`).
-        vec![("girar", "Girar pantalla"), ("dormir", "Apagar pantalla"), ("salir", "Volver a Android")]
+        if self.inicio {
+            vec![("girar", "Girar"), ("dormir", "Apagar pantalla"), ("reiniciar", "Reiniciar en Android"), ("apagar", "Apagar tablet")]
+        } else {
+            vec![("girar", "Girar pantalla"), ("dormir", "Apagar pantalla"), ("salir", "Volver a Android")]
+        }
     }
 }
 
@@ -335,18 +368,48 @@ fn patron(l: &mut Lienzo) {
 }
 
 /// Punto de entrada del sistema directo. Devuelve el código de salida del programa.
-pub fn principal(o: Opciones) -> i32 {
+pub fn principal(mut o: Opciones) -> i32 {
     crate::plataforma::registrar_fallos();
+    if let Some(carpeta) = &o.ensayo {
+        if let Err(e) = inicio::encerrarse(carpeta) {
+            registrar(&format!("no se pudo preparar el ensayo en {}: {e}", carpeta.display()));
+            return 4;
+        }
+    }
+    if o.inicio {
+        // Primer programa del sistema: montar lo básico antes que nada.
+        o.datos = inicio::preparar_sistema();
+        if inicio::somos_init() {
+            // Un init no puede morir: ante un fallo grave, se reinicia hacia Android.
+            let anterior = std::panic::take_hook();
+            std::panic::set_hook(Box::new(move |info| {
+                anterior(info);
+                inicio::terminar(inicio::Final::Reiniciar);
+            }));
+        }
+    }
     elegir_zona(&o);
     if let Some(ruta) = &o.png {
         return solo_png(&o, ruta);
     }
-    let mut pantalla = match Pantalla::abrir(o.fb.as_deref()) {
-        Ok(p) => p,
-        Err(e) => {
-            registrar(&format!("no se pudo abrir la pantalla: {e}"));
-            return 2;
+    // Al arrancar como init, el kernel puede tardar un momento en tener lista la pantalla.
+    let intentos = if o.inicio { 100 } else { 1 };
+    let mut pantalla = None;
+    for i in 0..intentos {
+        match Pantalla::abrir(o.fb.as_deref()) {
+            Ok(p) => {
+                pantalla = Some(p);
+                break;
+            }
+            Err(e) if i + 1 == intentos => registrar(&format!("no se pudo abrir la pantalla: {e}")),
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
         }
+    }
+    let Some(mut pantalla) = pantalla else {
+        if o.inicio {
+            inicio::terminar(inicio::Final::Reiniciar);
+        }
+        return 2;
     };
     registrar(&format!("pantalla: {} · camino: {}", pantalla.descripcion(), pantalla.camino()));
     let mut entradas = tactil::abrir_todos();
@@ -357,7 +420,14 @@ pub fn principal(o: Opciones) -> i32 {
         return 0;
     }
 
+    // La orientación que la persona dejó la última vez, salvo que se pida otra.
+    let archivo_giro = o.datos.join("giro");
     let mut giro = o.giro;
+    if !o.giro_elegido {
+        if let Some(g) = std::fs::read_to_string(&archivo_giro).ok().and_then(|t| Giro::desde(t.trim())) {
+            giro = g;
+        }
+    }
     let (lw, lh) = giro.logico(pantalla.ancho, pantalla.alto);
     if o.prueba_pantalla {
         let mut l = Lienzo::nuevo(lw, lh);
@@ -372,7 +442,8 @@ pub fn principal(o: Opciones) -> i32 {
         return 0;
     }
 
-    let puente = PuenteLinux::nuevo();
+    let mut puente = PuenteLinux::nuevo();
+    puente.inicio = o.inicio;
     let luz = PuenteLinux::nuevo();
     let mut os = OsApp::create_in(None, o.datos.clone());
     os.equipo = Equipo::con_puente(Box::new(puente));
@@ -418,6 +489,7 @@ pub fn principal(o: Opciones) -> i32 {
         }
         let mut eventos = Vec::new();
         let mut girar = false;
+        let mut despertar = false;
         for a in avisos {
             match a {
                 Aviso::Dedo { .. } if !dormida => traductor.traducir(a, &mut eventos),
@@ -428,8 +500,10 @@ pub fn principal(o: Opciones) -> i32 {
                     if dormida {
                         luz.luz(0.0);
                         os.phase = Phase::Lock;
+                        os.guardar_ahora();
+                        let _ = pantalla.encender(false);
                     } else {
-                        luz.luz(os.settings.brightness.max(0.04));
+                        despertar = true;
                     }
                 }
                 Aviso::Tecla { codigo: tactil::KEY_VOLUMEUP, pulsada } => vol_mas = pulsada,
@@ -473,8 +547,14 @@ pub fn principal(o: Opciones) -> i32 {
                     dormida = true;
                     luz.luz(0.0);
                     os.phase = Phase::Lock;
+                    os.guardar_ahora();
+                    let _ = pantalla.encender(false);
                 }
                 "salir" => salir = true,
+                "reiniciar" | "apagar" if o.inicio => {
+                    os.guardar_ahora();
+                    inicio::terminar(if pedido == "apagar" { inicio::Final::Apagar } else { inicio::Final::Reiniciar });
+                }
                 _ => {}
             }
         }
@@ -482,8 +562,21 @@ pub fn principal(o: Opciones) -> i32 {
             registrar("salida pedida desde el panel rápido");
             break;
         }
+        if despertar {
+            // Encender el panel, repintar todo (la memoria de pantalla pudo perderse) y recién entonces dar luz.
+            let _ = pantalla.encender(true);
+            pantalla.repintar_todo();
+            motor.dibujante.repintar_todo = true;
+            primero = true;
+        }
         if girar {
             giro = giro.siguiente();
+            let _ = std::fs::write(&archivo_giro, match giro {
+                Giro::Normal => "0",
+                Giro::Derecha => "90",
+                Giro::Invertido => "180",
+                Giro::Izquierda => "270",
+            });
             let (w, h) = giro.logico(pantalla.ancho, pantalla.alto);
             motor.cambiar_tamano(w, h);
             traductor.giro = giro;
@@ -504,9 +597,15 @@ pub fn principal(o: Opciones) -> i32 {
         if let Some(zona) = cambio {
             if let Err(e) = pantalla.mostrar(&motor.lienzo, giro, Some(zona)) {
                 registrar(&format!("no se pudo mostrar: {e}"));
+                if o.inicio {
+                    inicio::terminar(inicio::Final::Reiniciar);
+                }
                 return 3;
             }
             primero = false;
+        }
+        if despertar {
+            luz.luz(os.settings.brightness.max(0.04));
         }
         let t2 = Instant::now();
         t_pintar += (t1 - t0).as_secs_f64();
@@ -541,6 +640,10 @@ pub fn principal(o: Opciones) -> i32 {
     }
     os.guardar_ahora();
     luz.luz(os.settings.brightness.max(0.2));
+    if o.inicio {
+        // Volumen+ y Volumen− juntos (o el fin de una prueba): de vuelta a Android.
+        inicio::terminar(inicio::Final::Reiniciar);
+    }
     0
 }
 

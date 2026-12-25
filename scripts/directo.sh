@@ -7,7 +7,11 @@
 #   scripts/directo.sh correr [seg] [opciones…]
 #                                        detiene Android, corre Óxido OS «seg» segundos
 #                                        (60 por defecto) y vuelve a encender Android
+#   scripts/directo.sh ensayo-inicio [seg]
+#                                        lo mismo, pero como primer programa del sistema
+#                                        (monta /dev, /proc, /sys y su disco él solo)
 #   scripts/directo.sh foto <archivo>    captura lo que Óxido OS está mostrando
+#                                        (en un ensayo como init: CONTROL=raiz/control)
 #   scripts/directo.sh tocar X Y         un toque (píxeles del panel, 1200×1920)
 #   scripts/directo.sh salir             termina antes de tiempo y vuelve a Android
 #   scripts/directo.sh registro          lo que escribió el programa
@@ -42,7 +46,8 @@ case "${1:-}" in
     "${ADB[@]}" shell "mkdir -p $D/control $D/datos"
     "${ADB[@]}" push dist/oxido-directo "$D/oxido-directo" >/dev/null
     "${ADB[@]}" push scripts/correr-en-tablet.sh "$D/correr.sh" >/dev/null
-    "${ADB[@]}" shell "chmod 755 $D/oxido-directo $D/correr.sh"
+    "${ADB[@]}" push scripts/inicio-en-tablet.sh "$D/inicio.sh" >/dev/null
+    "${ADB[@]}" shell "chmod 755 $D/oxido-directo $D/correr.sh $D/inicio.sh"
     echo "copiado a $D"
     ;;
   info)
@@ -54,7 +59,15 @@ case "${1:-}" in
     "${ADB[@]}" shell "rm -f $D/control/*; nohup sh $D/correr.sh $SEG $* >/dev/null 2>&1 &"
     echo "Óxido OS directo por $SEG s (Android vuelve solo al terminar)"
     ;;
+  ensayo-inicio)
+    # Ensayo de Óxido OS «como init» (encerrado en una carpeta vacía), sin tocar el arranque.
+    SEG="${2:-40}"; shift; shift || true
+    "${ADB[@]}" shell "nohup sh $D/inicio.sh $SEG $* >/dev/null 2>&1 &"
+    echo "ensayo como init por $SEG s (Android vuelve solo al terminar)"
+    ;;
   foto)
+    # CONTROL=raiz/control scripts/directo.sh foto …  durante un ensayo como init.
+    D="$D${CONTROL:+/../oxido/$CONTROL/..}"
     "${ADB[@]}" shell "rm -f $D/control/captura.png; touch $D/control/captura"
     for _ in $(seq 1 40); do
       sleep 0.25

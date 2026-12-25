@@ -4,6 +4,13 @@
 fn main() {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
+        // Arrancado por el kernel como primer programa: no hay línea de órdenes que valga
+        // (el kernel pasa restos de la suya), así que se usan las opciones de fábrica.
+        if oxido_os::directo::inicio::somos_init() {
+            let o = oxido_os::directo::Opciones { inicio: true, ..Default::default() };
+            oxido_os::directo::principal(o);
+            oxido_os::directo::inicio::terminar(oxido_os::directo::inicio::Final::Reiniciar);
+        }
         let args: Vec<String> = std::env::args().collect();
         match oxido_os::directo::Opciones::de_argumentos(&args) {
             Ok(o) => std::process::exit(oxido_os::directo::principal(o)),

@@ -3,3 +3,4 @@ oxido-datos/
 *.apk
 *.keystore
 /dist/
+respaldo/

@@ -324,3 +324,59 @@ fn dano_se_une() {
     assert_eq!(a.unir(b), Dano { x0: 0, y0: 0, x1: 128, y1: 192 });
     assert_eq!(Dano::todo(1200, 1920).area(), 1200 * 1920);
 }
+
+// ---------- Óxido OS como primer programa del sistema (init) ----------
+
+#[test]
+fn encuentra_las_particiones_por_nombre() {
+    // Una copia en miniatura de /sys/class/block de la tablet.
+    let sys = carpeta().join("sys");
+    for (dev, nombre) in [("mmcblk0p14", "misc"), ("mmcblk0p28", "cache"), ("mmcblk0p33", "userdata")] {
+        std::fs::create_dir_all(sys.join(dev)).unwrap();
+        std::fs::write(sys.join(dev).join("uevent"), format!("MAJOR=179\nMINOR=28\nDEVNAME={dev}\nDEVTYPE=partition\nPARTN=28\nPARTNAME={nombre}\n")).unwrap();
+    }
+    std::fs::create_dir_all(sys.join("mmcblk0")).unwrap();
+    std::fs::write(sys.join("mmcblk0").join("uevent"), "DEVNAME=mmcblk0\nDEVTYPE=disk\n").unwrap();
+    use crate::directo::inicio::particion_en;
+    assert_eq!(particion_en(&sys, "cache").as_deref(), Some("mmcblk0p28"));
+    assert_eq!(particion_en(&sys, "misc").as_deref(), Some("mmcblk0p14"));
+    assert_eq!(particion_en(&sys, "cach"), None, "el nombre debe calzar entero");
+    assert_eq!(particion_en(&sys, "recovery"), None);
+}
+
+#[test]
+fn borra_la_orden_de_arrancar_en_recuperacion_y_nada_mas() {
+    use crate::directo::inicio::quitar_orden_en;
+    let dir = carpeta();
+    std::fs::create_dir_all(&dir).unwrap();
+    // Una partición «misc» de mentira: la orden al principio y otros datos más adelante.
+    let ruta = dir.join("misc.img");
+    let mut datos = vec![0xAAu8; 4096];
+    datos[..13].copy_from_slice(b"boot-recovery");
+    datos[13..32].fill(0);
+    std::fs::write(&ruta, &datos).unwrap();
+    assert!(quitar_orden_en(&ruta).unwrap());
+    let despues = std::fs::read(&ruta).unwrap();
+    assert!(despues[..832].iter().all(|b| *b == 0), "la orden, el estado y las instrucciones quedan en cero");
+    assert!(despues[832..].iter().all(|b| *b == 0xAA), "lo demás no se toca");
+    assert_eq!(despues.len(), 4096);
+    // Sin orden pendiente no se escribe nada.
+    assert!(!quitar_orden_en(&ruta).unwrap());
+    std::fs::write(&ruta, vec![0x55u8; 4096]).unwrap();
+    assert!(!quitar_orden_en(&ruta).unwrap());
+    assert!(std::fs::read(&ruta).unwrap().iter().all(|b| *b == 0x55));
+}
+
+#[test]
+fn como_init_ofrece_reiniciar_y_apagar_en_vez_de_salir() {
+    use crate::directo::PuenteLinux;
+    use crate::plataforma::Puente;
+    let mut p = PuenteLinux::nuevo();
+    let ids = |p: &PuenteLinux| p.acciones().iter().map(|a| a.0).collect::<Vec<_>>();
+    assert_eq!(ids(&p), vec!["girar", "dormir", "salir"]);
+    p.inicio = true;
+    assert_eq!(ids(&p), vec!["girar", "dormir", "reiniciar", "apagar"]);
+    // Ninguna la ejecuta el puente: quedan pedidas a quien dibuja (que es quien puede reiniciar).
+    assert!(!p.accion("reiniciar"));
+    assert!(!crate::directo::inicio::somos_init());
+}

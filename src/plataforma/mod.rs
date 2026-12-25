@@ -11,8 +11,16 @@ pub fn registrar(texto: &str) {
     #[cfg(all(target_os = "android", feature = "android"))]
     android::logcat(texto);
     #[cfg(not(all(target_os = "android", feature = "android")))]
-    eprintln!("{texto}");
+    if AL_KERNEL.load(std::sync::atomic::Ordering::Relaxed) {
+        // En el registro del kernel se mezcla con todo lo demás: la etiqueta permite encontrarlo.
+        eprintln!("oxido: {texto}");
+    } else {
+        eprintln!("{texto}");
+    }
 }
+
+/// La salida va al registro del kernel (Óxido OS como init): cada línea lleva la etiqueta «oxido:».
+pub static AL_KERNEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Hace que un fallo grave (panic) quede escrito en el registro antes de cerrar el programa.
 pub fn registrar_fallos() {
