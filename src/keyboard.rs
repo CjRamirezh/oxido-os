@@ -5,7 +5,7 @@
 //! enviando los mismos eventos que un teclado físico: texto, borrar e intro.
 
 use crate::{labeled, lerp_color, Palette};
-use eframe::egui::{
+use egui::{
     self, pos2, vec2, Align2, Color32, Event, FontId, Id, Key, Modifiers, Pos2, Rect, Sense, Shape, Stroke, Ui,
 };
 

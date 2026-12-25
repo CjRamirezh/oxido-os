@@ -3,7 +3,7 @@
 use crate::guide::STEPS;
 use crate::shell::Vfs;
 use crate::{gradient, labeled, lerp_color, AppId, Note, OsApp, Palette, Stroke2, WALLPAPERS};
-use eframe::egui::{
+use egui::{
     self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Id, Layout, Margin, Pos2, Rect, RichText, Sense,
     Shape, Stroke, StrokeKind, Ui, UiBuilder,
 };

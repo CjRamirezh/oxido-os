@@ -3,20 +3,48 @@ name = "oxido-os"
 version = "0.1.0"
 edition = "2021"
 
+[lib]
+name = "oxido_os"
+path = "src/lib.rs"
+# "cdylib" es la biblioteca que Android carga como app (liboxido_os.so).
+crate-type = ["lib", "cdylib"]
+
 [[bin]]
 name = "oxido-os"
 path = "src/main.rs"
+required-features = ["ventana"]
+
+[features]
+default = ["ventana"]
+# Ventana con eframe: el simulador en el PC y la app de Android.
+ventana = ["dep:eframe", "sonido"]
+# App de Android (NativeActivity). Se compila con scripts/android.sh.
+android = ["ventana"]
+# Sonido real con Rodio (altavoces del PC o de la tablet).
+sonido = ["dep:rodio"]
 
 [dependencies]
-eframe = "0.37"
+egui = "0.37"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 image ={ version = "0.25", default-features = false, features = ["png"] }
 # PDFCraft, instalado como app de Óxido OS: su motor (abrir, editar, guardar) y su
 # dibujante de páginas, tomados tal cual de la copia local del proyecto PDFCraft.
 pdfcraft-engine = { path = "externos/pdfcraft/crates/engine" }
 pdfcraft-render = { path = "externos/pdfcraft/crates/render" }
-rodio = { version = "0.21", default-features = false, features = ["playback", "symphonia-all"] }
+rodio = { version = "0.21", default-features = false, features = ["playback", "symphonia-all"], optional = true }
 symphonia = { version = "0.5.4", default-features = false }
+
+# En el PC, eframe completo (accesibilidad, portapapeles, X11/Wayland). En Android, lo justo:
+# la accesibilidad de eframe no existe con NativeActivity.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+eframe = { version = "0.37", optional = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+eframe = { version = "0.37", optional = true, default-features = false, features = ["default_fonts", "wgpu", "android-native-activity"] }
+winit = { version = "0.30", default-features = false, features = ["android-native-activity"] }
+# Los avisos de las bibliotecas (wgpu, winit) van a logcat.
+android_logger = "0.15"
+log = "0.4"
 
 [profile.dev]
 opt-level = 1

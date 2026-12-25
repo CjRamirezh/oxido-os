@@ -3,7 +3,7 @@
 
 use crate::apps::{card, heading};
 use crate::{app_icon, labeled, AppId, OsApp, Palette};
-use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Id, Rect, RichText, Sense, Stroke, Ui, UiBuilder};
+use egui::{self, pos2, vec2, Align2, Color32, FontId, Id, Rect, RichText, Sense, Stroke, Ui, UiBuilder};
 use std::path::{Path, PathBuf};
 
 /// Tiempo que tarda una instalación (segundos): copiar y preparar la app.

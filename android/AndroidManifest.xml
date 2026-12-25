@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Óxido OS como app nativa: Android carga liboxido_os.so; OxidoActivity solo oculta las barras de Android. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="cl.oxido.os"
+    android:versionCode="1"
+    android:versionName="0.2.0">
+
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
+
+    <application
+        android:label="Óxido OS"
+        android:hasCode="true"
+        android:debuggable="true"
+        android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+        <activity
+            android:name=".OxidoActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:screenOrientation="fullUser"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|density|uiMode|navigation|touchscreen">
+            <meta-data android:name="android.app.lib_name" android:value="oxido_os" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

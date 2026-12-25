@@ -5,7 +5,7 @@
 
 use crate::apps::heading;
 use crate::{labeled, lerp_color, OsApp, Palette};
-use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Id, Rect, RichText, Sense, Shape, Stroke, Ui, UiBuilder};
+use egui::{self, pos2, vec2, Align2, Color32, FontId, Id, Rect, RichText, Sense, Shape, Stroke, Ui, UiBuilder};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 

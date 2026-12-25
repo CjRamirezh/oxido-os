@@ -6,7 +6,7 @@
 
 use crate::apps::heading;
 use crate::{labeled, OsApp, Palette};
-use eframe::egui::{
+use egui::{
     self, pos2, vec2, Align2, Color32, ColorImage, FontId, Id, Rect, RichText, Sense, Stroke, StrokeKind,
     TextureHandle, TextureOptions, Ui, UiBuilder,
 };
