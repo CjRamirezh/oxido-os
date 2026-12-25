@@ -59,6 +59,23 @@ pub struct AppExterna {
     pub id: String,
 }
 
+/// Un programa corriendo en el equipo, para la app Monitor.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Proceso {
+    pub pid: u32,
+    pub nombre: String,
+    pub mem_mib: f32,
+}
+
+/// Lo que la app Monitor muestra cuando el equipo deja medirlo de verdad.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Actividad {
+    /// Uso de cada núcleo, de 0 a 1.
+    pub nucleos: Vec<f32>,
+    /// Los programas que más memoria usan, de mayor a menor.
+    pub procesos: Vec<Proceso>,
+}
+
 /// El puente con el equipo real: cada plataforma pone el suyo.
 pub trait Puente {
     /// De dónde salen los datos ("Android", "kernel Linux"…).
@@ -82,6 +99,10 @@ pub trait Puente {
     /// Ejecuta una acción. `false` = no es mía (la atiende quien dibuja el sistema).
     fn accion(&mut self, _id: &str) -> bool {
         false
+    }
+    /// Uso real del procesador y programas corriendo. `None` = esta plataforma no deja medirlo.
+    fn actividad(&mut self) -> Option<Actividad> {
+        None
     }
 }
 
@@ -158,6 +179,11 @@ impl Equipo {
         self.puente.as_mut().is_some_and(|p| p.accion(id))
     }
 
+    /// Uso real del procesador y programas corriendo, si el equipo deja medirlo.
+    pub fn actividad(&mut self) -> Option<Actividad> {
+        self.puente.as_mut().and_then(|p| p.actividad())
+    }
+
     /// Aplica el brillo elegido en Ajustes a la pantalla real, si se puede.
     pub fn poner_brillo(&mut self, nivel: f32) {
         let Some(p) = self.puente.as_mut() else { return };
@@ -182,4 +208,31 @@ pub fn memoria_de(texto: &str) -> Option<(u32, u32)> {
     let total = campo("MemTotal")?;
     let libre = campo("MemAvailable").or_else(|| campo("MemFree"))?;
     Some(((total / 1024) as u32, (total.saturating_sub(libre) / 1024) as u32))
+}
+
+/// Tiempos de cada núcleo según `/proc/stat`: (ocupado, total) en «tics» desde el encendido.
+pub fn tiempos_de_nucleos(texto: &str) -> Vec<(u64, u64)> {
+    texto
+        .lines()
+        .filter(|l| l.starts_with("cpu") && l.as_bytes().get(3).is_some_and(|c| c.is_ascii_digit()))
+        .map(|l| {
+            let v: Vec<u64> = l.split_whitespace().skip(1).filter_map(|x| x.parse().ok()).collect();
+            let total: u64 = v.iter().take(8).sum();
+            // Reposo = columnas «idle» e «iowait».
+            let reposo = v.get(3).copied().unwrap_or(0) + v.get(4).copied().unwrap_or(0);
+            (total.saturating_sub(reposo), total)
+        })
+        .collect()
+}
+
+/// Uso de cada núcleo (0 a 1) entre dos lecturas de `tiempos_de_nucleos`.
+pub fn uso_entre(antes: &[(u64, u64)], ahora: &[(u64, u64)]) -> Vec<f32> {
+    ahora
+        .iter()
+        .enumerate()
+        .map(|(i, (ocupado, total))| match antes.get(i) {
+            Some((o0, t0)) if total > t0 => ((ocupado.saturating_sub(*o0)) as f32 / (total - t0) as f32).clamp(0.0, 1.0),
+            _ => 0.0,
+        })
+        .collect()
 }

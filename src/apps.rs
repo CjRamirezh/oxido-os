@@ -111,6 +111,36 @@ impl OsApp {
         self.settings.page = page;
         let ctx = ui.ctx().clone();
         padded(ui, rest, ("set_page", page), |ui| match page {
+            0 if self.equipo.es_real() => {
+                // En un equipo real se muestra lo que hay, no una lista de redes inventada.
+                heading(ui, pal, "Conexiones");
+                let wifi = self.equipo.lectura.wifi;
+                let con_android = self.equipo.acciones().iter().any(|a| a.0 == "ajustes-android");
+                let mut abrir = false;
+                card(ui, pal, |ui| {
+                    ui.label(RichText::new("Wi-Fi").size(16.0).color(pal.text));
+                    let estado = match wifi {
+                        Some(true) => "Conectada a una red Wi-Fi",
+                        Some(false) => "Sin conexión Wi-Fi",
+                        None => "El equipo no informa si hay Wi-Fi",
+                    };
+                    ui.label(RichText::new(estado).size(15.0).color(if wifi == Some(true) { pal.accent } else { pal.sub }));
+                    ui.add_space(4.0);
+                    let nota = if con_android {
+                        "Estado real de la tablet. Las redes, el Bluetooth y el modo avión se manejan en los Ajustes de Android."
+                    } else {
+                        "Estado real de la tablet. Sin Android, Óxido OS todavía no puede elegir redes ni manejar el Bluetooth: es lo próximo por construir."
+                    };
+                    ui.label(RichText::new(nota).size(13.0).color(pal.sub));
+                    if con_android {
+                        ui.add_space(6.0);
+                        abrir = ui.button(RichText::new("Abrir Ajustes de Android").size(15.0)).clicked();
+                    }
+                });
+                if abrir {
+                    self.equipo.accion("ajustes-android");
+                }
+            }
             0 => {
                 heading(ui, pal, "Conexiones");
                 let s = &mut self.settings;
@@ -760,7 +790,21 @@ impl OsApp {
     // ---------------- Monitor ----------------
     pub fn app_monitor(&mut self, ui: &mut Ui, content: Rect, pal: Palette) {
         let now = ui.input(|i| i.time);
-        if now - self.monitor.last_sample > 0.25 {
+        // Datos reales una vez por segundo, si el equipo deja medirlos.
+        if now - self.monitor.real_sample > 1.0 {
+            self.monitor.real_sample = now;
+            self.monitor.real = self.equipo.actividad();
+            if let Some(a) = &self.monitor.real {
+                if !a.nucleos.is_empty() {
+                    let avg = a.nucleos.iter().sum::<f32>() / a.nucleos.len() as f32;
+                    self.monitor.hist.push(avg);
+                    if self.monitor.hist.len() > 120 {
+                        self.monitor.hist.remove(0);
+                    }
+                }
+            }
+        }
+        if self.monitor.real.is_none() && now - self.monitor.last_sample > 0.25 {
             self.monitor.last_sample = now;
             let load = 0.08 + self.open.len() as f32 * 0.05;
             let mut cores = [0.0f32; 8];
@@ -779,7 +823,17 @@ impl OsApp {
         let open = self.open.clone();
         let mem = self.mem_used();
         let uptime = now - self.boot_time;
-        let cores = self.monitor.cores;
+        let real = self.monitor.real.clone();
+        let cores: Vec<f32> = match &real {
+            Some(a) if !a.nucleos.is_empty() => a.nucleos.clone(),
+            _ => self.monitor.cores.to_vec(),
+        };
+        // Sin medición real: en el PC es un simulador; en la tablet con Android, una estimación.
+        let origen = match (&real, self.equipo.origen()) {
+            (Some(_), _) => "medido por el kernel",
+            (None, "simulador") => "simulado",
+            (None, _) => "estimado: Android no deja que una app lo mida",
+        };
         let hist = self.monitor.hist.clone();
         let wifi_on = self.settings.wifi && !self.settings.airplane;
         let mut kill = None;
@@ -787,9 +841,11 @@ impl OsApp {
             ui.columns(2, |cols| {
                 card(&mut cols[0], pal, |ui| {
                     ui.label(RichText::new("Procesador · Exynos 7904").size(16.0).strong().color(pal.text));
+                    ui.label(RichText::new(format!("Uso por núcleo ({origen})")).size(12.5).color(pal.sub));
                     for (i, c) in cores.iter().enumerate() {
                         ui.horizontal(|ui| {
-                            let kind = if i < 2 { "A73" } else { "A53" };
+                            // En la SM-T510 los dos núcleos rápidos (A73) son los últimos: CPU6 y CPU7.
+                            let kind = if cores.len() == 8 && i >= 6 { "A73" } else if cores.len() == 8 { "A53" } else { "   " };
                             ui.label(RichText::new(format!("CPU{i} {kind}")).monospace().size(12.5).color(pal.sub));
                             ui.add(egui::ProgressBar::new(*c).desired_height(12.0).text(format!("{:.0}%", c * 100.0)));
                         });
@@ -821,14 +877,31 @@ impl OsApp {
             ui.add_space(8.0);
             card(ui, pal, |ui| {
                 ui.label(RichText::new("Procesos").size(16.0).strong().color(pal.text));
+                if real.is_none() {
+                    ui.label(RichText::new("Lista de ejemplo: solo las apps de Óxido OS abiertas son reales.").size(12.5).color(pal.sub));
+                }
                 egui::Grid::new("procs").num_columns(5).striped(true).spacing([30.0, 8.0]).show(ui, |ui| {
                     for h in ["PID", "Nombre", "Tipo", "Memoria", ""] {
                         ui.label(RichText::new(h).size(13.0).color(pal.sub));
                     }
                     ui.end_row();
+                    // Con medición real, la lista es la del kernel: los programas que más memoria usan.
+                    if let Some(a) = &real {
+                        for pr in &a.procesos {
+                            ui.label(RichText::new(pr.pid.to_string()).monospace());
+                            ui.label(&pr.nombre);
+                            ui.label(RichText::new(if pr.pid == std::process::id() { "Óxido OS" } else { "programa" }).color(pal.sub));
+                            ui.label(format!("{:.0} MiB", pr.mem_mib));
+                            ui.label("");
+                            ui.end_row();
+                        }
+                    }
                     let mut sys = vec![(1, "init", "sistema", 4), (2, "planificador", "kernel", 2), (14, "compositor", "sistema", 96), (21, "tactil", "driver", 3)];
                     if wifi_on {
                         sys.push((33, "wlan0", "driver", 6));
+                    }
+                    if real.is_some() {
+                        sys.clear();
                     }
                     for (pid, name, kind, m) in sys {
                         ui.label(RichText::new(pid.to_string()).monospace());

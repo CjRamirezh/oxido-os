@@ -214,6 +214,9 @@ pub struct MonitorState {
     pub hist: Vec<f32>,
     pub last_sample: f64,
     pub cores: [f32; 8],
+    /// Uso y programas reales, cuando el equipo deja medirlos (si no, lo de arriba es simulado).
+    pub real: Option<plataforma::Actividad>,
+    pub real_sample: f64,
 }
 
 pub struct OsApp {
@@ -325,7 +328,7 @@ impl OsApp {
             paint: PaintState { strokes: Vec::new(), color: Color32::from_rgb(230, 80, 60), width: 6.0 },
             calc: CalcState { display: "0".into(), acc: None, op: None, fresh: true },
             files: FilesState { cwd: "/home/usuario".into(), open: None, buf: String::new(), new_name: String::new() },
-            monitor: MonitorState { hist: vec![0.2; 60], last_sample: 0.0, cores: [0.2; 8] },
+            monitor: MonitorState { hist: vec![0.2; 60], last_sample: 0.0, cores: [0.2; 8], real: None, real_sample: -10.0 },
             // La tablet ya está desbloqueada y lleva LineageOS: los pasos 3 y 4 vienen hechos.
             guide_step: 1,
             guide_done: (0..guide::STEPS.len()).map(|i| i == 2 || i == 3).collect(),
@@ -1381,6 +1384,19 @@ impl OsApp {
             );
             if resp.clicked() {
                 flip = Some(i);
+            }
+        }
+        // Con un equipo real, Wi-Fi, Bluetooth y modo avión no son interruptores de mentira:
+        // o los maneja Android (se abren sus ajustes) o todavía no se pueden cambiar.
+        if let (Some(i), true) = (flip, self.equipo.es_real()) {
+            if i <= 2 {
+                flip = None;
+                if self.equipo.accion("ajustes-android") {
+                    self.quick_panel = false;
+                } else {
+                    let ctx = ui.ctx().clone();
+                    self.notify(&ctx, "Sin Android, Óxido OS todavía no maneja las conexiones");
+                }
             }
         }
         if let Some(i) = flip {

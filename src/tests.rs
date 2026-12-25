@@ -814,3 +814,102 @@ fn un_estado_danado_no_impide_arrancar() {
     let os = OsApp::create_in(None, dir.clone());
     assert!(os.settings.dark);
 }
+
+// ---------- en un equipo real no se muestran datos inventados ----------
+
+#[test]
+fn con_android_las_conexiones_son_las_reales() {
+    let (mut h, pedido) = tablet_con_android(LANDSCAPE);
+    tap(&mut h, "Ajustes");
+    // Nada de redes de mentira: el estado real y un botón hacia los Ajustes de Android.
+    assert!(h.query_by_label("Casa_5G   · señal alta").is_none());
+    // Este Android de prueba no dice nada del Wi-Fi: la pantalla no inventa que está conectado.
+    let _ = h.get_by_label("El equipo no informa si hay Wi-Fi");
+    tap(&mut h, "Abrir Ajustes de Android");
+    assert_eq!(pedido.lock().unwrap().as_slice(), &["ajustes".to_string()]);
+    // En el panel rápido, «Wi-Fi» no es un interruptor de adorno: abre los ajustes de Android.
+    tap(&mut h, "Inicio");
+    tap(&mut h, "Panel rápido");
+    let antes = h.state().settings.wifi;
+    tap(&mut h, "Wi-Fi");
+    assert_eq!(pedido.lock().unwrap().len(), 2);
+    assert_eq!(h.state().settings.wifi, antes);
+    assert!(!h.state().quick_panel, "el panel se cierra al salir hacia Android");
+    // Los ajustes propios de Óxido OS sí siguen siendo interruptores.
+    tap(&mut h, "Panel rápido");
+    tap(&mut h, "Modo oscuro");
+    assert!(!h.state().settings.dark);
+}
+
+/// Un equipo sin Android (como el modo directo): mide el procesador y no maneja conexiones.
+struct KernelDePrueba;
+
+impl plataforma::Puente for KernelDePrueba {
+    fn nombre(&self) -> &'static str {
+        "kernel Linux"
+    }
+    fn leer(&mut self) -> plataforma::Lectura {
+        plataforma::Lectura { wifi: Some(true), ..Default::default() }
+    }
+    fn actividad(&mut self) -> Option<plataforma::Actividad> {
+        Some(plataforma::Actividad {
+            nucleos: vec![0.10, 0.20, 0.30, 0.40, 0.50, 0.60, 0.70, 0.80],
+            procesos: vec![
+                plataforma::Proceso { pid: 1, nombre: "oxido-directo".into(), mem_mib: 92.4 },
+                plataforma::Proceso { pid: 4563, nombre: "composer@2.1-se".into(), mem_mib: 5.0 },
+            ],
+        })
+    }
+}
+
+#[test]
+fn sin_android_el_monitor_muestra_lo_que_mide_el_kernel() {
+    let mut app = fresh_app();
+    app.phase = Phase::Desktop;
+    app.equipo = plataforma::Equipo::con_puente(Box::new(KernelDePrueba));
+    let mut h = tablet_with(app, LANDSCAPE);
+    h.run_steps(3);
+    tap(&mut h, "Monitor");
+    h.run_steps(3);
+    let _ = h.get_by_label("Uso por núcleo (medido por el kernel)");
+    let _ = h.get_by_label("oxido-directo");
+    let _ = h.get_by_label("composer@2.1-se");
+    assert!(h.query_by_label("compositor").is_none(), "sin procesos de ejemplo cuando hay datos reales");
+    assert_eq!(h.state().monitor.real.as_ref().map(|a| a.nucleos.len()), Some(8));
+    // El gráfico de uso total sigue a la medición real (promedio 45 %).
+    assert!((h.state().monitor.hist.last().copied().unwrap() - 0.45).abs() < 0.001);
+
+    // En Ajustes, el estado real (este equipo sí informa que hay Wi-Fi) y sin botón hacia Android.
+    tap(&mut h, "Inicio");
+    tap(&mut h, "Ajustes");
+    let _ = h.get_by_label("Conectada a una red Wi-Fi");
+    assert!(h.query_by_label("Abrir Ajustes de Android").is_none());
+
+    // Sin Android, tocar «Wi-Fi» avisa que aún no se puede, en vez de fingir que lo apaga.
+    tap(&mut h, "Inicio");
+    tap(&mut h, "Panel rápido");
+    tap(&mut h, "Wi-Fi");
+    assert!(h.state().toast.as_ref().is_some_and(|t| t.0.contains("todavía no maneja las conexiones")));
+    assert!(h.state().settings.wifi);
+}
+
+#[test]
+fn en_el_simulador_el_monitor_avisa_que_es_simulado() {
+    let mut h = tablet(LANDSCAPE);
+    tap(&mut h, "Monitor");
+    let _ = h.get_by_label("Uso por núcleo (simulado)");
+    let _ = h.get_by_label("Lista de ejemplo: solo las apps de Óxido OS abiertas son reales.");
+}
+
+#[test]
+fn uso_de_nucleos_desde_proc_stat() {
+    // Dos lecturas de /proc/stat separadas por un segundo (100 tics por núcleo).
+    let antes = "cpu  100 0 100 800 0 0 0 0 0 0\ncpu0 50 0 50 400 0 0 0 0 0 0\ncpu1 50 0 50 400 0 0 0 0 0 0\nintr 1 2 3\n";
+    let ahora = "cpu  175 0 125 900 0 0 0 0 0 0\ncpu0 100 0 75 425 0 0 0 0 0 0\ncpu1 75 0 50 475 0 0 0 0 0 0\nintr 4 5 6\n";
+    let (a, b) = (plataforma::tiempos_de_nucleos(antes), plataforma::tiempos_de_nucleos(ahora));
+    assert_eq!(a.len(), 2, "la línea «cpu» (el total) no cuenta como núcleo");
+    assert_eq!(plataforma::uso_entre(&a, &b), vec![0.75, 0.25]);
+    // La primera lectura no tiene con qué compararse: uso cero, no un número inventado.
+    assert_eq!(plataforma::uso_entre(&[], &b), vec![0.0, 0.0]);
+    assert!(plataforma::tiempos_de_nucleos("basura").is_empty());
+}

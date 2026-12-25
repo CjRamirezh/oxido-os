@@ -9,7 +9,7 @@ pub mod inicio;
 pub mod pantalla;
 pub mod tactil;
 
-use crate::plataforma::{registrar, Equipo, Lectura, Puente};
+use crate::plataforma::{registrar, Actividad, Equipo, Lectura, Proceso, Puente};
 use crate::raster::{Dano, Dibujante, Lienzo};
 use crate::{AppId, OsApp, Phase};
 use egui::{pos2, vec2, Event, PointerButton, Pos2, Rect, TouchDeviceId, TouchId, TouchPhase, ViewportId};
@@ -157,11 +157,13 @@ pub struct PuenteLinux {
     brillo: Option<(PathBuf, f32)>,
     /// Óxido OS es todo el sistema (no hay Android al que volver sin reiniciar).
     pub inicio: bool,
+    /// Última lectura de los tiempos de cada núcleo (para sacar el uso por diferencia).
+    nucleos_antes: Vec<(u64, u64)>,
 }
 
 impl PuenteLinux {
     pub fn nuevo() -> Self {
-        let mut p = PuenteLinux { bateria: None, brillo: None, inicio: false };
+        let mut p = PuenteLinux { bateria: None, brillo: None, inicio: false, nucleos_antes: Vec::new() };
         p.buscar();
         p
     }
@@ -230,6 +232,16 @@ impl Puente for PuenteLinux {
         // Nunca del todo a oscuras: con 0 no se vería nada para volver a subirlo.
         self.luz(nivel.max(0.04));
         self.brillo.is_some()
+    }
+
+    fn actividad(&mut self) -> Option<Actividad> {
+        let ahora = crate::plataforma::tiempos_de_nucleos(&std::fs::read_to_string("/proc/stat").ok()?);
+        if ahora.is_empty() {
+            return None;
+        }
+        let nucleos = crate::plataforma::uso_entre(&self.nucleos_antes, &ahora);
+        self.nucleos_antes = ahora;
+        Some(Actividad { nucleos, procesos: procesos_del_kernel(12) })
     }
 
     fn acciones(&self) -> Vec<(&'static str, &'static str)> {
@@ -760,4 +772,24 @@ fn elegir_zona(o: &Opciones) {
         registrar(&format!("zona horaria desconocida: {nombre}; uso {ZONA_INICIAL}"));
         crate::fijar_zona(ZONA_INICIAL);
     }
+}
+
+/// Los programas que más memoria usan, leídos de `/proc` (como hace `top`).
+pub fn procesos_del_kernel(cuantos: usize) -> Vec<Proceso> {
+    let Ok(dir) = std::fs::read_dir("/proc") else { return Vec::new() };
+    let mut lista: Vec<Proceso> = dir
+        .flatten()
+        .filter_map(|e| {
+            let pid: u32 = e.file_name().to_string_lossy().parse().ok()?;
+            let estado = std::fs::read_to_string(e.path().join("status")).ok()?;
+            let campo = |n: &str| estado.lines().find_map(|l| l.strip_prefix(n)).map(|v| v.trim().to_string());
+            let nombre = campo("Name:")?;
+            // Los hilos del kernel no tienen memoria propia (sin «VmRSS»): se omiten.
+            let kib: f32 = campo("VmRSS:")?.split_whitespace().next()?.parse().ok()?;
+            Some(Proceso { pid, nombre, mem_mib: kib / 1024.0 })
+        })
+        .collect();
+    lista.sort_by(|a, b| b.mem_mib.total_cmp(&a.mem_mib));
+    lista.truncate(cuantos);
+    lista
 }
