@@ -879,9 +879,9 @@ impl OsApp {
 
         let log = [
             "[0.000] oxido 0.2.0 — hola desde Rust",
-            "[0.012] CPU0-1: Cortex-A73 @ 1.8 GHz · CPU2-7: Cortex-A53 @ 1.6 GHz",
+            "[0.012] CPU0-5: Cortex-A53 @ 1.6 GHz · CPU6-7: Cortex-A73 @ 1.8 GHz",
             &format!("[0.031] memoria: {} MiB detectados", self.mem_total()),
-            "[0.140] pantalla: framebuffer 1920x1200 32bpp",
+            "[0.140] pantalla: panel de 1200x1920, 32 bits por punto",
             "[0.402] táctil: panel capacitivo listo",
             "[0.760] almacenamiento: eMMC montado en /",
             "[1.120] wlan0: interfaz Wi-Fi lista",

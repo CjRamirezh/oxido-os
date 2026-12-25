@@ -14,8 +14,11 @@ fi
 rm -rf $R; mkdir -p $R/control
 echo "$(date) ensayo como init: deteniendo Android" > $D/registro.txt
 dmesg -c > /dev/null 2>&1
-stop
-sleep 2
+. $D/detener-android.sh
+if ! detener_android >> $D/registro.txt 2>&1; then
+  start
+  exit 1
+fi
 timeout -s KILL $((SEG + 20)) $D/oxido-directo --ensayo-inicio $R --control /control --segundos $SEG "$@" >> $D/registro.txt 2>&1
 echo "$(date) programa terminó con código $?; encendiendo Android" >> $D/registro.txt
 dmesg | grep -E "oxido:|decon_blank|decon.*enabled|EXT4-fs" | tail -60 >> $D/registro.txt 2>/dev/null

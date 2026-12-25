@@ -20,9 +20,11 @@ Comprobado en la tablet real (25-12-2026, SM-T510 con LineageOS 21 de 32 bits):
 - La app de Android: pantalla completa con el chip gráfico (Mali-G71, Vulkan), táctil, PDFCraft
   abriendo y dibujando PDF, Música sonando, batería/memoria/brillo reales, lista y apertura de
   las apps de Android, y vuelta con el botón Inicio. Está puesta como pantalla de inicio.
-- Sin Android: el kernel aceptó y envió al panel las imágenes de Óxido OS; toques del panel real
-  (inyectados al dispositivo táctil del kernel), capturas del propio programa, 57 fotogramas por
-  segundo con la app Monitor animando, apagar y encender el panel, y la hora local correcta.
+- Sin Android (detenido de verdad: sin su motor de apps, su servidor de sistema ni su compositor
+  de pantalla): el kernel aceptó y envió al panel las imágenes de Óxido OS; toques por el
+  dispositivo táctil del kernel, capturas del propio programa, la app Monitor mostrando el uso
+  real de cada núcleo y los programas vivos, apagar y encender el panel, y la hora local correcta.
+  Con Monitor animando: 8,7 ms por fotograma. Al terminar, Android vuelve a levantarse solo.
 - El ensayo «como init» encerrado en una carpeta vacía: monta `/dev`, `/proc`, `/sys` y su disco
   de datos (la partición `cache`) y guarda ahí su estado.
 
@@ -118,7 +120,11 @@ android/            el manifiesto y la única clase Java (oculta las barras, res
 scripts/            compilar, empaquetar, probar en la tablet, emulador e imagen
 ```
 
-Dos cosas de esta tablet que costó descubrir y conviene saber:
+Tres cosas de esta tablet que costó descubrir y conviene saber:
+
+- **La orden `stop` no detiene Android en esta ROM.** El sistema la acepta, pero los procesos
+  siguen vivos, dibujando y recibiendo los toques. `scripts/detener-android.sh` los termina de
+  verdad (y Óxido OS además pide el panel táctil en exclusiva).
 
 - **La pantalla no se maneja por el framebuffer.** El kernel libera esa memoria apenas Android
   dibuja. Hay que pedir memoria al asignador ION y entregarla al controlador de pantalla con la
@@ -130,5 +136,6 @@ Dos cosas de esta tablet que costó descubrir y conviene saber:
 
 Sin chip gráfico, cada píxel lo calcula el procesador. Para que alcance, `raster.rs` divide la
 pantalla en baldosas de 64 px, repinta solo las que cambiaron y se salta lo que queda tapado por
-fondos opacos. En la SM-T510: una pantalla quieta cuesta 2–5 ms por fotograma; con la app Monitor
-animando, 8,5 ms (57 fotogramas por segundo); repintar la pantalla entera, entre 17 y 29 ms.
+fondos opacos. En la SM-T510, con Android detenido: una pantalla quieta cuesta 2–5 ms por fotograma;
+con la app Monitor animando, cada fotograma tarda 8,7 ms en calcularse (unos 40 por segundo en
+pantalla); repintar la pantalla entera, entre 17 y 29 ms (medido con Android aún corriendo).

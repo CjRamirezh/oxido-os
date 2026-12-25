@@ -53,6 +53,7 @@ case "${1:-}" in
     "${ADB[@]}" push dist/oxido-directo "$D/oxido-directo" >/dev/null
     "${ADB[@]}" push scripts/correr-en-tablet.sh "$D/correr.sh" >/dev/null
     "${ADB[@]}" push scripts/inicio-en-tablet.sh "$D/inicio.sh" >/dev/null
+    "${ADB[@]}" push scripts/detener-android.sh "$D/detener-android.sh" >/dev/null
     "${ADB[@]}" shell "chmod 755 $D/oxido-directo $D/correr.sh $D/inicio.sh"
     echo "copiado a $D"
     ;;

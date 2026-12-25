@@ -135,6 +135,14 @@ impl Dispositivo {
         self.archivo.as_raw_fd()
     }
 
+    /// Pide el dispositivo en exclusiva: mientras esté abierto, ningún otro programa recibe
+    /// sus toques o teclas (si quedara un Android a medio detener, no «vería» los dedos).
+    pub fn en_exclusiva(&self) -> bool {
+        // EVIOCGRAB = _IOW('E', 0x90, int)
+        const EVIOCGRAB: libc::c_ulong = (1 << 30) | (4 << 16) | ((b'E' as libc::c_ulong) << 8) | 0x90;
+        unsafe { libc::ioctl(self.fd(), EVIOCGRAB as _, 1 as libc::c_int) == 0 }
+    }
+
     pub fn descripcion(&self) -> String {
         if self.tactil {
             format!("{} (táctil, x {}..{}, y {}..{})", self.nombre, self.rango_x.0, self.rango_x.1, self.rango_y.0, self.rango_y.1)
@@ -283,6 +291,7 @@ pub fn abrir_todos() -> Vec<Dispositivo> {
             unsafe { libc::ioctl(fd, eviocgbit(EV_KEY, teclas.len()) as _, teclas.as_mut_ptr()) };
             let tiene_tecla = |c: u16| teclas[(c / 8) as usize] & (1 << (c % 8)) != 0;
             if d.tactil || tiene_tecla(KEY_POWER) || tiene_tecla(KEY_VOLUMEUP) {
+                d.en_exclusiva();
                 lista.push(d);
             }
         }
