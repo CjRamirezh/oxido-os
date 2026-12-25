@@ -21,7 +21,6 @@ pub fn logcat(texto: &str) {
     }
 }
 
-#[cfg(feature = "android")]
 #[no_mangle]
 fn android_main(app: winit::platform::android::activity::AndroidApp) {
     use crate::{OsApp, Phase};
@@ -90,12 +89,10 @@ pub fn propiedad(nombre: &str) -> Option<String> {
 }
 
 /// Batería, Wi-Fi y brillo reales, preguntándole a Android por JNI (métodos de `OxidoActivity`).
-#[cfg(feature = "android")]
 struct PuenteAndroid {
     app: winit::platform::android::activity::AndroidApp,
 }
 
-#[cfg(feature = "android")]
 impl PuenteAndroid {
     /// Ejecuta `f` con el entorno Java y la actividad. `None` si algo falla (queda en logcat).
     fn con_java<T>(&self, f: impl FnOnce(&mut jni::JNIEnv, &jni::objects::JObject) -> jni::errors::Result<T>) -> Option<T> {
@@ -113,7 +110,6 @@ impl PuenteAndroid {
     }
 }
 
-#[cfg(feature = "android")]
 impl super::Puente for PuenteAndroid {
     fn nombre(&self) -> &'static str {
         "Android"

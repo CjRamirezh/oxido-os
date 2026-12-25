@@ -1,0 +1,298 @@
+//! El panel táctil y los botones físicos, leídos directo del kernel (`/dev/input/event*`).
+//! Cada dispositivo entrega una fila de avisos «tipo, código, valor»; aquí se arman
+//! los dedos (protocolo multitáctil B de Linux) y las teclas.
+
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
+
+const EV_SYN: u16 = 0;
+const EV_KEY: u16 = 1;
+const EV_ABS: u16 = 3;
+const ABS_X: u16 = 0x00;
+const ABS_Y: u16 = 0x01;
+const ABS_MT_SLOT: u16 = 0x2f;
+const ABS_MT_POSITION_X: u16 = 0x35;
+const ABS_MT_POSITION_Y: u16 = 0x36;
+const ABS_MT_TRACKING_ID: u16 = 0x39;
+const BTN_TOUCH: u16 = 0x14a;
+const BTN_LEFT: u16 = 0x110;
+pub const KEY_VOLUMEDOWN: u16 = 114;
+pub const KEY_VOLUMEUP: u16 = 115;
+pub const KEY_POWER: u16 = 116;
+
+/// Lo que pasó en el panel o los botones.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Aviso {
+    /// Un dedo tocó, se movió o se levantó. `x`, `y` van de 0 a 1 sobre el panel.
+    Dedo { id: u64, fase: Fase, x: f32, y: f32 },
+    /// Un botón físico (encendido, volumen).
+    Tecla { codigo: u16, pulsada: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fase {
+    Toca,
+    Mueve,
+    Suelta,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Dedo {
+    /// Identificador del kernel; -1 = no hay dedo en esta ranura.
+    id: i32,
+    x: i32,
+    y: i32,
+    /// Lo que ya se le contó al sistema.
+    activo: bool,
+    cambio: bool,
+}
+
+/// `struct input_absinfo` del kernel.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct AbsInfo {
+    value: i32,
+    minimum: i32,
+    maximum: i32,
+    fuzz: i32,
+    flat: i32,
+    resolution: i32,
+}
+
+/// Número de la orden EVIOCGABS(eje): leer el rango de un eje.
+fn eviocgabs(eje: u16) -> libc::c_ulong {
+    // _IOR('E', 0x40 + eje, struct input_absinfo): dirección lectura (2), tamaño 24.
+    ((2u64 << 30) | (24u64 << 16) | ((b'E' as u64) << 8) | (0x40 + eje as u64)) as libc::c_ulong
+}
+
+fn eviocgbit(tipo: u16, largo: usize) -> libc::c_ulong {
+    ((2u64 << 30) | ((largo as u64) << 16) | ((b'E' as u64) << 8) | (0x20 + tipo as u64)) as libc::c_ulong
+}
+
+fn eviocgname(largo: usize) -> libc::c_ulong {
+    ((2u64 << 30) | ((largo as u64) << 16) | ((b'E' as u64) << 8) | 0x06) as libc::c_ulong
+}
+
+pub struct Dispositivo {
+    archivo: File,
+    pub nombre: String,
+    /// Es un panel táctil (tiene posición multitáctil) o un puntero absoluto.
+    pub tactil: bool,
+    multitactil: bool,
+    rango_x: (i32, i32),
+    rango_y: (i32, i32),
+    dedos: Vec<Dedo>,
+    ranura: usize,
+    resto: Vec<u8>,
+    // Puntero absoluto simple (ratón/tableta de un emulador).
+    simple: Dedo,
+    simple_pulsado: bool,
+}
+
+impl Dispositivo {
+    pub fn abrir(ruta: &str) -> io::Result<Dispositivo> {
+        let archivo = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC).open(ruta)?;
+        let fd = archivo.as_raw_fd();
+        let mut nombre = [0u8; 80];
+        unsafe { libc::ioctl(fd, eviocgname(nombre.len()) as _, nombre.as_mut_ptr()) };
+        let nombre = String::from_utf8_lossy(&nombre).trim_end_matches('\0').to_string();
+
+        let mut ejes = [0u8; 8];
+        unsafe { libc::ioctl(fd, eviocgbit(EV_ABS, ejes.len()) as _, ejes.as_mut_ptr()) };
+        let tiene = |eje: u16| ejes[(eje / 8) as usize] & (1 << (eje % 8)) != 0;
+        let multitactil = tiene(ABS_MT_POSITION_X) && tiene(ABS_MT_POSITION_Y);
+        let absoluto = tiene(ABS_X) && tiene(ABS_Y);
+        let rango = |eje: u16| -> (i32, i32) {
+            let mut info = AbsInfo::default();
+            unsafe { libc::ioctl(fd, eviocgabs(eje) as _, &mut info) };
+            (info.minimum, info.maximum)
+        };
+        let (rango_x, rango_y) = if multitactil {
+            (rango(ABS_MT_POSITION_X), rango(ABS_MT_POSITION_Y))
+        } else if absoluto {
+            (rango(ABS_X), rango(ABS_Y))
+        } else {
+            ((0, 0), (0, 0))
+        };
+        Ok(Dispositivo {
+            archivo,
+            nombre,
+            tactil: multitactil || absoluto,
+            multitactil,
+            rango_x,
+            rango_y,
+            dedos: vec![Dedo { id: -1, ..Default::default() }; 10],
+            ranura: 0,
+            resto: Vec::new(),
+            simple: Dedo { id: -1, ..Default::default() },
+            simple_pulsado: false,
+        })
+    }
+
+    pub fn fd(&self) -> i32 {
+        self.archivo.as_raw_fd()
+    }
+
+    pub fn descripcion(&self) -> String {
+        if self.tactil {
+            format!("{} (táctil, x {}..{}, y {}..{})", self.nombre, self.rango_x.0, self.rango_x.1, self.rango_y.0, self.rango_y.1)
+        } else {
+            self.nombre.clone()
+        }
+    }
+
+    fn escala(&self, x: i32, y: i32) -> (f32, f32) {
+        let n = |v: i32, (min, max): (i32, i32)| if max > min { ((v - min) as f32 / (max - min) as f32).clamp(0.0, 1.0) } else { 0.0 };
+        (n(x, self.rango_x), n(y, self.rango_y))
+    }
+
+    /// Lee todo lo pendiente del dispositivo y lo agrega a `avisos`.
+    pub fn leer(&mut self, avisos: &mut Vec<Aviso>) {
+        let tam = std::mem::size_of::<libc::input_event>();
+        let mut buf = [0u8; 4096];
+        loop {
+            match self.archivo.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => self.resto.extend_from_slice(&buf[..n]),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        let completos = self.resto.len() / tam * tam;
+        let datos: Vec<u8> = self.resto.drain(..completos).collect();
+        for trozo in datos.chunks_exact(tam) {
+            let ev: libc::input_event = unsafe { std::ptr::read_unaligned(trozo.as_ptr() as *const _) };
+            self.procesar(ev.type_, ev.code, ev.value, avisos);
+        }
+    }
+
+    /// Un aviso «tipo, código, valor» del kernel. (Público para las pruebas.)
+    pub fn procesar(&mut self, tipo: u16, codigo: u16, valor: i32, avisos: &mut Vec<Aviso>) {
+        match (tipo, codigo) {
+            (EV_ABS, ABS_MT_SLOT) => self.ranura = (valor.max(0) as usize).min(self.dedos.len() - 1),
+            (EV_ABS, ABS_MT_TRACKING_ID) => {
+                let d = &mut self.dedos[self.ranura];
+                d.id = valor;
+                d.cambio = true;
+            }
+            (EV_ABS, ABS_MT_POSITION_X) => {
+                let d = &mut self.dedos[self.ranura];
+                d.x = valor;
+                d.cambio = true;
+            }
+            (EV_ABS, ABS_MT_POSITION_Y) => {
+                let d = &mut self.dedos[self.ranura];
+                d.y = valor;
+                d.cambio = true;
+            }
+            (EV_ABS, ABS_X) if !self.multitactil => {
+                self.simple.x = valor;
+                self.simple.cambio = true;
+            }
+            (EV_ABS, ABS_Y) if !self.multitactil => {
+                self.simple.y = valor;
+                self.simple.cambio = true;
+            }
+            (EV_KEY, BTN_TOUCH | BTN_LEFT) if !self.multitactil => {
+                self.simple_pulsado = valor != 0;
+                self.simple.cambio = true;
+            }
+            (EV_KEY, c) if c == KEY_POWER || c == KEY_VOLUMEUP || c == KEY_VOLUMEDOWN => {
+                if valor != 2 {
+                    avisos.push(Aviso::Tecla { codigo: c, pulsada: valor == 1 });
+                }
+            }
+            (EV_SYN, 0) => self.cerrar_paquete(avisos),
+            _ => {}
+        }
+    }
+
+    /// Fin de un paquete del kernel: cuenta lo que cambió en cada dedo.
+    fn cerrar_paquete(&mut self, avisos: &mut Vec<Aviso>) {
+        if self.multitactil {
+            for i in 0..self.dedos.len() {
+                let d = self.dedos[i];
+                if !d.cambio {
+                    continue;
+                }
+                let (x, y) = self.escala(d.x, d.y);
+                let fase = match (d.activo, d.id >= 0) {
+                    (false, true) => Some(Fase::Toca),
+                    (true, true) => Some(Fase::Mueve),
+                    (true, false) => Some(Fase::Suelta),
+                    (false, false) => None,
+                };
+                if let Some(fase) = fase {
+                    avisos.push(Aviso::Dedo { id: i as u64, fase, x, y });
+                }
+                self.dedos[i].activo = d.id >= 0;
+                self.dedos[i].cambio = false;
+            }
+        } else if self.simple.cambio {
+            let (x, y) = self.escala(self.simple.x, self.simple.y);
+            let fase = match (self.simple.activo, self.simple_pulsado) {
+                (false, true) => Some(Fase::Toca),
+                (true, true) => Some(Fase::Mueve),
+                (true, false) => Some(Fase::Suelta),
+                (false, false) => None,
+            };
+            if let Some(fase) = fase {
+                avisos.push(Aviso::Dedo { id: 0, fase, x, y });
+            }
+            self.simple.activo = self.simple_pulsado;
+            self.simple.cambio = false;
+        }
+    }
+
+    /// Un dispositivo de mentira con el rango del panel de la SM-T510 (para las pruebas).
+    #[cfg(test)]
+    pub fn de_prueba(max_x: i32, max_y: i32) -> Dispositivo {
+        Dispositivo {
+            archivo: File::open("/dev/null").unwrap(),
+            nombre: "prueba".into(),
+            tactil: true,
+            multitactil: true,
+            rango_x: (0, max_x),
+            rango_y: (0, max_y),
+            dedos: vec![Dedo { id: -1, ..Default::default() }; 10],
+            ranura: 0,
+            resto: Vec::new(),
+            simple: Dedo { id: -1, ..Default::default() },
+            simple_pulsado: false,
+        }
+    }
+}
+
+/// Abre todos los dispositivos de entrada que sirven: paneles táctiles y botones.
+pub fn abrir_todos() -> Vec<Dispositivo> {
+    let mut lista = Vec::new();
+    let Ok(dir) = std::fs::read_dir("/dev/input") else { return lista };
+    let mut rutas: Vec<_> = dir.flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("event"))).collect();
+    rutas.sort();
+    for r in rutas {
+        if let Ok(d) = Dispositivo::abrir(&r.to_string_lossy()) {
+            let fd = d.fd();
+            let mut teclas = [0u8; 32];
+            unsafe { libc::ioctl(fd, eviocgbit(EV_KEY, teclas.len()) as _, teclas.as_mut_ptr()) };
+            let tiene_tecla = |c: u16| teclas[(c / 8) as usize] & (1 << (c % 8)) != 0;
+            if d.tactil || tiene_tecla(KEY_POWER) || tiene_tecla(KEY_VOLUMEUP) {
+                lista.push(d);
+            }
+        }
+    }
+    lista
+}
+
+/// Espera hasta que algún dispositivo tenga algo o pase `espera_ms`.
+pub fn esperar(dispositivos: &[Dispositivo], espera_ms: i32) {
+    let mut fds: Vec<libc::pollfd> = dispositivos.iter().map(|d| libc::pollfd { fd: d.fd(), events: libc::POLLIN, revents: 0 }).collect();
+    if fds.is_empty() {
+        std::thread::sleep(std::time::Duration::from_millis(espera_ms.max(0) as u64));
+        return;
+    }
+    unsafe {
+        libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, espera_ms);
+    }
+}

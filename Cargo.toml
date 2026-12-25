@@ -14,6 +14,11 @@ name = "oxido-os"
 path = "src/main.rs"
 required-features = ["ventana"]
 
+# Óxido OS sin Android: dibuja directo en la pantalla del kernel (scripts/directo.sh).
+[[bin]]
+name = "oxido-directo"
+path = "src/bin/oxido-directo.rs"
+
 [features]
 default = ["ventana"]
 # Ventana con eframe: el simulador en el PC y la app de Android.
@@ -24,7 +29,8 @@ android = ["ventana"]
 sonido = ["dep:rodio"]
 
 [dependencies]
-egui = "0.37"
+egui = { version = "0.37", features = ["default_fonts"] }
+libc = "0.2"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 image ={ version = "0.25", default-features = false, features = ["png"] }
 # PDFCraft, instalado como app de Óxido OS: su motor (abrir, editar, guardar) y su

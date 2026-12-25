@@ -7,7 +7,6 @@ use crate::apps::heading;
 use crate::{labeled, lerp_color, OsApp, Palette};
 use egui::{self, pos2, vec2, Align2, Color32, FontId, Id, Rect, RichText, Sense, Shape, Stroke, Ui, UiBuilder};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 const EXTS: [&str; 9] = ["mp3", "flac", "ogg", "oga", "opus", "wav", "m4a", "aac", "aiff"];
 
@@ -38,7 +37,7 @@ pub struct MusicState {
     pub repeat: Repeat,
     /// Sin salida de sonido (pruebas, o si la tablet no tiene una): el tiempo avanza en silencio.
     pub audio_off: bool,
-    out: Option<(rodio::OutputStream, rodio::Sink)>,
+    out: Option<salida::Salida>,
     silent_pos: f64,
     silent_since: Option<f64>,
     pub message: Option<String>,
@@ -175,7 +174,7 @@ impl MusicState {
     /// Segundos reproducidos de la canción actual.
     pub fn position(&self, now: f64) -> f64 {
         match &self.out {
-            Some((_, sink)) => sink.get_pos().as_secs_f64(),
+            Some(salida) => salida.posicion(),
             None => self.silent_pos + self.silent_since.map(|t| now - t).unwrap_or(0.0),
         }
     }
@@ -192,12 +191,8 @@ impl MusicState {
             return false;
         }
         if self.out.is_none() {
-            match rodio::OutputStreamBuilder::open_default_stream() {
-                Ok(mut stream) => {
-                    stream.log_on_drop(false);
-                    let sink = rodio::Sink::connect_new(stream.mixer());
-                    self.out = Some((stream, sink));
-                }
+            match salida::Salida::abrir() {
+                Ok(salida) => self.out = Some(salida),
                 Err(e) => {
                     self.audio_off = true;
                     self.message = Some(format!("No hay salida de sonido ({e}); la música avanza en silencio"));
@@ -217,14 +212,9 @@ impl MusicState {
         self.silent_since = Some(now);
         self.playing = true;
         if self.open_output() {
-            let result = std::fs::File::open(&t.path).map_err(|e| e.to_string()).and_then(|f| rodio::Decoder::try_from(f).map_err(|e| e.to_string()));
-            let (_, sink) = self.out.as_ref().expect("salida abierta");
-            sink.clear();
-            match result {
-                Ok(dec) => {
-                    sink.set_volume(self.volume);
-                    sink.append(dec);
-                    sink.play();
+            let salida = self.out.as_ref().expect("salida abierta");
+            match salida.sonar(&t.path, self.volume) {
+                Ok(()) => {
                     self.message = None;
                 }
                 Err(e) => {
@@ -246,28 +236,28 @@ impl MusicState {
         if self.playing {
             self.silent_pos = self.position(now);
             self.silent_since = None;
-            if let Some((_, s)) = &self.out {
-                s.pause();
+            if let Some(s) = &self.out {
+                s.pausar();
             }
             self.playing = false;
         } else {
-            let ended = self.out.as_ref().map(|(_, s)| s.empty()).unwrap_or(false);
+            let ended = self.out.as_ref().map(|s| s.vacia()).unwrap_or(false);
             if ended {
                 let i = self.current.unwrap_or(0);
                 self.play_index(i, now);
                 return;
             }
             self.silent_since = Some(now);
-            if let Some((_, s)) = &self.out {
-                s.play();
+            if let Some(s) = &self.out {
+                s.seguir();
             }
             self.playing = true;
         }
     }
 
     pub fn stop(&mut self) {
-        if let Some((_, s)) = &self.out {
-            s.clear();
+        if let Some(s) = &self.out {
+            s.limpiar();
         }
         self.playing = false;
         self.silent_pos = 0.0;
@@ -321,8 +311,8 @@ impl MusicState {
 
     pub fn seek(&mut self, secs: f64, now: f64) {
         let secs = secs.max(0.0);
-        if let Some((_, s)) = &self.out {
-            if s.try_seek(Duration::from_secs_f64(secs)).is_err() {
+        if let Some(s) = &self.out {
+            if !s.saltar(secs) {
                 self.message = Some("Esta canción no permite saltar a otro momento".into());
             }
         }
@@ -332,8 +322,8 @@ impl MusicState {
 
     pub fn set_volume(&mut self, v: f32) {
         self.volume = v.clamp(0.0, 1.0);
-        if let Some((_, s)) = &self.out {
-            s.set_volume(self.volume);
+        if let Some(s) = &self.out {
+            s.volumen(self.volume);
         }
     }
 
@@ -343,7 +333,7 @@ impl MusicState {
             return false;
         }
         let ended = match &self.out {
-            Some((_, s)) => s.empty(),
+            Some(s) => s.vacia(),
             None => self.track().map(|t| t.secs > 0.0 && self.position(now) >= t.secs).unwrap_or(false),
         };
         if ended {
@@ -642,5 +632,91 @@ impl OsApp {
         if refresh {
             m.scan();
         }
+    }
+}
+
+
+/// La salida de sonido real (altavoces del PC o de la tablet), con Rodio.
+#[cfg(feature = "sonido")]
+mod salida {
+    use std::path::Path;
+    use std::time::Duration;
+
+    pub struct Salida {
+        _flujo: rodio::OutputStream,
+        cola: rodio::Sink,
+    }
+
+    impl Salida {
+        pub fn abrir() -> Result<Salida, String> {
+            let mut flujo = rodio::OutputStreamBuilder::open_default_stream().map_err(|e| e.to_string())?;
+            flujo.log_on_drop(false);
+            let cola = rodio::Sink::connect_new(flujo.mixer());
+            Ok(Salida { _flujo: flujo, cola })
+        }
+
+        /// Deja de sonar lo anterior y empieza el archivo `ruta`.
+        pub fn sonar(&self, ruta: &Path, volumen: f32) -> Result<(), String> {
+            let resultado = std::fs::File::open(ruta).map_err(|e| e.to_string()).and_then(|f| rodio::Decoder::try_from(f).map_err(|e| e.to_string()));
+            self.cola.clear();
+            let dec = resultado?;
+            self.cola.set_volume(volumen);
+            self.cola.append(dec);
+            self.cola.play();
+            Ok(())
+        }
+
+        pub fn limpiar(&self) {
+            self.cola.clear();
+        }
+        pub fn pausar(&self) {
+            self.cola.pause();
+        }
+        pub fn seguir(&self) {
+            self.cola.play();
+        }
+        pub fn vacia(&self) -> bool {
+            self.cola.empty()
+        }
+        pub fn posicion(&self) -> f64 {
+            self.cola.get_pos().as_secs_f64()
+        }
+        pub fn saltar(&self, segundos: f64) -> bool {
+            self.cola.try_seek(Duration::from_secs_f64(segundos)).is_ok()
+        }
+        pub fn volumen(&self, v: f32) {
+            self.cola.set_volume(v);
+        }
+    }
+}
+
+/// Sin biblioteca de sonido (Óxido OS directo sobre el kernel, por ahora): nunca hay salida,
+/// así que Música avanza en silencio.
+#[cfg(not(feature = "sonido"))]
+mod salida {
+    use std::path::Path;
+
+    pub struct Salida;
+
+    impl Salida {
+        pub fn abrir() -> Result<Salida, String> {
+            Err("esta versión no trae sonido".into())
+        }
+        pub fn sonar(&self, _ruta: &Path, _volumen: f32) -> Result<(), String> {
+            Ok(())
+        }
+        pub fn limpiar(&self) {}
+        pub fn pausar(&self) {}
+        pub fn seguir(&self) {}
+        pub fn vacia(&self) -> bool {
+            false
+        }
+        pub fn posicion(&self) -> f64 {
+            0.0
+        }
+        pub fn saltar(&self, _segundos: f64) -> bool {
+            true
+        }
+        pub fn volumen(&self, _v: f32) {}
     }
 }

@@ -1,14 +1,16 @@
 //! Lo que cambia según dónde corre Óxido OS: el PC (simulador), Android/LineageOS
 //! (app nativa) o la tablet sin Android (directo sobre la pantalla).
 
-#[cfg(target_os = "android")]
+// Solo la app de Android (APK) habla con Android; el modo directo es un programa
+// estático que no depende de ninguna biblioteca del sistema.
+#[cfg(all(target_os = "android", feature = "android"))]
 pub mod android;
 
-/// Escribe una línea en el registro del sistema: `logcat` en Android, la salida de error en el resto.
+/// Escribe una línea en el registro del sistema: `logcat` en la app de Android, la salida de error en el resto.
 pub fn registrar(texto: &str) {
-    #[cfg(target_os = "android")]
+    #[cfg(all(target_os = "android", feature = "android"))]
     android::logcat(texto);
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(all(target_os = "android", feature = "android")))]
     eprintln!("{texto}");
 }
 

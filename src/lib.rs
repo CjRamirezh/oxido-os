@@ -9,6 +9,9 @@
 //! La pantalla de la tablet mide 1920×1200 px a densidad 1,5 = 1280×800 puntos.
 
 pub mod plataforma;
+pub mod raster;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub mod directo;
 
 mod apps;
 mod guide;
@@ -236,6 +239,8 @@ pub struct OsApp {
     pub data_dir: std::path::PathBuf,
     /// El equipo real (batería, memoria, brillo) o, en el PC, uno simulado.
     pub equipo: plataforma::Equipo,
+    /// La persona pidió girar la pantalla (lo atiende el modo directo).
+    pub pedir_giro: bool,
     pub charging: bool,
     pub battery: f32,
     pub boot_time: f64,
@@ -270,6 +275,7 @@ impl OsApp {
             installed: store::load_installed(&data),
             data_dir: data,
             equipo: plataforma::Equipo::simulado(),
+            pedir_giro: false,
             charging: false,
             phase: if skip_intro { Phase::Desktop } else { Phase::Boot(0.0) },
             open: Vec::new(),

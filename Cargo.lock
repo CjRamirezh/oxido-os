@@ -4773,6 +4773,7 @@ dependencies = [
  "egui_kittest",
  "image",
  "jni 0.21.1",
+ "libc",
  "log",
  "pdfcraft-engine",
  "pdfcraft-render",

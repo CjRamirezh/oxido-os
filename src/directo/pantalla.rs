@@ -1,0 +1,633 @@
+//! La pantalla real, a través del «framebuffer» del kernel Linux (`/dev/graphics/fb0`
+//! en la tablet, `/dev/fb0` en un PC o emulador): una zona de memoria donde cada
+//! número es un píxel. Sin Android, sin servidor gráfico.
+
+use crate::raster::Lienzo;
+use std::fs::{File, OpenOptions};
+use std::io;
+use std::os::fd::AsRawFd;
+
+const FBIOGET_VSCREENINFO: libc::c_ulong = 0x4600;
+const FBIOPUT_VSCREENINFO: libc::c_ulong = 0x4601;
+const FBIOGET_FSCREENINFO: libc::c_ulong = 0x4602;
+const FBIOPAN_DISPLAY: libc::c_ulong = 0x4606;
+const FBIOBLANK: libc::c_ulong = 0x4611;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+struct Campo {
+    offset: u32,
+    length: u32,
+    msb_right: u32,
+}
+
+/// `struct fb_var_screeninfo` del kernel.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+struct VarInfo {
+    xres: u32,
+    yres: u32,
+    xres_virtual: u32,
+    yres_virtual: u32,
+    xoffset: u32,
+    yoffset: u32,
+    bits_per_pixel: u32,
+    grayscale: u32,
+    red: Campo,
+    green: Campo,
+    blue: Campo,
+    transp: Campo,
+    nonstd: u32,
+    activate: u32,
+    height: u32,
+    width: u32,
+    accel_flags: u32,
+    pixclock: u32,
+    left_margin: u32,
+    right_margin: u32,
+    upper_margin: u32,
+    lower_margin: u32,
+    hsync_len: u32,
+    vsync_len: u32,
+    sync: u32,
+    vmode: u32,
+    rotate: u32,
+    colorspace: u32,
+    reserved: [u32; 4],
+}
+
+/// `struct fb_fix_screeninfo` del kernel.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+struct FixInfo {
+    id: [u8; 16],
+    smem_start: libc::c_ulong,
+    smem_len: u32,
+    tipo: u32,
+    type_aux: u32,
+    visual: u32,
+    xpanstep: u16,
+    ypanstep: u16,
+    ywrapstep: u16,
+    line_length: u32,
+    mmio_start: libc::c_ulong,
+    mmio_len: u32,
+    accel: u32,
+    capabilities: u16,
+    reserved: [u16; 2],
+}
+
+// ---------- Pantalla de Samsung (Exynos «DECON») ----------
+//
+// En la SM-T510 el kernel libera la memoria del framebuffer apenas Android dibuja por
+// primera vez, así que escribir en `fb0` no muestra nada. El camino que sí funciona es
+// el mismo que usa Android: pedir memoria al asignador del kernel (ION), dibujar ahí y
+// entregársela al controlador de pantalla con la orden S3CFB_WIN_CONFIG.
+// Las estructuras siguen `drivers/video/fbdev/exynos/dpu_7885/decon.h` del kernel de la
+// tablet (variante CONFIG_DPU_20, la del firmware T510XXU5).
+
+/// `struct dpp_params`
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct DppParams {
+    addr: [u64; 3],
+    flip: u32,
+    eq_mode: u32,
+    comp_src: u32,
+    hdr_std: u32,
+    min_luminance: u32,
+    max_luminance: u32,
+}
+
+/// `struct decon_win_rect`
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct WinRect {
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+}
+
+/// `struct decon_frame`
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Marco {
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    f_w: u32,
+    f_h: u32,
+}
+
+/// La parte «buffer» de `struct decon_win_config`.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct WinBuffer {
+    fd_idma: [i32; 3],
+    fence_fd: i32,
+    rel_fence: i32,
+    plane_alpha: i32,
+    blending: u32,
+    idma_type: u32,
+    format: u32,
+    dpp_parm: DppParams,
+    block_area: WinRect,
+    transparent_area: WinRect,
+    opaque_area: WinRect,
+    src: Marco,
+}
+
+/// `struct decon_win_config`
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct WinConfig {
+    state: u32,
+    buf: WinBuffer,
+    dst: Marco,
+    protection: bool,
+    compression: bool,
+}
+
+/// `struct decon_win_config_data` (4 ventanas + 1 de salida).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct WinConfigData {
+    fence: i32,
+    fd_odma: i32,
+    config: [WinConfig; 5],
+    extra: [u32; 8],
+}
+
+// Si estas cuentas no dan, el kernel rechazaría la orden: mejor que no compile.
+const _: () = assert!(std::mem::size_of::<WinConfig>() == 200);
+const _: () = assert!(std::mem::size_of::<WinConfigData>() == 1040);
+
+/// S3CFB_WIN_CONFIG = _IOW('F', 209, struct decon_win_config_data)
+const S3CFB_WIN_CONFIG: libc::c_ulong = (1 << 30) | ((std::mem::size_of::<WinConfigData>() as libc::c_ulong) << 16) | ((b'F' as libc::c_ulong) << 8) | 209;
+const DECON_WIN_STATE_BUFFER: u32 = 2;
+/// Bytes en memoria: rojo, verde, azul, transparencia (lo mismo que usa el dibujante).
+const DECON_PIXEL_FORMAT_RGBA_8888: u32 = 2;
+/// Canal de entrada IDMA_G0: en este chip va siempre en la ventana 3.
+const IDMA_G0: u32 = 0;
+const VENTANA: usize = 3;
+
+/// `struct ion_allocation_data`
+#[repr(C)]
+struct IonAlloc {
+    len: usize,
+    align: usize,
+    heap_id_mask: u32,
+    flags: u32,
+    handle: i32,
+}
+
+/// `struct ion_fd_data`
+#[repr(C)]
+struct IonFd {
+    handle: i32,
+    fd: i32,
+}
+
+const fn iowr(tipo: u8, nr: u8, tam: usize) -> libc::c_ulong {
+    (3 << 30) | ((tam as libc::c_ulong) << 16) | ((tipo as libc::c_ulong) << 8) | nr as libc::c_ulong
+}
+const ION_IOC_ALLOC: libc::c_ulong = iowr(b'I', 0, std::mem::size_of::<IonAlloc>());
+const ION_IOC_FREE: libc::c_ulong = iowr(b'I', 1, 4);
+const ION_IOC_SHARE: libc::c_ulong = iowr(b'I', 4, std::mem::size_of::<IonFd>());
+
+/// Una imagen en memoria del kernel que el controlador de pantalla puede mostrar.
+struct BufferIon {
+    fd: i32,
+    mem: *mut u8,
+    len: usize,
+}
+
+impl BufferIon {
+    fn pedir(ion: i32, len: usize) -> io::Result<BufferIon> {
+        // Montón «system» (máscara 1): memoria corriente; el chip la ve a través de su IOMMU.
+        let mut a = IonAlloc { len, align: 4096, heap_id_mask: 1, flags: 0, handle: 0 };
+        if unsafe { libc::ioctl(ion, ION_IOC_ALLOC as _, &mut a) } != 0 {
+            return Err(etapa("pedir memoria de pantalla (ION)"));
+        }
+        let mut f = IonFd { handle: a.handle, fd: -1 };
+        let compartir = unsafe { libc::ioctl(ion, ION_IOC_SHARE as _, &mut f) };
+        let error = etapa("compartir la memoria de pantalla");
+        let mut h = a.handle;
+        unsafe { libc::ioctl(ion, ION_IOC_FREE as _, &mut h) };
+        if compartir != 0 || f.fd < 0 {
+            return Err(error);
+        }
+        let mem = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, f.fd, 0) };
+        if mem == libc::MAP_FAILED {
+            let e = etapa("acceder a la memoria de pantalla (ION)");
+            unsafe { libc::close(f.fd) };
+            return Err(e);
+        }
+        Ok(BufferIon { fd: f.fd, mem: mem as *mut u8, len })
+    }
+}
+
+impl Drop for BufferIon {
+    fn drop(&mut self) {
+        unsafe {
+            libc::munmap(self.mem as *mut libc::c_void, self.len);
+            libc::close(self.fd);
+        }
+    }
+}
+
+/// Las dos imágenes que se alternan (una en pantalla, otra donde se dibuja la siguiente).
+struct Decon {
+    buffers: [BufferIon; 2],
+    /// Cuál se está dibujando ahora.
+    atras: usize,
+    /// Filas que cambiaron en el fotograma anterior (hay que repetirlas en la otra imagen).
+    danio_previo: Option<(usize, usize)>,
+    /// Fotogramas enteros que faltan por copiar (los dos primeros, y tras un giro).
+    completos: u8,
+}
+
+/// El último error del sistema, diciendo en qué paso ocurrió.
+fn etapa(paso: &str) -> io::Error {
+    let e = io::Error::last_os_error();
+    io::Error::new(e.kind(), format!("al {paso}: {e}"))
+}
+
+/// Hacia dónde queda «arriba» respecto del panel (que es vertical: 1200×1920).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Giro {
+    /// Vertical, como viene el panel.
+    Normal,
+    /// Horizontal: lo dibujado gira 90° a la derecha.
+    Derecha,
+    /// Vertical, cabeza abajo.
+    Invertido,
+    /// Horizontal hacia el otro lado.
+    Izquierda,
+}
+
+impl Giro {
+    pub fn desde(texto: &str) -> Option<Giro> {
+        Some(match texto {
+            "0" | "normal" | "vertical" => Giro::Normal,
+            "90" | "derecha" | "horizontal" => Giro::Derecha,
+            "180" | "invertido" => Giro::Invertido,
+            "270" | "izquierda" => Giro::Izquierda,
+            _ => return None,
+        })
+    }
+
+    pub fn siguiente(self) -> Giro {
+        match self {
+            Giro::Normal => Giro::Derecha,
+            Giro::Derecha => Giro::Invertido,
+            Giro::Invertido => Giro::Izquierda,
+            Giro::Izquierda => Giro::Normal,
+        }
+    }
+
+    /// Tamaño de lo que se dibuja para un panel de `ancho`×`alto`.
+    pub fn logico(self, ancho: usize, alto: usize) -> (usize, usize) {
+        match self {
+            Giro::Normal | Giro::Invertido => (ancho, alto),
+            Giro::Derecha | Giro::Izquierda => (alto, ancho),
+        }
+    }
+
+    /// Un punto del panel (donde tocó el dedo) llevado a lo que se dibuja.
+    pub fn panel_a_logico(self, x: f32, y: f32, ancho: f32, alto: f32) -> (f32, f32) {
+        match self {
+            Giro::Normal => (x, y),
+            Giro::Derecha => (y, ancho - x),
+            Giro::Invertido => (ancho - x, alto - y),
+            Giro::Izquierda => (alto - y, x),
+        }
+    }
+}
+
+pub struct Pantalla {
+    archivo: File,
+    /// Memoria del framebuffer clásico (nula si el kernel no la entrega).
+    mem: *mut u8,
+    mem_len: usize,
+    /// Camino de Samsung, cuando el framebuffer clásico no sirve.
+    decon: Option<Decon>,
+    var: VarInfo,
+    pub ancho: usize,
+    pub alto: usize,
+    paso: usize,
+    /// Posición (en bits) de rojo, verde y azul dentro de cada píxel de 32 bits.
+    rojo: u32,
+    verde: u32,
+    azul: u32,
+    opaco: u32,
+    pub nombre: String,
+}
+
+impl Pantalla {
+    /// Abre la pantalla del kernel. Prueba la ruta de Android y la de Linux corriente.
+    pub fn abrir(ruta: Option<&str>) -> io::Result<Pantalla> {
+        let rutas: Vec<&str> = match ruta {
+            Some(r) => vec![r],
+            None => vec!["/dev/graphics/fb0", "/dev/fb0"],
+        };
+        let mut ultimo = io::Error::new(io::ErrorKind::NotFound, "no hay pantalla del kernel (framebuffer)");
+        for r in rutas {
+            match OpenOptions::new().read(true).write(true).open(r) {
+                Ok(f) => return Self::con_archivo(f, r),
+                Err(e) => ultimo = io::Error::new(e.kind(), format!("{r}: {e}")),
+            }
+        }
+        Err(ultimo)
+    }
+
+    fn con_archivo(archivo: File, ruta: &str) -> io::Result<Pantalla> {
+        let fd = archivo.as_raw_fd();
+        let mut var = VarInfo::default();
+        let mut fix: FixInfo = unsafe { std::mem::zeroed() };
+        unsafe {
+            if libc::ioctl(fd, FBIOGET_VSCREENINFO as _, &mut var) != 0 {
+                return Err(etapa("leer el modo de pantalla"));
+            }
+            if libc::ioctl(fd, FBIOGET_FSCREENINFO as _, &mut fix) != 0 {
+                return Err(etapa("leer los datos fijos de la pantalla"));
+            }
+        }
+        if var.bits_per_pixel != 32 {
+            return Err(io::Error::other(format!("pantalla de {} bits por píxel: solo se admite 32", var.bits_per_pixel)));
+        }
+        let paso = if fix.line_length > 0 { fix.line_length as usize } else { var.xres as usize * 4 };
+        let mem_len = if fix.smem_len > 0 { fix.smem_len as usize } else { paso * var.yres_virtual.max(var.yres) as usize };
+        crate::plataforma::registrar(&format!(
+            "framebuffer {ruta}: {}x{} virtual {}x{} · {} bpp · línea {} · memoria del kernel {} bytes · R@{} G@{} B@{} A@{}/{}",
+            var.xres, var.yres, var.xres_virtual, var.yres_virtual, var.bits_per_pixel, fix.line_length, fix.smem_len,
+            var.red.offset, var.green.offset, var.blue.offset, var.transp.offset, var.transp.length
+        ));
+        let mut mem = unsafe { libc::mmap(std::ptr::null_mut(), mem_len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, fd, 0) };
+        let mut decon = None;
+        if mem == libc::MAP_FAILED {
+            let clasico = etapa(&format!("acceder a la memoria de la pantalla ({mem_len} bytes)"));
+            // El kernel no entrega el framebuffer: probar el camino de Samsung (ION + DECON).
+            // Con margen: si el chip leyera un poco más allá de la imagen, que no se salga de la memoria.
+            match Self::abrir_decon((var.xres as usize * var.yres as usize * 4 + 256 * 1024).next_multiple_of(4096)) {
+                Ok(d) => {
+                    crate::plataforma::registrar("pantalla: framebuffer clásico no disponible; usando ION + DECON (Samsung)");
+                    decon = Some(d);
+                    mem = std::ptr::null_mut();
+                }
+                Err(e) => return Err(io::Error::new(e.kind(), format!("{clasico}; y el camino de Samsung tampoco: {e}"))),
+            }
+        }
+        let nombre = String::from_utf8_lossy(&fix.id).trim_end_matches('\0').to_string();
+        let opaco = if var.transp.length > 0 { ((1u32 << var.transp.length) - 1) << var.transp.offset } else { 0xFF00_0000 };
+        Ok(Pantalla {
+            archivo,
+            mem: mem as *mut u8,
+            mem_len,
+            decon,
+            ancho: var.xres as usize,
+            alto: var.yres as usize,
+            paso,
+            rojo: var.red.offset,
+            verde: var.green.offset,
+            azul: var.blue.offset,
+            opaco,
+            var,
+            nombre: if nombre.is_empty() { ruta.to_string() } else { nombre },
+        })
+    }
+
+    fn abrir_decon(len: usize) -> io::Result<Decon> {
+        let ion = OpenOptions::new().read(true).open("/dev/ion").map_err(|e| io::Error::new(e.kind(), format!("/dev/ion: {e}")))?;
+        let fd = ion.as_raw_fd();
+        let a = BufferIon::pedir(fd, len)?;
+        let b = BufferIon::pedir(fd, len)?;
+        Ok(Decon { buffers: [a, b], atras: 0, danio_previo: None, completos: 2 })
+    }
+
+    /// Qué camino se usa para llegar al panel.
+    pub fn camino(&self) -> &'static str {
+        if self.decon.is_some() {
+            "ION + DECON (Samsung)"
+        } else {
+            "framebuffer"
+        }
+    }
+
+    pub fn descripcion(&self) -> String {
+        format!(
+            "{} · {}×{} (virtual {}×{}) · {} bpp · línea de {} bytes · memoria {} KiB · R@{} G@{} B@{} A@{}/{}",
+            self.nombre,
+            self.ancho,
+            self.alto,
+            self.var.xres_virtual,
+            self.var.yres_virtual,
+            self.var.bits_per_pixel,
+            self.paso,
+            self.mem_len / 1024,
+            self.rojo,
+            self.verde,
+            self.azul,
+            self.var.transp.offset,
+            self.var.transp.length,
+        )
+    }
+
+    /// Enciende (o apaga) el panel.
+    pub fn encender(&self, si: bool) -> io::Result<()> {
+        // FB_BLANK_UNBLANK = 0, FB_BLANK_POWERDOWN = 4.
+        let modo: libc::c_ulong = if si { 0 } else { 4 };
+        if unsafe { libc::ioctl(self.archivo.as_raw_fd(), FBIOBLANK as _, modo) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// Copia lo dibujado a la pantalla, girándolo si hace falta, y le pide al kernel mostrarlo.
+    /// `filas` limita la copia a las filas (de lo dibujado) que cambiaron; solo se usa sin giro.
+    pub fn mostrar(&mut self, lienzo: &Lienzo, giro: Giro, filas: Option<(usize, usize)>) -> io::Result<()> {
+        let (lw, lh) = giro.logico(self.ancho, self.alto);
+        if lienzo.ancho != lw || lienzo.alto != lh {
+            return Err(io::Error::other("lo dibujado no tiene el tamaño de la pantalla"));
+        }
+        let (sr, sg, sb, op) = (self.rojo, self.verde, self.azul, self.opaco);
+        let directo = sr == 0 && sg == 8 && sb == 16;
+        let (w, h) = (self.ancho, self.alto);
+        // Destino: la imagen de atrás (Samsung) o la memoria del framebuffer clásico.
+        let (mem, paso, directo, conv_op, filas) = match &mut self.decon {
+            Some(d) => {
+                // Con dos imágenes alternadas, la de atrás tiene dos fotogramas de atraso:
+                // hay que copiarle lo que cambió ahora y lo que cambió en el anterior.
+                let ahora = match (giro, filas) {
+                    (Giro::Normal, Some(f)) => Some(f),
+                    _ => None,
+                };
+                let copiar = if d.completos > 0 {
+                    d.completos -= 1;
+                    None
+                } else {
+                    match (ahora, d.danio_previo) {
+                        (Some((a0, a1)), Some((p0, p1))) => Some((a0.min(p0), a1.max(p1))),
+                        _ => None,
+                    }
+                };
+                d.danio_previo = ahora;
+                (d.buffers[d.atras].mem, w * 4, true, 0xFF00_0000u32, copiar)
+            }
+            None => {
+                if self.paso * h > self.mem_len {
+                    return Err(io::Error::other("la memoria de la pantalla es más chica que la imagen"));
+                }
+                (self.mem, self.paso, directo, op, filas)
+            }
+        };
+        let op = conv_op;
+        let conv = move |p: u32| -> u32 {
+            if directo {
+                p | op
+            } else {
+                ((p & 255) << sr) | (((p >> 8) & 255) << sg) | (((p >> 16) & 255) << sb) | op
+            }
+        };
+        // Cada fila del panel se arma leyendo lo dibujado en la dirección que toca según el giro.
+        let fila = |y: usize, dst: &mut [u32]| match giro {
+            Giro::Normal => {
+                for (d, s) in dst.iter_mut().zip(&lienzo.px[y * w..y * w + w]) {
+                    *d = conv(*s);
+                }
+            }
+            Giro::Invertido => {
+                let src = &lienzo.px[(h - 1 - y) * w..(h - 1 - y) * w + w];
+                for (d, s) in dst.iter_mut().zip(src.iter().rev()) {
+                    *d = conv(*s);
+                }
+            }
+            Giro::Derecha => {
+                // Lo dibujado mide h×w (ancho lógico = h). Panel (x, y) ← dibujo (y, w-1-x).
+                for (x, d) in dst.iter_mut().enumerate() {
+                    *d = conv(lienzo.px[(w - 1 - x) * lw + y]);
+                }
+            }
+            Giro::Izquierda => {
+                // Panel (x, y) ← dibujo (h-1-y, x).
+                for (x, d) in dst.iter_mut().enumerate() {
+                    *d = conv(lienzo.px[x * lw + (h - 1 - y)]);
+                }
+            }
+        };
+        let (y0, y1) = match (giro, filas) {
+            (Giro::Normal, Some((a, b))) => (a.min(h), b.min(h)),
+            _ => (0, h),
+        };
+        let hilos = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 8);
+        let total = y1.saturating_sub(y0);
+        if total == 0 {
+            return Ok(());
+        }
+        let por_hilo = total.div_ceil(hilos);
+        let mem_dir = mem as usize;
+        std::thread::scope(|s| {
+            for i in 0..hilos {
+                let a = y0 + i * por_hilo;
+                let b = (a + por_hilo).min(y1);
+                if a >= b {
+                    break;
+                }
+                let fila = &fila;
+                s.spawn(move || {
+                    for y in a..b {
+                        // Cada hilo escribe filas distintas de la memoria de la pantalla.
+                        let dst = unsafe { std::slice::from_raw_parts_mut((mem_dir + y * paso) as *mut u32, w) };
+                        fila(y, dst);
+                    }
+                });
+            }
+        });
+        self.presentar()
+    }
+
+    /// Le dice al kernel que muestre la memoria (necesario en la tablet: el controlador
+    /// de pantalla de Samsung no la refresca solo).
+    pub fn presentar(&mut self) -> io::Result<()> {
+        if self.decon.is_some() {
+            return self.presentar_decon();
+        }
+        let mut v = self.var;
+        v.xoffset = 0;
+        v.yoffset = 0;
+        v.activate = 0; // FB_ACTIVATE_NOW
+        let fd = self.archivo.as_raw_fd();
+        if unsafe { libc::ioctl(fd, FBIOPAN_DISPLAY as _, &v) } != 0 {
+            let e = io::Error::last_os_error();
+            // Algunos controladores no tienen «pan» pero aceptan volver a poner el modo.
+            if unsafe { libc::ioctl(fd, FBIOPUT_VSCREENINFO as _, &v) } != 0 {
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Pantalla {
+    /// Entrega la imagen de atrás al controlador de Samsung y pasa a dibujar en la otra.
+    fn presentar_decon(&mut self) -> io::Result<()> {
+        let (w, h) = (self.ancho as u32, self.alto as u32);
+        let fd = self.archivo.as_raw_fd();
+        let Some(d) = self.decon.as_mut() else { return Ok(()) };
+        let marco = Marco { x: 0, y: 0, w, h, f_w: w, f_h: h };
+        let mut datos = WinConfigData { fence: -1, fd_odma: -1, ..Default::default() };
+        for c in datos.config.iter_mut() {
+            c.buf.fd_idma = [-1; 3];
+            c.buf.fence_fd = -1;
+            c.buf.rel_fence = -1;
+        }
+        let c = &mut datos.config[VENTANA];
+        c.state = DECON_WIN_STATE_BUFFER;
+        c.buf.fd_idma[0] = d.buffers[d.atras].fd;
+        c.buf.plane_alpha = 255;
+        c.buf.blending = 0; // sin mezcla: la imagen es opaca
+        c.buf.idma_type = IDMA_G0;
+        c.buf.format = DECON_PIXEL_FORMAT_RGBA_8888;
+        c.buf.src = marco;
+        c.dst = marco;
+        if unsafe { libc::ioctl(fd, S3CFB_WIN_CONFIG as _, &mut datos) } != 0 {
+            return Err(etapa("entregar la imagen al controlador de pantalla (S3CFB_WIN_CONFIG)"));
+        }
+        // El kernel devuelve «vallas» (avisos de sincronía) como descriptores: la general
+        // avisa cuando la imagen ya está en pantalla. Se espera un momento y se cierran.
+        if datos.fence >= 0 {
+            let mut p = libc::pollfd { fd: datos.fence, events: libc::POLLIN, revents: 0 };
+            unsafe {
+                libc::poll(&mut p, 1, 100);
+                libc::close(datos.fence);
+            }
+        }
+        for c in datos.config.iter() {
+            if c.buf.rel_fence >= 0 {
+                unsafe { libc::close(c.buf.rel_fence) };
+            }
+        }
+        d.atras = 1 - d.atras;
+        Ok(())
+    }
+
+    /// Tras un giro (o al despertar) hay que volver a copiar las dos imágenes enteras.
+    pub fn repintar_todo(&mut self) {
+        if let Some(d) = self.decon.as_mut() {
+            d.completos = 2;
+            d.danio_previo = None;
+        }
+    }
+}
+
+impl Drop for Pantalla {
+    fn drop(&mut self) {
+        if !self.mem.is_null() {
+            unsafe {
+                libc::munmap(self.mem as *mut libc::c_void, self.mem_len);
+            }
+        }
+    }
+}
