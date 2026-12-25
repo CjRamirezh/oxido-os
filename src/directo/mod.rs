@@ -460,7 +460,11 @@ pub fn principal(mut o: Opciones) -> i32 {
     let mut entradas = tactil::abrir_todos();
     let mut entradas_vistas = tactil::cuantos_hay();
     let mut revisar_entradas = Instant::now();
+    let mut reencendidos = 0;
     for d in &entradas {
+        if d.tactil && d.encender(true) {
+            registrar(&format!("{} estaba apagado (bajo consumo): encendido", d.nombre));
+        }
         registrar(&format!("entrada: {}", d.descripcion()));
     }
     if o.info {
@@ -543,6 +547,15 @@ pub fn principal(mut o: Opciones) -> i32 {
                     registrar(&format!("entrada (nueva revisión): {}", d.descripcion()));
                 }
             }
+            // Y si algo dejó el panel táctil apagado mientras la pantalla está encendida, se vuelve a encender.
+            if !dormida {
+                for d in entradas.iter().filter(|d| d.tactil) {
+                    if d.encender(true) && reencendidos < 5 {
+                        reencendidos += 1;
+                        registrar(&format!("{} estaba apagado: encendido de nuevo", d.nombre));
+                    }
+                }
+            }
         }
 
         // 2. Leer el panel y los botones.
@@ -553,6 +566,7 @@ pub fn principal(mut o: Opciones) -> i32 {
         let mut eventos = Vec::new();
         let mut girar = false;
         let mut despertar = false;
+        let mut dormir = false;
         for a in avisos {
             match a {
                 Aviso::Dedo { .. } if !dormida => traductor.traducir(a, &mut eventos),
@@ -561,16 +575,23 @@ pub fn principal(mut o: Opciones) -> i32 {
                     // Botón de encendido: duerme o despierta la pantalla (y bloquea).
                     dormida = !dormida;
                     if dormida {
-                        luz.luz(0.0);
-                        os.phase = Phase::Lock;
-                        os.guardar_ahora();
-                        let _ = pantalla.encender(false);
+                        dormir = true;
                     } else {
                         despertar = true;
                     }
                 }
-                Aviso::Tecla { codigo: tactil::KEY_VOLUMEUP, pulsada } => vol_mas = pulsada,
-                Aviso::Tecla { codigo: tactil::KEY_VOLUMEDOWN, pulsada } => vol_menos = pulsada,
+                Aviso::Tecla { codigo: tactil::KEY_VOLUMEUP, pulsada } => {
+                    vol_mas = pulsada;
+                    if pulsada && !dormida {
+                        os.boton_de_volumen(true, ahora);
+                    }
+                }
+                Aviso::Tecla { codigo: tactil::KEY_VOLUMEDOWN, pulsada } => {
+                    vol_menos = pulsada;
+                    if pulsada && !dormida {
+                        os.boton_de_volumen(false, ahora);
+                    }
+                }
                 Aviso::Tecla { .. } => {}
             }
         }
@@ -608,10 +629,7 @@ pub fn principal(mut o: Opciones) -> i32 {
                 "girar" => girar = true,
                 "dormir" => {
                     dormida = true;
-                    luz.luz(0.0);
-                    os.phase = Phase::Lock;
-                    os.guardar_ahora();
-                    let _ = pantalla.encender(false);
+                    dormir = true;
                 }
                 "salir" => salir = true,
                 "reiniciar" | "apagar" if o.inicio => {
@@ -625,7 +643,20 @@ pub fn principal(mut o: Opciones) -> i32 {
             registrar("salida pedida desde el panel rápido");
             break;
         }
+        if dormir {
+            // Dormir: sin luz, bloqueado, con el panel de imagen y el táctil apagados.
+            luz.luz(0.0);
+            os.phase = Phase::Lock;
+            os.guardar_ahora();
+            let _ = pantalla.encender(false);
+            for d in entradas.iter().filter(|d| d.tactil) {
+                d.encender(false);
+            }
+        }
         if despertar {
+            for d in entradas.iter().filter(|d| d.tactil) {
+                d.encender(true);
+            }
             // Encender el panel, repintar todo (la memoria de pantalla pudo perderse) y recién entonces dar luz.
             let _ = pantalla.encender(true);
             pantalla.repintar_todo();

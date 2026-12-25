@@ -381,6 +381,16 @@ impl OsApp {
         self.toast = Some((msg.into(), t));
     }
 
+    /// Un botón físico de volumen: sube o baja un paso y lo avisa en pantalla.
+    /// `t` es la hora del sistema de dibujo (la misma que usa `notify`).
+    pub fn boton_de_volumen(&mut self, sube: bool, t: f64) {
+        let paso = if sube { 1.0 } else { -1.0 };
+        self.music.set_volume(((self.music.volume * 10.0).round() + paso) / 10.0);
+        // Sin sonido (Óxido OS sin Android todavía no lo tiene) se dice, para no aparentar.
+        let nota = if self.music.audio_off { " · el sonido aún no está disponible" } else { "" };
+        self.toast = Some((format!("Volumen {:.0} %{nota}", self.music.volume * 100.0), t));
+    }
+
     /// Memoria total del equipo en MiB: la real, o la de la tablet en el simulador.
     pub fn mem_total(&self) -> u32 {
         self.equipo.lectura.mem_total_mib.unwrap_or(plataforma::MEMORIA_TABLET_MIB)

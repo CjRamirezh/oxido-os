@@ -389,3 +389,66 @@ fn opciones_por_la_linea_del_kernel() {
     assert_eq!(o, vec![("densidad".to_string(), "1".to_string()), ("giro".to_string(), "90".to_string()), ("abrir".to_string(), "pdf".to_string())]);
     assert!(opciones_en("").is_empty());
 }
+
+/// En la tablet, cuando Android se va con la pantalla dormida, el panel táctil queda apagado
+/// (el kernel de Samsung tiene un interruptor para eso) y hay que encenderlo para recibir toques.
+#[test]
+fn enciende_el_panel_tactil_si_el_kernel_lo_dejo_apagado() {
+    let dir = carpeta();
+    std::fs::create_dir_all(&dir).unwrap();
+    let interruptor = dir.join("enabled");
+    std::fs::write(&interruptor, "0\n").unwrap();
+    let panel = Dispositivo::de_prueba_con_interruptor(&interruptor);
+    assert_eq!(panel.encendido(), Some(false));
+    assert!(panel.encender(true), "estaba apagado: hay que avisar que se encendió");
+    assert_eq!(std::fs::read_to_string(&interruptor).unwrap().trim(), "1");
+    assert_eq!(panel.encendido(), Some(true));
+    assert!(!panel.encender(true), "ya encendido: no se toca");
+    assert!(panel.encender(false), "al dormir la pantalla se apaga");
+    assert_eq!(panel.encendido(), Some(false));
+
+    // Un kernel sin ese interruptor (el del emulador): no hay nada que encender.
+    let sin = Dispositivo::de_prueba(1199, 1919);
+    assert_eq!(sin.encendido(), None);
+    assert!(!sin.encender(true));
+}
+
+#[test]
+fn los_botones_de_volumen_suben_y_bajan_y_lo_avisan() {
+    let mut os = sistema();
+    os.music.set_volume(0.8);
+    os.boton_de_volumen(true, 1.0);
+    assert!((os.music.volume - 0.9).abs() < 1e-4);
+    let aviso = os.toast.clone().expect("debe avisar en pantalla").0;
+    assert!(aviso.starts_with("Volumen 90 %"), "{aviso}");
+    assert!(aviso.contains("el sonido aún no está disponible"), "sin sonido, se dice: {aviso}");
+    os.boton_de_volumen(true, 1.1);
+    os.boton_de_volumen(true, 1.2);
+    assert_eq!(os.music.volume, 1.0, "no pasa del máximo");
+    for _ in 0..12 {
+        os.boton_de_volumen(false, 2.0);
+    }
+    assert_eq!(os.music.volume, 0.0, "no baja de cero");
+    assert!(os.toast.clone().unwrap().0.starts_with("Volumen 0 %"));
+
+    // Con sonido de verdad no hace falta la aclaración.
+    os.music.audio_off = false;
+    os.boton_de_volumen(true, 3.0);
+    assert_eq!(os.toast.clone().unwrap().0, "Volumen 10 %");
+}
+
+/// Como init, el registro se copia al disco de datos: el del kernel se pierde al reiniciar.
+#[test]
+fn el_registro_queda_copiado_en_el_disco() {
+    let dir = carpeta();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("registro.txt"), "arranque de antes\n").unwrap();
+    crate::plataforma::copiar_registro_en(&dir).unwrap();
+    crate::plataforma::registrar("marca-de-prueba-del-registro");
+    crate::plataforma::cerrar_copia_del_registro();
+    crate::plataforma::registrar("esto ya no va al archivo");
+    let texto = std::fs::read_to_string(dir.join("registro.txt")).unwrap();
+    assert!(texto.lines().any(|l| l.ends_with("marca-de-prueba-del-registro")), "{texto}");
+    assert!(!texto.contains("esto ya no va al archivo"));
+    assert_eq!(std::fs::read_to_string(dir.join("registro-anterior.txt")).unwrap(), "arranque de antes\n");
+}

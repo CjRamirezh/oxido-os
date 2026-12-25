@@ -18,7 +18,59 @@ pub fn registrar(texto: &str) {
         let etiqueta = if AL_KERNEL.load(std::sync::atomic::Ordering::Relaxed) { "oxido: " } else { "" };
         let linea = format!("{etiqueta}{texto}\n");
         let _ = std::io::stderr().write_all(linea.as_bytes());
+        COPIA.lock().unwrap_or_else(|e| e.into_inner()).anotar(texto);
     }
+}
+
+/// Copia del registro en un archivo del disco de datos. Como init, lo que se registra va al
+/// registro del kernel, que se pierde al reiniciar: con la copia queda escrito qué pasó en el
+/// último arranque aunque la pantalla no haya mostrado nada.
+struct Copia {
+    archivo: Option<std::fs::File>,
+    /// Lo registrado antes de tener disco (se escribe apenas hay archivo).
+    pendientes: Vec<String>,
+    desde: Option<std::time::Instant>,
+}
+
+static COPIA: std::sync::Mutex<Copia> = std::sync::Mutex::new(Copia { archivo: None, pendientes: Vec::new(), desde: None });
+
+impl Copia {
+    #[cfg_attr(all(target_os = "android", feature = "android"), allow(dead_code))]
+    fn anotar(&mut self, texto: &str) {
+        use std::io::Write;
+        let desde = *self.desde.get_or_insert_with(std::time::Instant::now);
+        let linea = format!("[{:8.2} s] {texto}\n", desde.elapsed().as_secs_f64());
+        match &mut self.archivo {
+            Some(f) => {
+                // Cada línea se asegura en el disco: si el sistema se cae justo después, igual queda.
+                let _ = f.write_all(linea.as_bytes());
+                let _ = f.sync_data();
+            }
+            None if self.pendientes.len() < 200 => self.pendientes.push(linea),
+            None => {}
+        }
+    }
+}
+
+/// Desde ahora el registro se copia también en `carpeta/registro.txt`
+/// (el del arranque anterior queda como `registro-anterior.txt`).
+pub fn copiar_registro_en(carpeta: &std::path::Path) -> std::io::Result<()> {
+    use std::io::Write;
+    let ruta = carpeta.join("registro.txt");
+    let _ = std::fs::rename(&ruta, carpeta.join("registro-anterior.txt"));
+    let mut f = std::fs::File::create(&ruta)?;
+    let mut c = COPIA.lock().unwrap_or_else(|e| e.into_inner());
+    for linea in c.pendientes.drain(..) {
+        f.write_all(linea.as_bytes())?;
+    }
+    f.sync_all()?;
+    c.archivo = Some(f);
+    Ok(())
+}
+
+/// Cierra la copia del registro (antes de desmontar el disco donde vive).
+pub fn cerrar_copia_del_registro() {
+    COPIA.lock().unwrap_or_else(|e| e.into_inner()).archivo = None;
 }
 
 /// La salida va al registro del kernel (Óxido OS como init): cada línea lleva la etiqueta «oxido:».

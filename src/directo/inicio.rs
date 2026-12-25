@@ -121,6 +121,12 @@ pub fn preparar_sistema() -> PathBuf {
     });
     cargar_modulos(Path::new("/modulos"));
     let _ = std::fs::create_dir_all(&datos);
+    if datos.starts_with(DATOS) {
+        // Lo que pase en este arranque queda escrito en el disco (el registro del kernel se pierde al reiniciar).
+        if let Err(e) = crate::plataforma::copiar_registro_en(&datos) {
+            registrar(&format!("no se pudo copiar el registro al disco de datos: {e}"));
+        }
+    }
     quitar_orden_de_recuperacion();
     datos
 }
@@ -225,10 +231,15 @@ pub fn terminar(como: Final) -> ! {
     if !somos_init() {
         std::process::exit(0);
     }
+    crate::plataforma::cerrar_copia_del_registro();
     unsafe {
         libc::sync();
         if let Ok(d) = CString::new(DATOS) {
-            libc::umount2(d.as_ptr(), 0);
+            if libc::umount2(d.as_ptr(), 0) != 0 {
+                // Quedó algún archivo abierto: al menos dejar el disco en solo lectura, que
+                // también lo cierra limpio (sin esto, el próximo montaje tiene que repararlo).
+                libc::mount(std::ptr::null(), d.as_ptr(), std::ptr::null(), libc::MS_REMOUNT | libc::MS_RDONLY, std::ptr::null());
+            }
         }
         libc::sync();
         // La llamada «reboot» del kernel, con sus dos números mágicos de seguridad.

@@ -6,6 +6,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 
 const EV_SYN: u16 = 0;
 const EV_KEY: u16 = 1;
@@ -89,10 +90,17 @@ pub struct Dispositivo {
     // Puntero absoluto simple (ratón/tableta de un emulador).
     simple: Dedo,
     simple_pulsado: bool,
+    /// Archivo del kernel que enciende o apaga el dispositivo (los kernel de Samsung lo traen:
+    /// con un 0 ahí el panel táctil queda en bajo consumo y no entrega toques).
+    interruptor: Option<PathBuf>,
 }
 
 impl Dispositivo {
     pub fn abrir(ruta: &str) -> io::Result<Dispositivo> {
+        let interruptor = Path::new(ruta)
+            .file_name()
+            .map(|n| Path::new("/sys/class/input").join(n).join("device/enabled"))
+            .filter(|p| p.exists());
         let archivo = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC).open(ruta)?;
         let fd = archivo.as_raw_fd();
         let mut nombre = [0u8; 80];
@@ -128,11 +136,28 @@ impl Dispositivo {
             resto: Vec::new(),
             simple: Dedo { id: -1, ..Default::default() },
             simple_pulsado: false,
+            interruptor,
         })
     }
 
     pub fn fd(&self) -> i32 {
         self.archivo.as_raw_fd()
+    }
+
+    /// ¿Está encendido el dispositivo? `None` si el kernel no ofrece ese interruptor.
+    pub fn encendido(&self) -> Option<bool> {
+        leer_interruptor(self.interruptor.as_deref()?)
+    }
+
+    /// Enciende o apaga el dispositivo. Devuelve `true` si hubo que cambiarlo.
+    ///
+    /// Hace falta en la tablet: cuando Android se va, el panel táctil queda apagado (en bajo
+    /// consumo, esperando un doble toque) y abrirlo no basta para que vuelva a entregar toques.
+    pub fn encender(&self, si: bool) -> bool {
+        match &self.interruptor {
+            Some(ruta) => poner_interruptor(ruta, si),
+            None => false,
+        }
     }
 
     /// Pide el dispositivo en exclusiva: mientras esté abierto, ningún otro programa recibe
@@ -269,8 +294,32 @@ impl Dispositivo {
             resto: Vec::new(),
             simple: Dedo { id: -1, ..Default::default() },
             simple_pulsado: false,
+            interruptor: None,
         }
     }
+
+    /// Lo mismo, con un interruptor de encendido en el archivo dado (para las pruebas).
+    #[cfg(test)]
+    pub fn de_prueba_con_interruptor(ruta: &Path) -> Dispositivo {
+        Dispositivo { interruptor: Some(ruta.to_path_buf()), ..Dispositivo::de_prueba(1199, 1919) }
+    }
+}
+
+/// Lee un interruptor del kernel: «1» encendido, «0» apagado.
+fn leer_interruptor(ruta: &Path) -> Option<bool> {
+    match std::fs::read_to_string(ruta).ok()?.trim() {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
+    }
+}
+
+/// Deja el interruptor como se pide. `true` si estaba distinto y se pudo cambiar.
+fn poner_interruptor(ruta: &Path, si: bool) -> bool {
+    if leer_interruptor(ruta) == Some(si) {
+        return false;
+    }
+    std::fs::write(ruta, if si { "1" } else { "0" }).is_ok() && leer_interruptor(ruta) == Some(si)
 }
 
 /// Cuántos dispositivos de entrada conoce el kernel ahora (para notar cuando aparece uno nuevo).
