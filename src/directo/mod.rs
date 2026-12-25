@@ -484,6 +484,8 @@ pub fn principal(mut o: Opciones) -> i32 {
             registrar(&format!("no se pudo mostrar: {e}"));
             return 3;
         }
+        // Al detener Android la luz de fondo queda en cero: sin esto las barras no se ven.
+        PuenteLinux::nuevo().luz(0.8);
         registrar("barras de colores en pantalla");
         std::thread::sleep(Duration::from_secs_f64(o.segundos.unwrap_or(5.0)));
         return 0;
