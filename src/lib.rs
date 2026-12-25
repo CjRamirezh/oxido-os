@@ -241,8 +241,9 @@ pub struct OsApp {
     pub data_dir: std::path::PathBuf,
     /// El equipo real (batería, memoria, brillo) o, en el PC, uno simulado.
     pub equipo: plataforma::Equipo,
-    /// La persona pidió girar la pantalla (lo atiende el modo directo).
-    pub pedir_giro: bool,
+    /// Acciones pedidas desde el panel rápido que debe atender quien dibuja el sistema
+    /// (el modo directo): «girar», «dormir», «salir».
+    pub pedidos: Vec<String>,
     pub charging: bool,
     pub battery: f32,
     pub boot_time: f64,
@@ -277,7 +278,7 @@ impl OsApp {
             installed: store::load_installed(&data),
             data_dir: data,
             equipo: plataforma::Equipo::simulado(),
-            pedir_giro: false,
+            pedidos: Vec::new(),
             charging: false,
             phase: if skip_intro { Phase::Desktop } else { Phase::Boot(0.0) },
             open: Vec::new(),
@@ -1328,7 +1329,9 @@ impl OsApp {
         let below = Rect::from_min_max(pos2(full.left(), status.bottom()), full.max);
         let bg = labeled(ui, below, Id::unique("qp_bg"), Sense::click(), "Cerrar panel");
         p.rect_filled(below, 0.0, Color32::from_black_alpha(110));
-        let panel = Rect::from_min_size(pos2(full.center().x - 340.0, status.bottom() + 6.0), vec2(680.0, 400.0));
+        let acciones = self.equipo.acciones();
+        let alto_panel = if acciones.is_empty() { 400.0 } else { 458.0 };
+        let panel = Rect::from_min_size(pos2(full.center().x - 340.0, status.bottom() + 6.0), vec2(680.0, alto_panel));
         let inside = labeled(ui, panel, Id::unique("qp_panel"), Sense::click(), "Panel");
         let _ = inside;
         p.rect_filled(panel, 24.0, Color32::from_rgba_unmultiplied(28, 30, 40, 245));
@@ -1392,7 +1395,15 @@ impl OsApp {
         let next = guide::STEPS.get(self.guide_step).map(|s| s.title).unwrap_or("");
         let mut items = [
             (AppId::Guide, "Guía tablet".to_string(), format!("{done}/{} pasos · siguiente: {next}", guide::STEPS.len())),
-            (AppId::Settings, "Sistema".to_string(), "Óxido OS 0.1 funcionando en modo simulador".to_string()),
+            (
+                AppId::Settings,
+                "Sistema".to_string(),
+                match self.equipo.origen() {
+                    "simulador" => "Óxido OS 0.2 funcionando en modo simulador".to_string(),
+                    "Android" => "Óxido OS 0.2 sobre Android · datos reales de la tablet".to_string(),
+                    _ => "Óxido OS 0.2 directo sobre el kernel · sin Android".to_string(),
+                },
+            ),
         ];
         // Con música sonando, su aviso ocupa el lugar del de sistema.
         if let (true, Some(t)) = (self.music.playing, self.music.track()) {
@@ -1408,6 +1419,25 @@ impl OsApp {
             p.text(r.left_top() + vec2(62.0, 36.0), Align2::LEFT_TOP, body, FontId::proportional(13.0), Color32::from_gray(190));
             if resp.clicked() {
                 open = Some(*id);
+            }
+        }
+        // Acciones del equipo (girar la pantalla, abrir los ajustes de Android…).
+        let mut pedida = None;
+        let n = acciones.len().max(1) as f32;
+        let ancho = (panel.width() - 40.0 - (n - 1.0) * 8.0) / n;
+        for (i, (id, texto)) in acciones.iter().enumerate() {
+            let r = Rect::from_min_size(panel.left_top() + vec2(20.0 + i as f32 * (ancho + 8.0), 392.0), vec2(ancho, 46.0));
+            let resp = labeled(ui, r, Id::unique(("accion", i)), Sense::click(), texto.to_string());
+            p.rect_filled(r, 14.0, Color32::from_rgb(if resp.hovered() { 70 } else { 56 }, 60, 78));
+            p.text(r.center(), Align2::CENTER_CENTER, *texto, FontId::proportional(14.0), Color32::WHITE);
+            if resp.clicked() {
+                pedida = Some(*id);
+            }
+        }
+        if let Some(id) = pedida {
+            self.quick_panel = false;
+            if !self.equipo.accion(id) {
+                self.pedidos.push(id.to_string());
             }
         }
         if let Some(id) = open {

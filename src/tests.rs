@@ -635,3 +635,93 @@ fn meminfo_se_interpreta_como_en_la_tablet() {
     assert_eq!(plataforma::memoria_de(texto), Some((1909, 1284)));
     assert_eq!(plataforma::memoria_de("nada"), None);
 }
+
+// ---------- Óxido OS como pantalla de inicio: apps de Android y acciones del equipo ----------
+
+/// Un Android de mentira con tres apps; anota qué se le pidió abrir.
+struct AndroidDePrueba {
+    pedido: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl plataforma::Puente for AndroidDePrueba {
+    fn nombre(&self) -> &'static str {
+        "Android"
+    }
+    fn leer(&mut self) -> plataforma::Lectura {
+        plataforma::Lectura::default()
+    }
+    fn apps_externas(&mut self) -> Option<Vec<plataforma::AppExterna>> {
+        let app = |n: &str, id: &str| plataforma::AppExterna { nombre: n.into(), id: id.into() };
+        Some(vec![app("Navegador", "org.lineageos.jelly"), app("Ajustes", "com.android.settings"), app("Cámara", "org.lineageos.aperture")])
+    }
+    fn abrir_externa(&mut self, id: &str) -> bool {
+        self.pedido.lock().unwrap().push(format!("abrir {id}"));
+        id != "org.lineageos.jelly" // el navegador «falla» para probar el aviso
+    }
+    fn acciones(&self) -> Vec<(&'static str, &'static str)> {
+        vec![("ajustes-android", "Ajustes de Android"), ("girar", "Girar pantalla")]
+    }
+    fn accion(&mut self, id: &str) -> bool {
+        if id == "ajustes-android" {
+            self.pedido.lock().unwrap().push("ajustes".into());
+            return true;
+        }
+        false
+    }
+}
+
+fn tablet_con_android(size: [f32; 2]) -> (Harness<'static, OsApp>, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    let pedido = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut app = fresh_app();
+    app.phase = Phase::Desktop;
+    app.equipo = plataforma::Equipo::con_puente(Box::new(AndroidDePrueba { pedido: pedido.clone() }));
+    let mut h = tablet_with(app, size);
+    h.run_steps(3);
+    (h, pedido)
+}
+
+#[test]
+fn el_gestor_lista_y_abre_las_apps_de_android() {
+    for size in [LANDSCAPE, PORTRAIT] {
+        let (mut h, pedido) = tablet_con_android(size);
+        tap(&mut h, "Gestor de apps");
+        tap(&mut h, "Android");
+        // En orden alfabético y con su paquete a la vista.
+        let _ = h.get_by_label("Abrir Ajustes");
+        let _ = h.get_by_label("Abrir Navegador");
+        tap(&mut h, "Abrir Cámara");
+        assert_eq!(pedido.lock().unwrap().as_slice(), &["abrir org.lineageos.aperture".to_string()]);
+        assert!(h.state().toast.is_none());
+        // Si Android no logra abrirla, Óxido OS avisa.
+        tap(&mut h, "Abrir Navegador");
+        assert_eq!(h.state().toast.as_ref().map(|t| t.0.as_str()), Some("No se pudo abrir Navegador"));
+    }
+}
+
+#[test]
+fn sin_android_el_gestor_no_tiene_esa_pestana() {
+    let mut h = tablet(LANDSCAPE);
+    tap(&mut h, "Gestor de apps");
+    assert!(h.query_by_label("Android").is_none());
+    let _ = h.get_by_label("Almacenamiento");
+}
+
+#[test]
+fn el_panel_rapido_tiene_las_acciones_del_equipo() {
+    for size in [LANDSCAPE, PORTRAIT] {
+        let (mut h, pedido) = tablet_con_android(size);
+        tap(&mut h, "Panel rápido");
+        // «Ajustes de Android» la atiende el equipo…
+        tap(&mut h, "Ajustes de Android");
+        assert_eq!(pedido.lock().unwrap().as_slice(), &["ajustes".to_string()]);
+        assert!(h.state().pedidos.is_empty());
+        // …y «Girar pantalla» queda pedida a quien dibuja el sistema.
+        tap(&mut h, "Panel rápido");
+        tap(&mut h, "Girar pantalla");
+        assert_eq!(h.state().pedidos, vec!["girar".to_string()]);
+    }
+    // En el simulador no hay acciones del equipo.
+    let mut h = tablet(LANDSCAPE);
+    tap(&mut h, "Panel rápido");
+    assert!(h.query_by_label("Girar pantalla").is_none());
+}

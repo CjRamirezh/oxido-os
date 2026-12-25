@@ -189,6 +189,11 @@ impl Puente for PuenteLinux {
         self.luz(nivel.max(0.04));
         self.brillo.is_some()
     }
+
+    fn acciones(&self) -> Vec<(&'static str, &'static str)> {
+        // Las atiende el bucle principal (devuelven `false` en `accion`).
+        vec![("girar", "Girar pantalla"), ("dormir", "Apagar pantalla"), ("salir", "Volver a Android")]
+    }
 }
 
 /// Convierte los avisos del panel en lo que egui entiende (toques y puntero).
@@ -460,9 +465,22 @@ pub fn principal(o: Opciones) -> i32 {
                 girar = true;
             }
         }
-        if os.pedir_giro {
-            os.pedir_giro = false;
-            girar = true;
+        let mut salir = false;
+        for pedido in std::mem::take(&mut os.pedidos) {
+            match pedido.as_str() {
+                "girar" => girar = true,
+                "dormir" => {
+                    dormida = true;
+                    luz.luz(0.0);
+                    os.phase = Phase::Lock;
+                }
+                "salir" => salir = true,
+                _ => {}
+            }
+        }
+        if salir {
+            registrar("salida pedida desde el panel rápido");
+            break;
         }
         if girar {
             giro = giro.siguiente();

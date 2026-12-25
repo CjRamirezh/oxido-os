@@ -4,6 +4,8 @@ import android.app.NativeActivity;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -90,6 +92,55 @@ public class OxidoActivity extends NativeActivity implements Runnable {
             // Sin permiso o sin servicio: desconocido.
         }
         return sb.toString();
+    }
+
+    /** Apps de Android que se pueden abrir: una por línea, "nombre<TAB>paquete". Lo llama Rust. */
+    public String apps() {
+        StringBuilder sb = new StringBuilder();
+        try {
+            PackageManager pm = getPackageManager();
+            Intent i = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+            for (ResolveInfo ri : pm.queryIntentActivities(i, 0)) {
+                String paquete = ri.activityInfo.packageName;
+                if (paquete.equals(getPackageName())) {
+                    continue;
+                }
+                String nombre = String.valueOf(ri.loadLabel(pm)).replace('\t', ' ').replace('\n', ' ');
+                sb.append(nombre).append('\t').append(paquete).append('\n');
+            }
+        } catch (Exception e) {
+            // Sin lista: Rust muestra cero apps.
+        }
+        return sb.toString();
+    }
+
+    /** Abre una app de Android por su paquete. Lo llama Rust. */
+    public boolean abrir(String paquete) {
+        try {
+            Intent i = getPackageManager().getLaunchIntentForPackage(paquete);
+            if (i == null) {
+                return false;
+            }
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Abre los Ajustes de Android. Lo llama Rust. */
+    public void ajustes() {
+        try {
+            startActivity(new Intent(android.provider.Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (Exception e) {
+            // Sin Ajustes no hay nada que abrir.
+        }
+    }
+
+    /** Como pantalla de inicio, «atrás» no debe cerrar Óxido OS (Rust recibe la tecla igual). */
+    @Override
+    public void onBackPressed() {
     }
 
     /** Brillo de la pantalla mientras Óxido OS está delante (0 a 1). Lo llama Rust. */

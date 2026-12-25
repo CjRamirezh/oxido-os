@@ -237,14 +237,20 @@ impl OsApp {
             return;
         }
         // Pestañas.
-        let tabs = ["Instaladas", "Disponibles", "Almacenamiento"];
+        // Con Android debajo hay una pestaña más: sus apps, que Óxido OS puede abrir.
+        let externas: Option<Vec<crate::plataforma::AppExterna>> = self.equipo.apps_externas().map(|l| l.to_vec());
+        let tabs: &[&str] = if externas.is_some() { &["Instaladas", "Disponibles", "Almacenamiento", "Android"] } else { &["Instaladas", "Disponibles", "Almacenamiento"] };
+        if self.store.tab >= tabs.len() {
+            self.store.tab = 0;
+        }
         let bar = Rect::from_min_size(content.min, vec2(content.width(), 56.0));
         ui.painter().rect_filled(bar, 0.0, pal.panel);
         ui.painter().line_segment([bar.left_bottom(), bar.right_bottom()], Stroke::new(1.0, pal.line));
         let available: Vec<AppId> = AppId::ALL.iter().copied().filter(|a| !self.is_installed(*a)).collect();
         for (i, t) in tabs.iter().enumerate() {
             let label = if i == 1 && !available.is_empty() { format!("{t} ({})", available.len()) } else { t.to_string() };
-            let r = Rect::from_min_size(pos2(bar.left() + 20.0 + i as f32 * 190.0, bar.top() + 8.0), vec2(180.0, 40.0));
+            let paso = ((bar.width() - 40.0) / tabs.len() as f32).min(190.0);
+            let r = Rect::from_min_size(pos2(bar.left() + 20.0 + i as f32 * paso, bar.top() + 8.0), vec2(paso - 10.0, 40.0));
             let resp = labeled(ui, r, Id::unique(("store_tab", i)), Sense::click(), t.to_string());
             let on = self.store.tab == i;
             ui.painter().rect_filled(r, 20.0, if on { pal.accent } else if resp.hovered() { pal.panel2 } else { Color32::TRANSPARENT });
@@ -256,6 +262,8 @@ impl OsApp {
         let body = Rect::from_min_max(pos2(content.left(), bar.bottom()), content.max).shrink2(vec2(28.0, 16.0));
         let mut open_detail = None;
         let mut actions: Vec<(AppId, &'static str)> = Vec::new();
+        let mut abrir_externa: Option<crate::plataforma::AppExterna> = None;
+        let mut releer = false;
         ui.scope_builder(UiBuilder::new().max_rect(body).id_salt(("store_body", self.store.tab)), |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.set_width(body.width() - 12.0);
@@ -303,7 +311,23 @@ impl OsApp {
                             }
                         }
                     }
-                    _ => self.store_storage(ui, pal),
+                    2 => self.store_storage(ui, pal),
+                    _ => {
+                        let lista = externas.as_deref().unwrap_or(&[]);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(format!("{} apps de Android en esta tablet", lista.len())).size(14.0).color(pal.sub));
+                            if ui.button("Actualizar lista").clicked() {
+                                releer = true;
+                            }
+                        });
+                        ui.label(RichText::new("Se abren en Android; el botón Inicio de Android vuelve a Óxido OS.").size(13.0).color(pal.sub));
+                        ui.add_space(4.0);
+                        for app in lista {
+                            if fila_externa(ui, pal, app) {
+                                abrir_externa = Some(app.clone());
+                            }
+                        }
+                    }
                 }
             });
         });
@@ -315,6 +339,14 @@ impl OsApp {
         let ctx = ui.ctx().clone();
         for (id, a) in actions {
             self.store_action(&ctx, id, a, now);
+        }
+        if releer {
+            self.equipo.actualizar_apps();
+        }
+        if let Some(app) = abrir_externa {
+            if !self.equipo.abrir_externa(&app.id) {
+                self.notify(&ctx, format!("No se pudo abrir {}", app.nombre));
+            }
         }
     }
 
@@ -561,4 +593,30 @@ fn app_row(
         });
     });
     hit
+}
+
+/// Una fila de la pestaña «Android»: inicial en un círculo, nombre, paquete y botón Abrir.
+fn fila_externa(ui: &mut Ui, pal: Palette, app: &crate::plataforma::AppExterna) -> bool {
+    let mut abrir = false;
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::hover());
+    let p = ui.painter().clone();
+    p.rect_filled(rect, 14.0, pal.panel);
+    // Color estable a partir del nombre del paquete.
+    let h = app.id.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
+    let color = Color32::from_rgb(90 + (h % 120) as u8, 90 + ((h >> 8) % 120) as u8, 110 + ((h >> 16) % 120) as u8);
+    let c = rect.left_center() + vec2(36.0, 0.0);
+    p.circle_filled(c, 20.0, color);
+    let inicial = app.nombre.chars().find(|ch| ch.is_alphanumeric()).map(|ch| ch.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
+    p.text(c, Align2::CENTER_CENTER, inicial, FontId::proportional(20.0), Color32::WHITE);
+    p.text(rect.left_top() + vec2(70.0, 12.0), Align2::LEFT_TOP, &app.nombre, FontId::proportional(16.0), pal.text);
+    p.text(rect.left_top() + vec2(70.0, 36.0), Align2::LEFT_TOP, &app.id, FontId::proportional(12.0), pal.sub);
+    let boton = Rect::from_center_size(rect.right_center() - vec2(62.0, 0.0), vec2(96.0, 36.0));
+    let resp = crate::labeled(ui, boton, Id::unique(("abrir_externa", &app.id)), Sense::click(), format!("Abrir {}", app.nombre));
+    p.rect_filled(boton, 18.0, if resp.hovered() { crate::lerp_color(pal.accent, Color32::WHITE, 0.12) } else { pal.accent });
+    p.text(boton.center(), Align2::CENTER_CENTER, "Abrir", FontId::proportional(14.5), Color32::WHITE);
+    if resp.clicked() {
+        abrir = true;
+    }
+    ui.add_space(2.0);
+    abrir
 }

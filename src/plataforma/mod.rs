@@ -41,6 +41,14 @@ pub struct Lectura {
     pub red: Option<String>,
 }
 
+/// Una app del sistema anfitrión (Android) que Óxido OS puede abrir.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppExterna {
+    pub nombre: String,
+    /// Identificador para abrirla (en Android, el nombre del paquete).
+    pub id: String,
+}
+
 /// El puente con el equipo real: cada plataforma pone el suyo.
 pub trait Puente {
     /// De dónde salen los datos ("Android", "kernel Linux"…).
@@ -48,6 +56,21 @@ pub trait Puente {
     fn leer(&mut self) -> Lectura;
     /// Pone el brillo real de la pantalla (0 a 1). `false` si esta plataforma no puede.
     fn brillo(&mut self, _nivel: f32) -> bool {
+        false
+    }
+    /// Apps del anfitrión que se pueden abrir desde Óxido OS. `None` = esta plataforma no tiene.
+    fn apps_externas(&mut self) -> Option<Vec<AppExterna>> {
+        None
+    }
+    fn abrir_externa(&mut self, _id: &str) -> bool {
+        false
+    }
+    /// Acciones propias del equipo para el panel rápido: (identificador, texto del botón).
+    fn acciones(&self) -> Vec<(&'static str, &'static str)> {
+        Vec::new()
+    }
+    /// Ejecuta una acción. `false` = no es mía (la atiende quien dibuja el sistema).
+    fn accion(&mut self, _id: &str) -> bool {
         false
     }
 }
@@ -60,12 +83,15 @@ pub struct Equipo {
     brillo_puesto: Option<f32>,
     /// El brillo de la pantalla se cambia de verdad (no hace falta oscurecer el dibujo).
     pub brillo_real: bool,
+    /// Apps del anfitrión, leídas una vez (se vuelven a leer con `actualizar_apps`).
+    externas: Option<Vec<AppExterna>>,
+    externas_leidas: bool,
 }
 
 impl Equipo {
     /// Sin equipo real: todo simulado (el PC y las pruebas).
     pub fn simulado() -> Self {
-        Equipo { puente: None, lectura: Lectura::default(), proxima: 0.0, brillo_puesto: None, brillo_real: false }
+        Equipo { puente: None, lectura: Lectura::default(), proxima: 0.0, brillo_puesto: None, brillo_real: false, externas: None, externas_leidas: false }
     }
 
     pub fn con_puente(puente: Box<dyn Puente>) -> Self {
@@ -90,6 +116,36 @@ impl Equipo {
         self.proxima = ahora + 2.0;
         self.lectura = p.leer();
         true
+    }
+
+    /// Las apps del anfitrión (Android), ordenadas por nombre. `None` si la plataforma no tiene.
+    pub fn apps_externas(&mut self) -> Option<&[AppExterna]> {
+        if !self.externas_leidas {
+            self.externas_leidas = true;
+            self.externas = self.puente.as_mut().and_then(|p| p.apps_externas()).map(|mut l| {
+                l.sort_by_key(|a| a.nombre.to_lowercase());
+                l.dedup();
+                l
+            });
+        }
+        self.externas.as_deref()
+    }
+
+    /// Vuelve a preguntar por las apps del anfitrión la próxima vez.
+    pub fn actualizar_apps(&mut self) {
+        self.externas_leidas = false;
+    }
+
+    pub fn abrir_externa(&mut self, id: &str) -> bool {
+        self.puente.as_mut().is_some_and(|p| p.abrir_externa(id))
+    }
+
+    pub fn acciones(&self) -> Vec<(&'static str, &'static str)> {
+        self.puente.as_ref().map(|p| p.acciones()).unwrap_or_default()
+    }
+
+    pub fn accion(&mut self, id: &str) -> bool {
+        self.puente.as_mut().is_some_and(|p| p.accion(id))
     }
 
     /// Aplica el brillo elegido en Ajustes a la pantalla real, si se puede.

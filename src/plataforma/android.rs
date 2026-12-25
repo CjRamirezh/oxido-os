@@ -139,6 +139,49 @@ impl super::Puente for PuenteAndroid {
         })
         .is_some()
     }
+
+    fn apps_externas(&mut self) -> Option<Vec<super::AppExterna>> {
+        let texto = self.con_java(|env, act| {
+            let s = env.call_method(act, "apps", "()Ljava/lang/String;", &[])?.l()?;
+            let s: String = env.get_string(&jni::objects::JString::from(s))?.into();
+            Ok(s)
+        })?;
+        Some(leer_apps(&texto))
+    }
+
+    fn abrir_externa(&mut self, id: &str) -> bool {
+        self.con_java(|env, act| {
+            let paquete = env.new_string(id)?;
+            env.call_method(act, "abrir", "(Ljava/lang/String;)Z", &[jni::objects::JValue::Object(&paquete)])?.z()
+        })
+        .unwrap_or(false)
+    }
+
+    fn acciones(&self) -> Vec<(&'static str, &'static str)> {
+        vec![("ajustes-android", "Ajustes de Android")]
+    }
+
+    fn accion(&mut self, id: &str) -> bool {
+        if id != "ajustes-android" {
+            return false;
+        }
+        self.con_java(|env, act| {
+            env.call_method(act, "ajustes", "()V", &[])?;
+            Ok(())
+        });
+        true
+    }
+}
+
+/// Interpreta el texto de `OxidoActivity.apps()`: una app por línea, «nombre<TAB>paquete».
+pub fn leer_apps(texto: &str) -> Vec<super::AppExterna> {
+    texto
+        .lines()
+        .filter_map(|l| {
+            let (nombre, id) = l.split_once('\t')?;
+            (!nombre.trim().is_empty() && !id.trim().is_empty()).then(|| super::AppExterna { nombre: nombre.trim().to_string(), id: id.trim().to_string() })
+        })
+        .collect()
 }
 
 /// Interpreta el texto de `OxidoActivity.estado()`: `bateria=66;cargando=1;wifi=1`.
