@@ -95,6 +95,8 @@ pub struct Dibujante {
     pub repintar_todo: bool,
     /// Baldosas repintadas en el último fotograma (para medir).
     pub baldosas_pintadas: usize,
+    /// Para las pruebas: no saltarse lo que queda tapado por rectángulos opacos.
+    pub sin_tapar: bool,
 }
 
 #[inline(always)]
@@ -102,7 +104,7 @@ fn empaquetar(c: egui::Color32) -> u32 {
     u32::from_le_bytes(c.to_array())
 }
 
-/// `src` (ya multiplicado por su transparencia) encima de `dst`.
+/// `src` (ya multiplicado por su transparencia) encima de `dst`, que es opaco.
 #[inline(always)]
 fn mezclar(dst: u32, src: u32) -> u32 {
     let a = src >> 24;
@@ -118,7 +120,8 @@ fn mezclar(dst: u32, src: u32) -> u32 {
     let s_ga = ((src >> 8) & 0x00FF_00FF) + ga;
     let rb = (s_rb | (0x0100_0100 - ((s_rb >> 8) & 0x0001_0001))) & 0x00FF_00FF;
     let ga = (s_ga | (0x0100_0100 - ((s_ga >> 8) & 0x0001_0001))) & 0x00FF_00FF;
-    rb | (ga << 8)
+    // La pantalla es siempre opaca: el redondeo no debe dejarla «casi» opaca.
+    rb | (ga << 8) | 0xFF00_0000
 }
 
 /// Multiplica dos colores canal por canal (color del vértice × color de la textura).
@@ -228,7 +231,7 @@ impl Dibujante {
     }
 
     /// Aplica las texturas nuevas, cambiadas y borradas que egui informa en cada fotograma.
-    pub fn actualizar_texturas(&mut self, delta: &TexturesDelta) {
+    pub fn actualizar_texturas(&mut self, delta: &mut TexturesDelta) {
         for (id, cambios) in &delta.set {
             for d in cambios.iter() {
                 self.poner_textura(*id, d);
@@ -237,6 +240,8 @@ impl Dibujante {
         for id in &delta.free {
             self.texturas.remove(id);
         }
+        // egui exige dejar constancia de que los cambios ya se aplicaron.
+        delta.clear();
     }
 
     fn poner_textura(&mut self, id: TextureId, d: &ImageDelta) {
@@ -356,7 +361,7 @@ impl Dibujante {
                 }
                 // ¿Este triángulo y el siguiente forman un rectángulo opaco? Entonces en las
                 // baldosas que tapa por completo no hace falta pintar nada de lo anterior.
-                if k + 6 <= m.indices.len() {
+                if k + 6 <= m.indices.len() && !self.sin_tapar {
                     if let Some((d, e, f)) = vertices(m, k + 3) {
                         if let Some(r) = rectangulo_opaco(m, [a, b, c], [d, e, f]) {
                             let h2 = huella_de(m.clave, d, e, f);
@@ -653,7 +658,7 @@ fn triangulo(dst: Destino, rec: Recorte, tex: &Textura, a: V, b: V, c: V) {
                         let ga = (((((d >> 8) & 0x00FF_00FF) * inv) >> 8) & 0x00FF_00FF) + s_ga;
                         let rb = (rb | (0x0100_0100 - ((rb >> 8) & 0x0001_0001))) & 0x00FF_00FF;
                         let ga = (ga | (0x0100_0100 - ((ga >> 8) & 0x0001_0001))) & 0x00FF_00FF;
-                        *p = rb | (ga << 8);
+                        *p = rb | (ga << 8) | 0xFF00_0000;
                     }
                 }
             }

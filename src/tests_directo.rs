@@ -1,0 +1,326 @@
+//! Pruebas de Óxido OS «directo» (sin Android): el dibujante por software, el giro de
+//! pantalla y el panel táctil del kernel. Corren en el PC con los mismos píxeles y los
+//! mismos avisos que entrega la tablet (panel de 1200×1920, densidad 1,5).
+
+use crate::directo::pantalla::{fila_del_panel, Giro};
+use crate::directo::tactil::{Aviso, Dispositivo, Fase};
+use crate::directo::{Motor, Opciones, Traductor};
+use crate::raster::{Dano, Lienzo, LADO};
+use crate::{AppId, OsApp, Phase};
+use egui::Event;
+
+const PANEL: (usize, usize) = (1200, 1920);
+const DENSIDAD: f32 = 1.5;
+
+fn carpeta() -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join("datos-de-prueba")
+        .join(format!("directo-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+fn sistema() -> OsApp {
+    let mut os = OsApp::create_in(None, carpeta());
+    os.music.audio_off = true;
+    os.phase = Phase::Desktop;
+    os
+}
+
+/// Un toque del dedo en el panel (en píxeles del panel), tal como lo informa el kernel.
+fn toque(motor: &mut Motor, os: &mut OsApp, t: &mut Traductor, reloj: &mut f64, x: f32, y: f32) {
+    let (nx, ny) = (x / t.panel.0, y / t.panel.1);
+    let mut ev = Vec::new();
+    t.traducir(Aviso::Dedo { id: 0, fase: Fase::Toca, x: nx, y: ny }, &mut ev);
+    *reloj += 1.0 / 60.0;
+    motor.fotograma(os, *reloj, ev);
+    let mut ev = Vec::new();
+    t.traducir(Aviso::Dedo { id: 0, fase: Fase::Suelta, x: nx, y: ny }, &mut ev);
+    *reloj += 0.05;
+    motor.fotograma(os, *reloj, ev);
+    for _ in 0..3 {
+        *reloj += 1.0 / 60.0;
+        motor.fotograma(os, *reloj, Vec::new());
+    }
+}
+
+/// Repinta la pantalla entera desde cero con el estado actual y devuelve la imagen.
+fn desde_cero(motor: &mut Motor, os: &mut OsApp, reloj: f64) -> Lienzo {
+    motor.dibujante.repintar_todo = true;
+    motor.fotograma(os, reloj, Vec::new());
+    motor.lienzo.clone()
+}
+
+fn distintos(a: &Lienzo, b: &Lienzo) -> usize {
+    a.px.iter().zip(&b.px).filter(|(x, y)| x != y).count()
+}
+
+#[test]
+fn el_dibujante_pinta_el_escritorio() {
+    let mut os = sistema();
+    let mut motor = Motor::nuevo(PANEL.0, PANEL.1, DENSIDAD);
+    for i in 0..4 {
+        motor.fotograma(&mut os, i as f64 / 60.0, Vec::new());
+    }
+    let l = &motor.lienzo;
+    // El fondo «Atardecer óxido»: naranjo arriba a la izquierda, morado abajo a la derecha.
+    let [r, g, b, a] = l.pixel(8, 120);
+    assert!(r > 200 && g > 90 && b < 110 && a == 255, "arriba a la izquierda debe ser naranjo: {:?}", [r, g, b, a]);
+    let [r, _, b, _] = l.pixel(1190, 1700);
+    assert!(b > r, "abajo a la derecha debe tirar a morado");
+    // Hay letras: en la zona del reloj grande debe haber píxeles casi blancos.
+    // (El fondo ahí es naranjo, con poco azul: un píxel con mucho azul solo puede ser de una letra.)
+    let blancos = (100..330).flat_map(|y| (80..600).map(move |x| (x, y))).filter(|(x, y)| l.pixel(*x, *y)[2] > 180).count();
+    assert!(blancos > 500, "el reloj del escritorio debe verse (hay {blancos} píxeles blancos)");
+    // Ningún píxel queda transparente: la pantalla es opaca.
+    assert!(l.px.iter().all(|p| p >> 24 == 255));
+}
+
+#[test]
+fn una_pantalla_quieta_no_se_repinta() {
+    let mut os = sistema();
+    os.open_app(AppId::Calc);
+    let mut motor = Motor::nuevo(PANEL.0, PANEL.1, DENSIDAD);
+    let mut dano = None;
+    for i in 0..6 {
+        dano = motor.fotograma(&mut os, i as f64 / 60.0, Vec::new()).1;
+    }
+    assert_eq!(dano, None, "sin cambios no debe repintarse nada");
+    assert_eq!(motor.dibujante.baldosas_pintadas, 0);
+}
+
+#[test]
+fn repintar_solo_lo_que_cambia_da_la_misma_imagen_que_repintar_todo() {
+    let mut os = sistema();
+    let mut motor = Motor::nuevo(PANEL.0, PANEL.1, DENSIDAD);
+    let mut t = Traductor::nuevo((PANEL.0 as f32, PANEL.1 as f32), Giro::Normal, DENSIDAD);
+    let mut reloj = 0.0;
+    for _ in 0..4 {
+        reloj += 1.0 / 60.0;
+        motor.fotograma(&mut os, reloj, Vec::new());
+    }
+    // Abrir Ajustes tocando su icono (primera fila, primera columna del escritorio vertical).
+    toque(&mut motor, &mut os, &mut t, &mut reloj, 285.0, 620.0);
+    assert_eq!(os.current, Some(AppId::Settings), "el toque debe abrir Ajustes");
+    // Cambiar de sección dentro de Ajustes («Pantalla») y volver al inicio.
+    toque(&mut motor, &mut os, &mut t, &mut reloj, 120.0, 242.0);
+    let incremental = motor.lienzo.clone();
+    let completa = desde_cero(&mut motor, &mut os, reloj);
+    assert_eq!(distintos(&incremental, &completa), 0, "tras varios cambios parciales la imagen debe ser idéntica a pintarla entera");
+
+    // Botón Inicio de la barra de abajo: vuelve el escritorio.
+    toque(&mut motor, &mut os, &mut t, &mut reloj, 600.0, 1884.0);
+    assert_eq!(os.current, None);
+    let incremental = motor.lienzo.clone();
+    let completa = desde_cero(&mut motor, &mut os, reloj);
+    assert_eq!(distintos(&incremental, &completa), 0);
+}
+
+#[test]
+fn saltarse_lo_tapado_no_cambia_la_imagen() {
+    for app in [None, Some(AppId::Settings), Some(AppId::Files), Some(AppId::Store), Some(AppId::Guide)] {
+        let pintar = |sin_tapar: bool| {
+            let mut os = sistema();
+            if let Some(a) = app {
+                os.open_app(a);
+            }
+            let mut motor = Motor::nuevo(PANEL.0, PANEL.1, DENSIDAD);
+            motor.dibujante.sin_tapar = sin_tapar;
+            for i in 0..4 {
+                motor.fotograma(&mut os, i as f64 / 60.0, Vec::new());
+            }
+            desde_cero(&mut motor, &mut os, 0.1)
+        };
+        let (con, sin) = (pintar(false), pintar(true));
+        assert_eq!(distintos(&con, &sin), 0, "con {app:?} abierta, ocultar lo tapado no debe cambiar ningún píxel");
+    }
+}
+
+#[test]
+fn un_hilo_o_muchos_dan_la_misma_imagen() {
+    let pintar = |hilos: usize| {
+        let mut os = sistema();
+        os.open_app(AppId::Guide);
+        let mut motor = Motor::nuevo(PANEL.0, PANEL.1, DENSIDAD);
+        motor.dibujante.hilos = hilos;
+        for i in 0..4 {
+            motor.fotograma(&mut os, i as f64 / 60.0, Vec::new());
+        }
+        motor.lienzo.clone()
+    };
+    assert_eq!(distintos(&pintar(1), &pintar(8)), 0);
+}
+
+#[test]
+fn el_dano_cubre_lo_que_cambio() {
+    let mut os = sistema();
+    os.open_app(AppId::Calc);
+    let mut motor = Motor::nuevo(PANEL.0, PANEL.1, DENSIDAD);
+    let mut t = Traductor::nuevo((PANEL.0 as f32, PANEL.1 as f32), Giro::Normal, DENSIDAD);
+    let mut reloj = 0.0;
+    for _ in 0..5 {
+        reloj += 1.0 / 60.0;
+        motor.fotograma(&mut os, reloj, Vec::new());
+    }
+    let antes = motor.lienzo.clone();
+    // Un toque en medio de la calculadora cambia algo (una tecla o el visor).
+    let mut ev = Vec::new();
+    t.traducir(Aviso::Dedo { id: 0, fase: Fase::Toca, x: 0.5, y: 0.5 }, &mut ev);
+    reloj += 1.0 / 60.0;
+    let (_, dano) = motor.fotograma(&mut os, reloj, ev);
+    let despues = &motor.lienzo;
+    if let Some(d) = dano {
+        assert!(d.x1 <= PANEL.0 && d.y1 <= PANEL.1 && d.x0 % LADO == 0 && d.y0 % LADO == 0);
+        // Fuera de la zona informada no puede haber cambiado ningún píxel.
+        for y in 0..PANEL.1 {
+            for x in 0..PANEL.0 {
+                if antes.px[y * PANEL.0 + x] != despues.px[y * PANEL.0 + x] {
+                    assert!(x >= d.x0 && x < d.x1 && y >= d.y0 && y < d.y1, "cambió ({x},{y}) fuera del daño {d:?}");
+                }
+            }
+        }
+        assert!(d.area() < PANEL.0 * PANEL.1, "un toque no debería repintar la pantalla entera");
+    } else {
+        assert_eq!(distintos(&antes, despues), 0);
+    }
+}
+
+#[test]
+fn el_giro_lleva_cada_punto_del_panel_a_su_lugar() {
+    // Una imagen de prueba donde cada píxel dice su propia posición.
+    for giro in [Giro::Normal, Giro::Derecha, Giro::Invertido, Giro::Izquierda] {
+        let (w, h) = (12usize, 20usize); // panel en miniatura, vertical como el de la tablet
+        let (lw, lh) = giro.logico(w, h);
+        let mut l = Lienzo::nuevo(lw, lh);
+        for y in 0..lh {
+            for x in 0..lw {
+                l.px[y * lw + x] = ((y as u32) << 16) | x as u32;
+            }
+        }
+        for y in 0..h {
+            let mut fila = vec![0u32; w];
+            fila_del_panel(&l, giro, w, h, y, &mut fila, &|p| p);
+            for (x, p) in fila.iter().enumerate() {
+                // Lo que se ve en el punto (x, y) del panel debe ser justo donde «cae» un toque ahí.
+                let (lx, ly) = giro.panel_a_logico(x as f32 + 0.5, y as f32 + 0.5, w as f32, h as f32);
+                assert_eq!((p & 0xFFFF, p >> 16), (lx as u32, ly as u32), "giro {giro:?}, panel ({x},{y})");
+            }
+        }
+    }
+    assert_eq!(Giro::Normal.logico(1200, 1920), (1200, 1920));
+    assert_eq!(Giro::Derecha.logico(1200, 1920), (1920, 1200));
+    assert_eq!(Giro::Normal.siguiente().siguiente().siguiente().siguiente(), Giro::Normal);
+    assert_eq!(Giro::desde("90"), Some(Giro::Derecha));
+    assert_eq!(Giro::desde("45"), None);
+}
+
+#[test]
+fn en_horizontal_los_toques_tambien_caen_donde_se_ve() {
+    // Tablet girada: lo dibujado mide 1920×1200 y el panel sigue siendo 1200×1920.
+    let giro = Giro::Derecha;
+    let (lw, lh) = giro.logico(PANEL.0, PANEL.1);
+    let mut os = sistema();
+    let mut motor = Motor::nuevo(lw, lh, DENSIDAD);
+    let mut t = Traductor::nuevo((PANEL.0 as f32, PANEL.1 as f32), giro, DENSIDAD);
+    let mut reloj = 0.0;
+    for _ in 0..4 {
+        reloj += 1.0 / 60.0;
+        motor.fotograma(&mut os, reloj, Vec::new());
+    }
+    // El botón Inicio está al centro de la barra inferior de lo dibujado: (960, 1164) px.
+    // En el panel eso queda en x = 1200 - 1164 = 36, y = 960.
+    os.open_app(AppId::Notes);
+    toque(&mut motor, &mut os, &mut t, &mut reloj, 36.0, 960.0);
+    assert_eq!(os.current, None, "tocar Inicio con la tablet girada debe volver al escritorio");
+}
+
+#[test]
+fn panel_tactil_protocolo_del_kernel() {
+    // Lo mismo que manda «sec_touchscreen» en la SM-T510: ranura, identificador, posición, fin de paquete.
+    let mut d = Dispositivo::de_prueba(1199, 1919);
+    let mut avisos = Vec::new();
+    for (tipo, codigo, valor) in [(3, 0x2f, 0), (3, 0x39, 4242), (3, 0x35, 600), (3, 0x36, 960), (1, 0x14a, 1), (0, 0, 0)] {
+        d.procesar(tipo, codigo, valor, &mut avisos);
+    }
+    assert_eq!(avisos.len(), 1);
+    let Aviso::Dedo { id, fase, x, y } = avisos[0] else { panic!("debía ser un dedo") };
+    assert_eq!((id, fase), (0, Fase::Toca));
+    assert!((x - 600.0 / 1199.0).abs() < 1e-4 && (y - 960.0 / 1919.0).abs() < 1e-4);
+
+    // Se mueve, entra un segundo dedo, y se levantan los dos.
+    avisos.clear();
+    for (tipo, codigo, valor) in [(3, 0x35, 650), (0, 0, 0), (3, 0x2f, 1), (3, 0x39, 4243), (3, 0x35, 100), (3, 0x36, 200), (0, 0, 0)] {
+        d.procesar(tipo, codigo, valor, &mut avisos);
+    }
+    assert!(matches!(avisos[0], Aviso::Dedo { id: 0, fase: Fase::Mueve, .. }));
+    assert!(matches!(avisos[1], Aviso::Dedo { id: 1, fase: Fase::Toca, .. }));
+    avisos.clear();
+    for (tipo, codigo, valor) in [(3, 0x2f, 0), (3, 0x39, -1), (3, 0x2f, 1), (3, 0x39, -1), (0, 0, 0)] {
+        d.procesar(tipo, codigo, valor, &mut avisos);
+    }
+    assert!(matches!(avisos[0], Aviso::Dedo { id: 0, fase: Fase::Suelta, .. }));
+    assert!(matches!(avisos[1], Aviso::Dedo { id: 1, fase: Fase::Suelta, .. }));
+
+    // Botones físicos: encendido (116) pulsado y soltado; la repetición (valor 2) se ignora.
+    avisos.clear();
+    for (tipo, codigo, valor) in [(1, 116, 1), (0, 0, 0), (1, 116, 2), (1, 116, 0), (0, 0, 0)] {
+        d.procesar(tipo, codigo, valor, &mut avisos);
+    }
+    assert_eq!(avisos, vec![Aviso::Tecla { codigo: 116, pulsada: true }, Aviso::Tecla { codigo: 116, pulsada: false }]);
+}
+
+#[test]
+fn solo_el_primer_dedo_hace_de_puntero() {
+    let mut t = Traductor::nuevo((1200.0, 1920.0), Giro::Normal, 1.5);
+    let mut ev = Vec::new();
+    t.traducir(Aviso::Dedo { id: 0, fase: Fase::Toca, x: 0.5, y: 0.5 }, &mut ev);
+    t.traducir(Aviso::Dedo { id: 1, fase: Fase::Toca, x: 0.1, y: 0.1 }, &mut ev);
+    t.traducir(Aviso::Dedo { id: 1, fase: Fase::Suelta, x: 0.1, y: 0.1 }, &mut ev);
+    t.traducir(Aviso::Dedo { id: 0, fase: Fase::Suelta, x: 0.5, y: 0.5 }, &mut ev);
+    let toques = ev.iter().filter(|e| matches!(e, Event::Touch { .. })).count();
+    let botones = ev.iter().filter(|e| matches!(e, Event::PointerButton { .. })).count();
+    assert_eq!(toques, 4, "cada dedo avisa su toque");
+    assert_eq!(botones, 2, "solo el primer dedo pulsa y suelta el puntero");
+    // El centro del panel, en puntos (densidad 1,5): 400 × 640.
+    let Some(Event::PointerMoved(p)) = ev.iter().find(|e| matches!(e, Event::PointerMoved(_))) else { panic!() };
+    assert!((p.x - 400.0).abs() < 0.01 && (p.y - 640.0).abs() < 0.01);
+}
+
+#[test]
+fn opciones_de_la_linea_de_ordenes() {
+    let a = |s: &str| -> Vec<String> { std::iter::once("oxido-directo").chain(s.split_whitespace()).map(String::from).collect() };
+    let o = Opciones::de_argumentos(&a("--datos /tmp/x --giro 90 --segundos 30 --abrir pdf --control /tmp/c")).unwrap();
+    assert_eq!(o.giro, Giro::Derecha);
+    assert_eq!(o.segundos, Some(30.0));
+    assert_eq!(o.abrir, Some(AppId::Pdf));
+    assert_eq!(o.datos, std::path::PathBuf::from("/tmp/x"));
+    assert!(Opciones::de_argumentos(&a("--giro 45")).is_err());
+    assert!(Opciones::de_argumentos(&a("--abrir nada")).is_err());
+    assert!(Opciones::de_argumentos(&a("--no-existe")).is_err());
+    assert!(Opciones::de_argumentos(&a("--datos")).is_err(), "falta el valor");
+    assert_eq!(Opciones::de_argumentos(&a("--tamano 1920x1200 --png x.png")).unwrap().tamano, (1920, 1200));
+}
+
+#[test]
+fn la_hora_local_es_la_de_chile() {
+    use chrono::TimeZone;
+    assert!(crate::fijar_zona("America/Santiago") || crate::ahora_local().and_utc().timestamp() > 0);
+    // 25 de diciembre de 2026, 17:11 UTC: en Chile es horario de verano (UTC−3).
+    let verano = chrono::Utc.with_ymd_and_hms(2026, 12, 25, 17, 11, 0).unwrap();
+    assert_eq!(crate::hora_local_de(verano).format("%H:%M").to_string(), "14:11");
+    // 1 de julio: horario de invierno (UTC−4).
+    let invierno = chrono::Utc.with_ymd_and_hms(2026, 7, 1, 16, 0, 0).unwrap();
+    assert_eq!(crate::hora_local_de(invierno).format("%H:%M").to_string(), "12:00");
+    assert!(!crate::fijar_zona("Marte/Olympus"), "una zona que no existe se rechaza");
+}
+
+#[test]
+fn dano_se_une() {
+    let a = Dano { x0: 64, y0: 0, x1: 128, y1: 64 };
+    let b = Dano { x0: 0, y0: 128, x1: 64, y1: 192 };
+    assert_eq!(a.unir(b), Dano { x0: 0, y0: 0, x1: 128, y1: 192 });
+    assert_eq!(Dano::todo(1200, 1920).area(), 1200 * 1920);
+}

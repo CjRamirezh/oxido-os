@@ -288,9 +288,9 @@ impl Motor {
         };
         entrada.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(self.densidad);
         let t0 = Instant::now();
-        let salida = self.ctx.run_ui(entrada, |ui| os.frame(ui));
+        let mut salida = self.ctx.run_ui(entrada, |ui| os.frame(ui));
         let t1 = Instant::now();
-        self.dibujante.actualizar_texturas(&salida.textures_delta);
+        self.dibujante.actualizar_texturas(&mut salida.textures_delta);
         let primitivas = self.ctx.tessellate(salida.shapes, salida.pixels_per_point);
         let t2 = Instant::now();
         let dano = self.dibujante.pintar(&mut self.lienzo, &primitivas, salida.pixels_per_point);

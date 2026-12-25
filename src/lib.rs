@@ -24,6 +24,8 @@ mod shell;
 mod store;
 #[cfg(test)]
 mod tests;
+#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+mod tests_directo;
 
 use egui::{
     pos2, vec2, Align2, Color32, CornerRadius, FontId, Id, LayerId, Order, Pos2, Rect, Sense, Shape, Stroke,

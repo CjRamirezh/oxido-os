@@ -496,31 +496,7 @@ impl Pantalla {
             }
         };
         // Cada fila del panel se arma leyendo lo dibujado en la dirección que toca según el giro.
-        let fila = |y: usize, dst: &mut [u32]| match giro {
-            Giro::Normal => {
-                for (d, s) in dst.iter_mut().zip(&lienzo.px[y * w..y * w + w]) {
-                    *d = conv(*s);
-                }
-            }
-            Giro::Invertido => {
-                let src = &lienzo.px[(h - 1 - y) * w..(h - 1 - y) * w + w];
-                for (d, s) in dst.iter_mut().zip(src.iter().rev()) {
-                    *d = conv(*s);
-                }
-            }
-            Giro::Derecha => {
-                // Lo dibujado mide h×w (ancho lógico = h). Panel (x, y) ← dibujo (y, w-1-x).
-                for (x, d) in dst.iter_mut().enumerate() {
-                    *d = conv(lienzo.px[(w - 1 - x) * lw + y]);
-                }
-            }
-            Giro::Izquierda => {
-                // Panel (x, y) ← dibujo (h-1-y, x).
-                for (x, d) in dst.iter_mut().enumerate() {
-                    *d = conv(lienzo.px[x * lw + (h - 1 - y)]);
-                }
-            }
-        };
+        let fila = |y: usize, dst: &mut [u32]| fila_del_panel(lienzo, giro, w, h, y, dst, &conv);
         let (y0, y1) = match filas {
             Some((a, b)) => (a.min(h), b.min(h)),
             None => (0, h),
@@ -622,6 +598,37 @@ impl Pantalla {
         if let Some(d) = self.decon.as_mut() {
             d.completos = 2;
             d.danio_previo = None;
+        }
+    }
+}
+
+/// Arma la fila `y` del panel (de `w`×`h` píxeles) a partir de lo dibujado, según el giro.
+/// `conv` pasa cada píxel al formato de la pantalla.
+pub fn fila_del_panel(lienzo: &Lienzo, giro: Giro, w: usize, h: usize, y: usize, dst: &mut [u32], conv: &dyn Fn(u32) -> u32) {
+    let lw = lienzo.ancho;
+    match giro {
+        Giro::Normal => {
+            for (d, s) in dst.iter_mut().zip(&lienzo.px[y * w..y * w + w]) {
+                *d = conv(*s);
+            }
+        }
+        Giro::Invertido => {
+            let src = &lienzo.px[(h - 1 - y) * w..(h - 1 - y) * w + w];
+            for (d, s) in dst.iter_mut().zip(src.iter().rev()) {
+                *d = conv(*s);
+            }
+        }
+        Giro::Derecha => {
+            // Lo dibujado mide h×w (ancho lógico = h). Panel (x, y) ← dibujo (y, w-1-x).
+            for (x, d) in dst.iter_mut().enumerate() {
+                *d = conv(lienzo.px[(w - 1 - x) * lw + y]);
+            }
+        }
+        Giro::Izquierda => {
+            // Panel (x, y) ← dibujo (h-1-y, x).
+            for (x, d) in dst.iter_mut().enumerate() {
+                *d = conv(lienzo.px[x * lw + (h - 1 - y)]);
+            }
         }
     }
 }
