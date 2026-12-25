@@ -539,6 +539,7 @@ pub fn principal(o: Opciones) -> i32 {
         let minimo = Duration::from_millis(16).saturating_sub(gastado);
         espera = pedida.max(minimo).min(Duration::from_secs(1));
     }
+    os.guardar_ahora();
     luz.luz(os.settings.brightness.max(0.2));
     0
 }

@@ -4789,6 +4789,8 @@ dependencies = [
  "pdfcraft-engine",
  "pdfcraft-render",
  "rodio",
+ "serde",
+ "serde_json",
  "symphonia",
  "winit",
 ]

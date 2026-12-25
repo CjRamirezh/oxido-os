@@ -25,6 +25,14 @@ pub fn logcat(texto: &str) {
 fn android_main(app: winit::platform::android::activity::AndroidApp) {
     use crate::{OsApp, Phase};
 
+    // Android puede destruir la actividad y volver a crearla dentro del mismo proceso (pasa al
+    // elegir Óxido OS como pantalla de inicio). La biblioteca de ventanas solo admite arrancar
+    // una vez por proceso: la segunda vez se termina el proceso y Android lo abre de nuevo, limpio.
+    static YA_ARRANCO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if YA_ARRANCO.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        logcat("la actividad se recreó en el mismo proceso: reinicio limpio");
+        std::process::exit(0);
+    }
     super::registrar_fallos();
     android_logger::init_once(
         android_logger::Config::default().with_max_level(log::LevelFilter::Error).with_tag("OxidoOS-lib"),
@@ -72,6 +80,10 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     if let Err(e) = resultado {
         logcat(&format!("eframe terminó con error: {e}"));
     }
+    // Cuando la ventana se cierra no queda nada que hacer: fuera el proceso, para que la
+    // próxima vez Android empiece uno nuevo.
+    logcat("Óxido OS terminó");
+    std::process::exit(0);
 }
 
 /// Lee una propiedad del sistema Android (`getprop`). Vacía o inexistente → `None`.

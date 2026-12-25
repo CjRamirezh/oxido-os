@@ -26,6 +26,10 @@
             android:name=".OxidoActivity"
             android:exported="true"
             android:launchMode="singleTask"
+            android:clearTaskOnLaunch="true"
+            android:stateNotNeeded="true"
+            android:taskAffinity=""
+            android:resumeWhilePausing="true"
             android:screenOrientation="fullUser"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|density|uiMode|navigation|touchscreen">
             <meta-data android:name="android.app.lib_name" android:value="oxido_os" />

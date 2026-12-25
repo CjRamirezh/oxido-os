@@ -138,6 +138,15 @@ public class OxidoActivity extends NativeActivity implements Runnable {
         }
     }
 
+    /** Si Android destruye la actividad, el proceso termina: la próxima vez arranca limpio. */
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (!isChangingConfigurations()) {
+            android.os.Process.killProcess(android.os.Process.myPid());
+        }
+    }
+
     /** Como pantalla de inicio, «atrás» no debe cerrar Óxido OS (Rust recibe la tecla igual). */
     @Override
     public void onBackPressed() {

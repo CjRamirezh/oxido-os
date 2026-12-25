@@ -16,6 +16,7 @@ pub mod directo;
 mod apps;
 mod guide;
 mod keyboard;
+pub mod memoria;
 mod music;
 mod tunes;
 mod pdfapp;
@@ -239,6 +240,8 @@ pub struct OsApp {
     pub store: store::StoreState,
     pub installed: Vec<AppId>,
     pub data_dir: std::path::PathBuf,
+    /// Lo último que se guardó en disco (para no reescribir si nada cambió).
+    pub(crate) guardado: memoria::Registro,
     /// El equipo real (batería, memoria, brillo) o, en el PC, uno simulado.
     pub equipo: plataforma::Equipo,
     /// Acciones pedidas desde el panel rápido que debe atender quien dibuja el sistema
@@ -270,6 +273,14 @@ impl OsApp {
 
     /// Crea el sistema guardando sus datos (apps instaladas, documentos) en `data`.
     pub fn create_in(shot_path: Option<String>, data: std::path::PathBuf) -> Self {
+        let mut os = Self::de_fabrica(shot_path, data);
+        // Lo que la persona dejó la última vez (ajustes, notas, dibujo, archivos).
+        os.recordar();
+        os
+    }
+
+    /// El sistema recién estrenado, sin mirar lo guardado.
+    fn de_fabrica(shot_path: Option<String>, data: std::path::PathBuf) -> Self {
         let skip_intro = shot_path.is_some();
         OsApp {
             pdf: pdfapp::PdfState::new(data.join("Documentos")),
@@ -277,6 +288,7 @@ impl OsApp {
             store: store::StoreState::new(),
             installed: store::load_installed(&data),
             data_dir: data,
+            guardado: memoria::Registro::default(),
             equipo: plataforma::Equipo::simulado(),
             pedidos: Vec::new(),
             charging: false,
@@ -741,6 +753,8 @@ impl OsApp {
             self.battery = (self.battery - drain * dt).max(1.0);
         }
         self.equipo.poner_brillo(self.settings.brightness);
+        // Guardar lo que cambió (a lo más una vez cada par de segundos).
+        self.guardar_si_cambio(now);
         // La tecla «atrás» de Android (o Escape en el PC) hace lo mismo que el botón Atrás.
         if self.phase == Phase::Desktop && ctx.input(|i| i.key_pressed(egui::Key::BrowserBack)) {
             self.go_back();

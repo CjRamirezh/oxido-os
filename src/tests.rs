@@ -725,3 +725,92 @@ fn el_panel_rapido_tiene_las_acciones_del_equipo() {
     tap(&mut h, "Panel rápido");
     assert!(h.query_by_label("Girar pantalla").is_none());
 }
+
+// ---------- el sistema recuerda cómo lo dejaron ----------
+
+#[test]
+fn recuerda_ajustes_notas_dibujo_y_archivos_al_volver_a_encender() {
+    let dir = fresh_dir();
+    {
+        let mut app = OsApp::create_in(None, dir.clone());
+        app.music.audio_off = true;
+        app.phase = Phase::Desktop;
+        let mut h = tablet_with(app, LANDSCAPE);
+        h.run_steps(3);
+        // Cambios hechos tocando la pantalla, como una persona.
+        tap(&mut h, "Panel rápido");
+        tap(&mut h, "Modo oscuro");
+        assert!(!h.state().settings.dark);
+        // Y otros directos sobre el sistema.
+        let os = h.state_mut();
+        os.settings.wallpaper = 2;
+        os.settings.brightness = 0.5;
+        os.notes.push(Note { title: "Lista".into(), body: "pan\nñandú".into() });
+        os.sel_note = 2;
+        os.paint.strokes.push(Stroke2 { points: vec![pos2(10.0, 20.0), pos2(30.5, 40.25)], color: Color32::from_rgb(1, 2, 3), width: 9.0 });
+        os.fs.nodes.insert("/home/usuario/nuevo.txt".into(), Some("hola".into()));
+        os.guide_done[0] = true;
+        os.kb.enabled = false;
+        // Pasan unos segundos de uso: el sistema guarda solo.
+        h.run_steps(200);
+        assert!(memoria::archivo(&dir).is_file(), "debe existir estado.json");
+    }
+    // «Se apaga» y vuelve a encender con la misma carpeta de datos.
+    let os = OsApp::create_in(None, dir.clone());
+    assert!(!os.settings.dark);
+    assert_eq!(os.settings.wallpaper, 2);
+    assert_eq!(os.settings.brightness, 0.5);
+    assert_eq!(os.notes.len(), 3);
+    assert_eq!(os.notes[2].body, "pan\nñandú");
+    assert_eq!(os.sel_note, 2);
+    assert_eq!(os.paint.strokes.len(), 1);
+    assert_eq!(os.paint.strokes[0].points, vec![pos2(10.0, 20.0), pos2(30.5, 40.25)]);
+    assert_eq!(os.paint.strokes[0].color, Color32::from_rgb(1, 2, 3));
+    assert_eq!(os.fs.nodes.get("/home/usuario/nuevo.txt"), Some(&Some("hola".to_string())));
+    assert!(os.fs.nodes.contains_key("/home/usuario/LEEME.txt"), "los archivos de fábrica siguen ahí");
+    assert!(os.guide_done[0]);
+    assert!(!os.kb.enabled);
+}
+
+#[test]
+fn si_nada_cambia_no_vuelve_a_escribir() {
+    let dir = fresh_dir();
+    let mut os = OsApp::create_in(None, dir.clone());
+    assert!(os.guardar_ahora(), "la primera vez sí escribe");
+    assert!(!os.guardar_ahora(), "sin cambios no escribe");
+    os.settings.dnd = true;
+    assert!(os.guardar_si_cambio(10.0), "pasado el plazo, un cambio se guarda");
+    os.settings.bluetooth = true;
+    assert!(!os.guardar_si_cambio(10.5), "dentro del plazo, espera");
+    assert!(os.guardar_si_cambio(12.5), "y después lo guarda");
+    let de_nuevo = OsApp::create_in(None, dir);
+    assert!(de_nuevo.settings.dnd && de_nuevo.settings.bluetooth);
+}
+
+#[test]
+fn un_estado_danado_no_impide_arrancar() {
+    let dir = fresh_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(memoria::archivo(&dir), "{ esto no es json").unwrap();
+    let os = OsApp::create_in(None, dir.clone());
+    // Arranca como de fábrica y deja el archivo malo aparte, por si sirve para rescatar algo.
+    assert!(os.settings.dark);
+    assert_eq!(os.notes.len(), 2);
+    assert!(!memoria::archivo(&dir).exists());
+    assert!(dir.join("estado.json.dañado").is_file());
+
+    // Valores fuera de rango (un archivo editado a mano) se corrigen en vez de romper el sistema.
+    std::fs::write(memoria::archivo(&dir), r#"{"version":1,"ajustes":{"brillo":99.0,"fondo":4000,"tamano_iconos":-3.0},"nota_elegida":50,"guia_paso":999}"#).unwrap();
+    let os = OsApp::create_in(None, dir.clone());
+    assert_eq!(os.settings.brightness, 1.0);
+    assert!(os.settings.wallpaper < WALLPAPERS.len());
+    assert!(os.settings.icon_size >= 56.0);
+    assert_eq!(os.sel_note, 0);
+    assert!(os.guide_step < os.guide_done.len());
+    assert!(os.fs.nodes.contains_key("/"), "sin archivos guardados, quedan los de fábrica");
+
+    // Un estado de una versión futura se deja intacto y se parte de fábrica.
+    std::fs::write(memoria::archivo(&dir), r#"{"version":99,"ajustes":{"oscuro":false}}"#).unwrap();
+    let os = OsApp::create_in(None, dir.clone());
+    assert!(os.settings.dark);
+}
