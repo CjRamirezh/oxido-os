@@ -3,6 +3,8 @@
 # externos/pdfcraft, también las del sistema con PDFCraft. Sin sonido, para no molestar.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+echo "== El revisor de kernels"
+python3 scripts/kernel.py autoprueba
 echo "== Sistema base (sin PDFCraft)"
 OXIDO_SIN_SONIDO=1 cargo test "$@"
 if [ -f externos/pdfcraft/Cargo.toml ]; then

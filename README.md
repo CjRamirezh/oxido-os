@@ -355,6 +355,20 @@ PUERTO=1 scripts/emulador.sh correr
 adb connect 127.0.0.1:5557 && SERIE=127.0.0.1:5557 scripts/usb.sh estado
 ```
 
+## El kernel
+
+Óxido OS corre sobre el kernel Linux que ya tiene cada equipo. La carpeta [`kernel/`](kernel/README.md)
+es la puerta para trabajar en esa otra mitad: qué le pide Óxido OS a un kernel, la receta para
+rehacer el de cada equipo y lo que haya que cambiarle. Para saber en un minuto si un equipo sirve:
+
+```sh
+scripts/kernel.py revisar boot.img     # o recovery.img, un kernel suelto, una configuración
+scripts/kernel.py revisar              # el equipo conectado por adb
+```
+
+Lee la configuración que el kernel lleva dentro y dice qué tiene, qué le falta y para qué
+alcanza. Los árboles del kernel van en repositorios aparte; aquí quedan las recetas.
+
 ## Cómo está hecho
 
 ```
@@ -371,6 +385,7 @@ src/directo/        sin Android: pantalla (pantalla.rs elige entre DRM/KMS —km
 android/            el manifiesto y la única clase Java (oculta las barras, responde a Rust)
 equipos/            un archivo por equipo (los leen el programa y los scripts)
 PORTAR.md           la guía para llevarlo a otro equipo
+kernel/             la otra mitad: revisar el kernel de un equipo, recetas y parches (GPL-2.0)
 scripts/            compilar, empaquetar, probar en la tablet, emulador e imagen
 con-pdfcraft/       el segundo manifiesto: las mismas fuentes, más PDFCraft
 ```
@@ -448,7 +463,8 @@ fotograma; con la app Monitor animando, unos 20 ms; y repintar la pantalla enter
 - MIT ([LICENSE-MIT](LICENSE-MIT)).
 
 Cubre todo lo que está en este repositorio: el código, los scripts, los perfiles de equipo y la
-documentación. Lo que no cubre:
+documentación, **menos la carpeta `kernel/`**, que va bajo GPL-2.0 (la licencia del kernel
+Linux, de donde derivan sus parches y configuraciones). Lo que no cubre:
 
 - **PDFCraft** es un proyecto aparte y su código no viene aquí: para él vale su propia licencia.
   Lo que sí está aquí —`src/pdfapp.rs` y `con-pdfcraft/`, que lo conectan— va bajo la de Óxido OS.

@@ -34,6 +34,16 @@ adb shell ls /dev/block/by-name               # nombres de sus particiones (pide
 En la SM-T510 el sistema Android es de 32 bits y el kernel de 64: la app se compila para 32 y
 el programa que corre sin Android, para 64.
 
+Y antes que nada, una mirada al kernel, que no arriesga nada:
+
+```sh
+scripts/kernel.py revisar       # con el equipo conectado por adb; o con su boot.img
+```
+
+Dice si alcanza para correr Óxido OS sin Android, para arrancar solo, para ser el sistema del
+equipo y para el puerto de diagnóstico. Es lo que el kernel dice ofrecer; los pasos que siguen
+comprueban que funcione. Lo demás del kernel está en [kernel/](kernel/README.md).
+
 ## 1. El perfil del equipo
 
 Lo propio de cada equipo va en un archivo, `equipos/<id>.json`. Cada campo está explicado en
