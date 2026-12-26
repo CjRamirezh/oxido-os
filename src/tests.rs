@@ -119,7 +119,7 @@ fn enciende_arranca_y_se_desbloquea_deslizando() {
 #[test]
 fn cada_app_se_abre_tocando_su_icono_y_vuelve_con_inicio() {
     let mut h = tablet(LANDSCAPE);
-    for id in AppId::ALL {
+    for &id in AppId::ALL {
         tap(&mut h, id.name());
         assert_eq!(h.state().current, Some(id), "tocar «{}» debe abrirla", id.name());
         tap(&mut h, "Inicio");
@@ -330,10 +330,11 @@ fn check_home_layout(size: [f32; 2]) {
     let screen = Rect::from_min_size(Pos2::ZERO, vec2(size[0], size[1]));
     let note = h.get_by_label("Widget de notas").rect();
     let mut rects = vec![("Widget de notas".to_string(), note)];
-    for id in AppId::ALL {
+    for &id in AppId::ALL {
         rects.push((id.name().to_string(), h.get_by_label(id.name()).rect()));
     }
-    for id in [AppId::Files, AppId::Pdf, AppId::Notes, AppId::Terminal, AppId::Store] {
+    // En la barra de abajo va PDFCraft solo si esta compilación lo trae.
+    for id in [AppId::Files, AppId::Pdf, AppId::Notes, AppId::Terminal, AppId::Store].into_iter().filter(|a| AppId::ALL.contains(a)) {
         let n = format!("Dock {}", id.name());
         rects.push((n.clone(), h.get_by_label(&n).rect()));
     }
@@ -364,7 +365,7 @@ fn escritorio_cabe_en_vertical() {
 #[test]
 fn todas_las_apps_se_dibujan_en_ambas_orientaciones() {
     for size in [LANDSCAPE, PORTRAIT] {
-        for id in AppId::ALL {
+        for &id in AppId::ALL {
             let mut app = fresh_app();
             app.phase = Phase::Desktop;
             app.open_app(id);
@@ -564,7 +565,9 @@ fn teclado_cabe_en_vertical() {
     assert!(h.state().notes[0].body.contains("hola\nadios"), "en una nota, intro hace salto de línea");
 }
 
-// Pruebas de PDFCraft y del gestor de apps.
+// Pruebas del gestor de apps, y las de PDFCraft cuando la compilación lo trae.
+include!("tests_gestor.rs");
+#[cfg(feature = "pdfcraft")]
 include!("tests_pdf.rs");
 
 // Pruebas de la app Música.
@@ -912,4 +915,30 @@ fn uso_de_nucleos_desde_proc_stat() {
     // La primera lectura no tiene con qué compararse: uso cero, no un número inventado.
     assert_eq!(plataforma::uso_entre(&[], &b), vec![0.0, 0.0]);
     assert!(plataforma::tiempos_de_nucleos("basura").is_empty());
+}
+
+/// PDFCraft vive en un segundo manifiesto (con-pdfcraft/Cargo.toml) que compila estas mismas
+/// fuentes. Los dos deben pedir lo mismo en todo lo demás: si uno cambia una biblioteca y el
+/// otro no, el sistema con PDFCraft y el sistema base dejarían de ser el mismo.
+#[test]
+fn los_dos_manifiestos_piden_lo_mismo() {
+    let aqui = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let raiz = if aqui.ends_with("con-pdfcraft") { aqui.parent().unwrap() } else { aqui };
+    let leer = |ruta: std::path::PathBuf| -> Vec<String> {
+        let texto = std::fs::read_to_string(&ruta).unwrap_or_else(|e| panic!("{}: {e}", ruta.display()));
+        let mut lineas: Vec<String> =
+            texto.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from).collect();
+        lineas.sort();
+        lineas
+    };
+    let base = leer(raiz.join("Cargo.toml"));
+    // Lo único propio de la variante: PDFCraft, las bibliotecas que él fija, y las rutas un nivel más arriba.
+    let solo_de_pdfcraft = ["pdfcraft-", "hayro", "lopdf", "vello_", "[patch.crates-io]", "pdfcraft = []"];
+    let mut variante: Vec<String> = leer(raiz.join("con-pdfcraft").join("Cargo.toml"))
+        .into_iter()
+        .filter(|l| !solo_de_pdfcraft.iter().any(|p| l.contains(p)))
+        .map(|l| l.replace("\"../", "\"").replace(", \"pdfcraft\"]", "]"))
+        .collect();
+    variante.sort();
+    assert_eq!(base, variante, "Cargo.toml y con-pdfcraft/Cargo.toml ya no coinciden");
 }

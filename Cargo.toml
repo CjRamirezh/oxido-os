@@ -27,6 +27,8 @@ ventana = ["dep:eframe", "sonido"]
 android = ["ventana"]
 # Sonido real con Rodio (altavoces del PC o de la tablet).
 sonido = ["dep:rodio"]
+# La app PDFCraft no se pide aquí: vive en con-pdfcraft/Cargo.toml, que compila estas mismas
+# fuentes junto con el código de ese proyecto (ver README).
 
 [dependencies]
 egui = { version = "0.37", features = ["default_fonts"] }
@@ -38,11 +40,6 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # Zonas horarias dentro del programa: sin Android no hay a quién preguntarle la hora local.
 chrono-tz = { version = "0.10", default-features = false }
 image ={ version = "0.25", default-features = false, features = ["png"] }
-# PDFCraft, instalado como app de Óxido OS: su motor (abrir, editar, guardar) y su
-# dibujante de páginas, tomados tal cual del proyecto PDFCraft, cuyo código se deja
-# (carpeta o enlace) en externos/pdfcraft; no viene en este repositorio.
-pdfcraft-engine = { path = "externos/pdfcraft/crates/engine" }
-pdfcraft-render = { path = "externos/pdfcraft/crates/render" }
 rodio = { version = "0.21", default-features = false, features = ["playback", "symphonia-all"], optional = true }
 symphonia = { version = "0.5.4", default-features = false }
 
@@ -70,21 +67,14 @@ strip = true
 [profile.dev]
 opt-level = 1
 
-# El motor de PDFCraft dibuja mucho más rápido optimizado, también en depuración.
+# Las bibliotecas (y el motor de PDFCraft, cuando está) van optimizadas también en depuración.
 [profile.dev.package."*"]
 opt-level = 2
 
 [dev-dependencies]
 egui_kittest = "0.37"
 
-# Las mismas versiones de bibliotecas que usa PDFCraft (su espacio de trabajo las fija así).
-[patch.crates-io]
-hayro = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
-hayro-interpret = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
-hayro-syntax = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
-hayro-jbig2 = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
-hayro-cmap = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
-hayro-postscript = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
-lopdf = { path = "externos/pdfcraft/vendor/lopdf" }
-vello_common = { path = "externos/pdfcraft/vendor/vello_common" }
-vello_cpu = { path = "externos/pdfcraft/vendor/vello_cpu" }
+# El código nombra el rasgo «pdfcraft» (#[cfg(feature = "pdfcraft")]) aunque este manifiesto
+# no lo ofrece: lo ofrece con-pdfcraft/Cargo.toml. Esto le dice al compilador que no es un error.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("pdfcraft"))'] }

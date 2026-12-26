@@ -19,7 +19,11 @@ mod keyboard;
 pub mod memoria;
 mod music;
 mod tunes;
+// PDFCraft es un proyecto aparte: solo entra en la compilación «con PDFCraft»
+// (con-pdfcraft/Cargo.toml). Sin él, el sistema es el mismo con una app menos.
+#[cfg(feature = "pdfcraft")]
 mod pdfapp;
+#[cfg(feature = "pdfcraft")]
 mod samples;
 mod shell;
 mod store;
@@ -33,6 +37,29 @@ use egui::{
     StrokeKind, Ui, UiBuilder,
 };
 use shell::{SysInfo, TermAction, Terminal, Vfs};
+
+/// Versión del motor de PDFCraft de esta compilación (vacía si no lo trae).
+pub fn version_de_pdfcraft() -> &'static str {
+    #[cfg(feature = "pdfcraft")]
+    {
+        pdfapp::engine_version()
+    }
+    #[cfg(not(feature = "pdfcraft"))]
+    {
+        ""
+    }
+}
+
+/// Sin PDFCraft la app no está en la lista de apps, así que nada llega a abrirla;
+/// esto solo deja completo lo que el resto del sistema nombra.
+#[cfg(not(feature = "pdfcraft"))]
+impl OsApp {
+    fn app_pdf(&mut self, _ui: &mut Ui, _content: Rect, _pal: Palette) {}
+
+    fn pdf_back(&mut self) -> bool {
+        false
+    }
+}
 
 pub const STATUS_H: f32 = 30.0;
 pub const NAV_H: f32 = 48.0;
@@ -68,7 +95,8 @@ pub enum AppId {
 }
 
 impl AppId {
-    pub const ALL: [AppId; 11] = [
+    /// Las apps que trae esta compilación, en el orden del escritorio.
+    pub const ALL: &'static [AppId] = &[
         AppId::Settings,
         AppId::Notes,
         AppId::Terminal,
@@ -77,6 +105,7 @@ impl AppId {
         AppId::Files,
         AppId::Monitor,
         AppId::Guide,
+        #[cfg(feature = "pdfcraft")]
         AppId::Pdf,
         AppId::Music,
         AppId::Store,
@@ -133,7 +162,12 @@ impl AppId {
 
     pub fn from_name(s: &str) -> Option<AppId> {
         let s = s.trim().to_lowercase().replace('í', "i").replace('á', "a").replace(' ', "");
-        Some(match s.as_str() {
+        // Una app que esta compilación no trae (PDFCraft, sin su código) es como si no existiera.
+        Self::por_nombre(&s).filter(|id| AppId::ALL.contains(id))
+    }
+
+    fn por_nombre(s: &str) -> Option<AppId> {
+        Some(match s {
             "ajustes" | "configuracion" => AppId::Settings,
             "notas" => AppId::Notes,
             "terminal" => AppId::Terminal,
@@ -238,6 +272,7 @@ pub struct OsApp {
     pub guide_step: usize,
     pub guide_done: Vec<bool>,
     pub kb: keyboard::Keyboard,
+    #[cfg(feature = "pdfcraft")]
     pub pdf: pdfapp::PdfState,
     pub music: music::MusicState,
     pub store: store::StoreState,
@@ -286,6 +321,7 @@ impl OsApp {
     fn de_fabrica(shot_path: Option<String>, data: std::path::PathBuf) -> Self {
         let skip_intro = shot_path.is_some();
         OsApp {
+            #[cfg(feature = "pdfcraft")]
             pdf: pdfapp::PdfState::new(data.join("Documentos")),
             music: music::MusicState::new(data.join("Música")),
             store: store::StoreState::new(),
@@ -374,6 +410,11 @@ impl OsApp {
         if self.current == Some(id) {
             self.current = None;
         }
+    }
+
+    /// Carpeta de documentos de la persona (la biblioteca de PDFCraft vive aquí).
+    pub fn carpeta_documentos(&self) -> std::path::PathBuf {
+        self.data_dir.join("Documentos")
     }
 
     pub fn notify(&mut self, ctx: &egui::Context, msg: impl Into<String>) {
@@ -1511,6 +1552,7 @@ pub fn desktop_main() -> eframe::Result<()> {
         .iter()
         .position(|a| a == "--abrir")
         .and_then(|i| args.get(i + 1).cloned());
+    #[cfg(feature = "pdfcraft")]
     let pdf_arg = args.iter().position(|a| a == "--pdf").and_then(|i| args.get(i + 1).cloned());
 
     let mut vp = egui::ViewportBuilder::default()
@@ -1544,6 +1586,7 @@ pub fn desktop_main() -> eframe::Result<()> {
                 app.open_app(id);
             }
             // `--pdf <archivo>` abre ese PDF en PDFCraft (o uno de la biblioteca por su nombre).
+            #[cfg(feature = "pdfcraft")]
             if let Some(f) = pdf_arg.as_deref() {
                 app.phase = Phase::Desktop;
                 app.open_app(AppId::Pdf);

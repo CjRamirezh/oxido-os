@@ -8,6 +8,7 @@
 # objetivo por defecto es armv7. Para un emulador de PC: ABI=x86_64 scripts/android.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/comun.sh
 
 SDK="${ANDROID_HOME:-$HOME/Android/Sdk}"
 NDK="${ANDROID_NDK_HOME:-$(ls -d "$SDK"/ndk/* | sort -V | tail -1)}"
@@ -29,10 +30,11 @@ export "CXX_${TRIPLE//-/_}=$BIN/${CLANG}++"
 export "AR_${TRIPLE//-/_}=$BIN/llvm-ar"
 
 PERFIL="${PERFIL:-release}"
-cargo build --lib --profile "$PERFIL" --target "$TRIPLE" --no-default-features --features android
-SO="target/$TRIPLE/$PERFIL/liboxido_os.so"
+cargo build --manifest-path "$MANIFIESTO" --lib --profile "$PERFIL" --target "$TRIPLE" \
+  --no-default-features --features "android${RASGO_PDFCRAFT:+,$RASGO_PDFCRAFT}"
+SO="$SALIDA_CARGO/$TRIPLE/$PERFIL/liboxido_os.so"
 
-OUT=dist; TMP="target/apk-$ABI"
+OUT=dist; TMP="$SALIDA_CARGO/apk-$ABI"
 rm -rf "$TMP"; mkdir -p "$TMP/lib/$ABI" "$OUT"
 cp "$SO" "$TMP/lib/$ABI/liboxido_os.so"
 "$BIN/llvm-strip" --strip-unneeded "$TMP/lib/$ABI/liboxido_os.so"

@@ -57,7 +57,7 @@ pub fn meta(id: AppId) -> AppMeta {
             false,
         ),
         AppId::Pdf => m(
-            crate::pdfapp::engine_version(),
+            crate::version_de_pdfcraft(),
             38.0,
             "ArtCraft",
             "Documentos",
@@ -90,7 +90,7 @@ impl StoreState {
     }
 }
 
-/// Apps instaladas al estrenar el sistema (todas, PDFCraft incluido).
+/// Apps instaladas al estrenar el sistema: todas las que trae esta compilación.
 pub fn default_installed() -> Vec<AppId> {
     AppId::ALL.to_vec()
 }
@@ -114,7 +114,7 @@ pub fn load_installed(data: &Path) -> Vec<AppId> {
         Ok(k) => k.lines().filter_map(|l| AppId::from_name(l.trim())).collect(),
         Err(_) => AppId::ALL.iter().copied().filter(|a| !ADDED_LATER.contains(a)).collect(),
     };
-    for id in AppId::ALL {
+    for &id in AppId::ALL {
         if (meta(id).system || !known.contains(&id)) && !list.contains(&id) {
             list.push(id);
         }
@@ -206,6 +206,7 @@ impl OsApp {
                 let dir = self.music.dir.clone();
                 self.music = crate::music::MusicState::new(dir);
             }
+            #[cfg(feature = "pdfcraft")]
             AppId::Pdf => {
                 let dir = self.pdf.docs_dir.clone();
                 self.pdf = crate::pdfapp::PdfState::new(dir);
@@ -223,7 +224,7 @@ impl OsApp {
     }
 
     pub fn docs_bytes(&self) -> u64 {
-        dir_size(&self.pdf.docs_dir)
+        dir_size(&self.carpeta_documentos())
     }
 
     // ---------------- la app ----------------

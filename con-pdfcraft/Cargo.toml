@@ -1,0 +1,108 @@
+# Óxido OS CON PDFCraft: las mismas fuentes que el manifiesto de la raíz (../src), más la app
+# PDFCraft, que necesita el código de ese proyecto en ../externos/pdfcraft.
+#
+#   cargo run  --manifest-path con-pdfcraft/Cargo.toml
+#   cargo test --manifest-path con-pdfcraft/Cargo.toml
+#
+# Los scripts (scripts/*.sh) eligen solos este manifiesto cuando externos/pdfcraft existe.
+# Va aparte porque Cargo exige que una dependencia local exista aunque sea opcional: con
+# PDFCraft en el manifiesto de la raíz, nadie sin ese código podría compilar nada.
+# Una prueba (los_dos_manifiestos_piden_lo_mismo) avisa si este archivo y el de la raíz
+# dejan de coincidir en todo lo demás.
+
+[package]
+name = "oxido-os"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "oxido_os"
+path = "../src/lib.rs"
+# "cdylib" es la biblioteca que Android carga como app (liboxido_os.so).
+crate-type = ["lib", "cdylib"]
+
+[[bin]]
+name = "oxido-os"
+path = "../src/main.rs"
+required-features = ["ventana"]
+
+# Óxido OS sin Android: dibuja directo en la pantalla del kernel (scripts/directo.sh).
+[[bin]]
+name = "oxido-directo"
+path = "../src/bin/oxido-directo.rs"
+
+[features]
+default = ["ventana", "pdfcraft"]
+# Ventana con eframe: el simulador en el PC y la app de Android.
+ventana = ["dep:eframe", "sonido"]
+# App de Android (NativeActivity). Se compila con scripts/android.sh.
+android = ["ventana"]
+# Sonido real con Rodio (altavoces del PC o de la tablet).
+sonido = ["dep:rodio"]
+# La app PDFCraft. Al compilar con --no-default-features hay que pedirlo: --features pdfcraft
+pdfcraft = []
+
+[dependencies]
+egui = { version = "0.37", features = ["default_fonts"] }
+libc = "0.2"
+# El estado del sistema (ajustes, notas, dibujo, archivos) se guarda como texto JSON.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# Zonas horarias dentro del programa: sin Android no hay a quién preguntarle la hora local.
+chrono-tz = { version = "0.10", default-features = false }
+image ={ version = "0.25", default-features = false, features = ["png"] }
+# PDFCraft, instalado como app de Óxido OS: su motor (abrir, editar, guardar) y su
+# dibujante de páginas, tomados tal cual del proyecto PDFCraft, cuyo código se deja
+# (carpeta o enlace) en ../externos/pdfcraft; no viene en este repositorio.
+pdfcraft-engine = { path = "../externos/pdfcraft/crates/engine" }
+pdfcraft-render = { path = "../externos/pdfcraft/crates/render" }
+rodio = { version = "0.21", default-features = false, features = ["playback", "symphonia-all"], optional = true }
+symphonia = { version = "0.5.4", default-features = false }
+
+# En el PC, eframe completo (accesibilidad, portapapeles, X11/Wayland). En Android, lo justo:
+# la accesibilidad de eframe no existe con NativeActivity.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+eframe = { version = "0.37", optional = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+eframe = { version = "0.37", optional = true, default-features = false, features = ["default_fonts", "wgpu", "android-native-activity"] }
+winit = { version = "0.30", default-features = false, features = ["android-native-activity"] }
+# Los avisos de las bibliotecas (wgpu, winit) van a logcat.
+# Llamadas a Android (batería, Wi-Fi, brillo) desde Rust.
+jni = "0.21"
+android_logger = "0.15"
+log = "0.4"
+
+# Para la imagen de arranque: lo más chico y rápido posible (tarda bastante más en compilar).
+[profile.imagen]
+inherits = "release"
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[profile.dev]
+opt-level = 1
+
+# Las bibliotecas (y el motor de PDFCraft, cuando está) van optimizadas también en depuración.
+[profile.dev.package."*"]
+opt-level = 2
+
+[dev-dependencies]
+egui_kittest = "0.37"
+
+# (La misma tabla que el manifiesto de la raíz; aquí el rasgo sí existe.)
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("pdfcraft"))'] }
+
+# Las mismas versiones de bibliotecas que usa PDFCraft (su espacio de trabajo las fija así).
+[patch.crates-io]
+hayro = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
+hayro-interpret = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
+hayro-syntax = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
+hayro-jbig2 = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
+hayro-cmap = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
+hayro-postscript = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
+lopdf = { path = "../externos/pdfcraft/vendor/lopdf" }
+vello_common = { path = "../externos/pdfcraft/vendor/vello_common" }
+vello_cpu = { path = "../externos/pdfcraft/vendor/vello_cpu" }

@@ -19,6 +19,7 @@
 # Necesita la tablet por adb con permisos de root (adb root).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/comun.sh
 
 SDK="${ANDROID_HOME:-$HOME/Android/Sdk}"
 NDK="${ANDROID_NDK_HOME:-$(ls -d "$SDK"/ndk/* | sort -V | tail -1)}"
@@ -28,7 +29,6 @@ ARQ="${ARQ:-aarch64}"
 TRIPLE="$ARQ-linux-android"
 ADB=(adb ${SERIE:+-s "$SERIE"})
 D=/data/local/tmp/oxido
-PROG="target/$TRIPLE/release/oxido-directo"
 
 case "${1:-}" in
   compilar)
@@ -41,10 +41,11 @@ case "${1:-}" in
     export "CARGO_TARGET_${MAYUS}_LINUX_ANDROID_RUSTFLAGS=-C target-feature=+crt-static"
     # PERFIL=imagen compila más lento pero deja el programa más chico (para la imagen de arranque).
     PERFIL="${PERFIL:-release}"
-    cargo build --profile "$PERFIL" --no-default-features --bin oxido-directo --target "$TRIPLE"
+    cargo build --manifest-path "$MANIFIESTO" --profile "$PERFIL" --no-default-features \
+      ${RASGO_PDFCRAFT:+--features "$RASGO_PDFCRAFT"} --bin oxido-directo --target "$TRIPLE"
     mkdir -p dist
     SALIDA=dist/oxido-directo; [ "$ARQ" = aarch64 ] || SALIDA="dist/oxido-directo-$ARQ"
-    cp "target/$TRIPLE/$PERFIL/oxido-directo" "$SALIDA"
+    cp "$SALIDA_CARGO/$TRIPLE/$PERFIL/oxido-directo" "$SALIDA"
     "$BIN/llvm-strip" "$SALIDA"
     ls -lh "$SALIDA"
     ;;

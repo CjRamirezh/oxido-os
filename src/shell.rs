@@ -255,7 +255,7 @@ impl Terminal {
                     "  free             memoria en uso",
                     "  ps               apps abiertas",
                     "  fecha            fecha y hora",
-                    "  abrir <app>      abre una app (notas, dibujo, pdfcraft, ...)",
+                    "  abrir <app>      abre una app (notas, dibujo, archivos, ...)",
                     "  apps             apps instaladas",
                     "  instalar <app>   instala una app",
                     "  desinstalar <app> quita una app",
@@ -372,7 +372,11 @@ impl Terminal {
             }
             "fecha" | "date" => out.push(crate::ahora_local().format("%d/%m/%Y %H:%M:%S").to_string()),
             "abrir" | "open" => match args.first() {
-                None => out.push("abrir: indica una app (ajustes, notas, terminal, dibujo, calculadora, archivos, monitor, guia, pdfcraft, apps)".into()),
+                None => {
+                    // Las apps que trae esta compilación, por su nombre corto.
+                    let nombres: Vec<&str> = crate::AppId::ALL.iter().map(|a| a.key()).collect();
+                    out.push(format!("abrir: indica una app ({})", nombres.join(", ")));
+                }
                 Some(a) => return TermAction::Open(a.to_string()),
             },
             "apps" => {

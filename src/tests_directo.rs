@@ -292,10 +292,10 @@ fn solo_el_primer_dedo_hace_de_puntero() {
 #[test]
 fn opciones_de_la_linea_de_ordenes() {
     let a = |s: &str| -> Vec<String> { std::iter::once("oxido-directo").chain(s.split_whitespace()).map(String::from).collect() };
-    let o = Opciones::de_argumentos(&a("--datos /tmp/x --giro 90 --segundos 30 --abrir pdf --control /tmp/c")).unwrap();
+    let o = Opciones::de_argumentos(&a("--datos /tmp/x --giro 90 --segundos 30 --abrir monitor --control /tmp/c")).unwrap();
     assert_eq!(o.giro, Giro::Derecha);
     assert_eq!(o.segundos, Some(30.0));
-    assert_eq!(o.abrir, Some(AppId::Pdf));
+    assert_eq!(o.abrir, Some(AppId::Monitor));
     assert_eq!(o.datos, std::path::PathBuf::from("/tmp/x"));
     assert!(Opciones::de_argumentos(&a("--giro 45")).is_err());
     assert!(Opciones::de_argumentos(&a("--abrir nada")).is_err());

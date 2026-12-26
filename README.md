@@ -39,21 +39,38 @@ No comprobado:
   `adb reboot recovery` (está hecho y probado en el emulador, no en la tablet).
 - Sesiones largas: consumo de batería, temperatura y memoria con el sistema corriendo por horas.
 
-## Requisitos (ya instalados en este PC, en la carpeta personal)
+## Requisitos
 
-- Rust con los objetivos `armv7-linux-androideabi`, `aarch64-linux-android` y `x86_64-linux-android`.
-- SDK y NDK de Android en `~/Android/Sdk`, y un JDK (solo para la única clase Java de la app).
-- QEMU y un kernel para el emulador en `~/Android/qemu`.
-- Heimdall en `~/Android/heimdall` (solo para rescatar la tablet por el modo descarga).
-- El código de PDFCraft en `externos/pdfcraft` (carpeta o enlace). Es un proyecto aparte que no viene en este
-  repositorio; de ahí salen el motor y el dibujante de PDF.
+Para el simulador y las pruebas basta Rust: `cargo run` y `cargo test` funcionan con solo clonar.
+Lo demás hace falta según a dónde se quiera llegar:
+
+- Para la tablet: los objetivos de Rust `armv7-linux-androideabi`, `aarch64-linux-android` y
+  `x86_64-linux-android`, el SDK y NDK de Android (se buscan en `~/Android/Sdk`) y un JDK (solo
+  para la única clase Java de la app).
+- Para el emulador: QEMU y un kernel (se buscan en `~/Android/qemu`).
+- Para rescatar la tablet por el modo descarga: Heimdall.
+
+### PDFCraft es opcional
+
+PDFCraft (la app de PDF) es un proyecto aparte y su código no viene en este repositorio. Sin él,
+Óxido OS es el mismo sistema con una app menos, y bastante más liviano: el programa que arranca
+solo pesa 7 MB en vez de 46.
+
+Quien tenga el código de PDFCraft lo deja (carpeta o enlace) en `externos/pdfcraft`, y entonces:
+
+- los scripts (`scripts/*.sh`) lo incluyen solos; `PDFCRAFT=0` adelante de cualquiera lo deja fuera;
+- a mano, se usa el segundo manifiesto: `cargo run --manifest-path con-pdfcraft/Cargo.toml`.
+
+Son dos manifiestos sobre las mismas fuentes porque Cargo exige que una dependencia local exista
+aunque sea opcional. Una prueba avisa si dejan de coincidir en todo lo que no es PDFCraft.
 
 ## En el PC
 
 ```sh
-cargo run                      # el simulador
-OXIDO_SIN_SONIDO=1 cargo test  # las pruebas (tocan y deslizan como una persona)
-cargo run --bin oxido-directo --no-default-features -- --png foto.png --abrir pdf
+cargo run                      # el simulador (sistema base)
+scripts/simulador.sh           # el simulador, con PDFCraft si su código está
+scripts/pruebas.sh             # todas las pruebas (tocan y deslizan como una persona)
+cargo run --bin oxido-directo --no-default-features -- --png foto.png --abrir monitor
                                # el dibujante por software, sin pantalla: guarda una imagen
 ```
 

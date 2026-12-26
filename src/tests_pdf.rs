@@ -1,4 +1,4 @@
-// ---------- PDFCraft (motor real) y gestor de apps ----------
+// ---------- PDFCraft (motor real): solo en la compilación con PDFCraft ----------
 // Se incluye dentro de tests.rs: usa sus mismas ayudas (tablet, tap, swipe…).
 
 /// Abre PDFCraft desde el escritorio y el documento de bienvenida desde la biblioteca.
@@ -134,70 +134,6 @@ fn pdfcraft_se_ve_en_vertical() {
 }
 
 #[test]
-fn gestor_quita_y_pone_apps_y_lo_recuerda() {
-    let dir = fresh_dir();
-    let mut app = OsApp::create_in(None, dir.clone());
-    app.phase = Phase::Desktop;
-    let mut h = tablet_with(app, LANDSCAPE);
-    h.run_steps(3);
-    tap(&mut h, "Gestor de apps");
-    assert_eq!(h.state().current, Some(AppId::Store));
-    // Desinstalar pide confirmación (segundo toque).
-    tap(&mut h, "Desinstalar PDFCraft");
-    assert!(h.state().is_installed(AppId::Pdf));
-    tap(&mut h, "Sí, desinstalar PDFCraft");
-    assert!(!h.state().is_installed(AppId::Pdf));
-    tap(&mut h, "Inicio");
-    assert!(h.query_by_label("PDFCraft").is_none(), "ya no está en el escritorio");
-    // Un reinicio del sistema lo recuerda.
-    assert!(!OsApp::create_in(None, dir.clone()).installed.contains(&AppId::Pdf));
-    // Volver a instalarla desde «Disponibles».
-    tap(&mut h, "Gestor de apps");
-    tap(&mut h, "Disponibles");
-    tap(&mut h, "Instalar PDFCraft");
-    assert!(!h.state().store.installing.is_empty(), "se está instalando");
-    h.run_steps(120);
-    assert!(h.state().is_installed(AppId::Pdf));
-    assert!(OsApp::create_in(None, dir).installed.contains(&AppId::Pdf));
-    tap(&mut h, "Inicio");
-    tap(&mut h, "PDFCraft");
-    assert_eq!(h.state().current, Some(AppId::Pdf));
-}
-
-#[test]
-fn gestor_ficha_detener_y_apps_del_sistema() {
-    let mut h = tablet(LANDSCAPE);
-    tap(&mut h, "Notas");
-    tap(&mut h, "Inicio");
-    tap(&mut h, "Gestor de apps");
-    assert!(h.query_by_label("Desinstalar Ajustes").is_none(), "las apps del sistema no se quitan");
-    assert!(h.state_mut().uninstall(AppId::Settings).is_err());
-    tap(&mut h, "Ficha de Notas");
-    assert_eq!(h.state().store.detail, Some(AppId::Notes));
-    tap(&mut h, "Detener");
-    assert!(!h.state().open.contains(&AppId::Notes));
-    tap(&mut h, "Borrar datos");
-    tap(&mut h, "Toca otra vez para borrar los datos");
-    assert!(h.state().notes.is_empty());
-    tap(&mut h, "Atrás");
-    assert_eq!(h.state().store.detail, None);
-    tap(&mut h, "Almacenamiento");
-    let _ = h.get_by_label("Lo que más ocupa");
-}
-
-#[test]
-fn terminal_pone_y_quita_apps() {
-    let mut h = tablet(LANDSCAPE);
-    tap(&mut h, "Terminal");
-    type_line(&mut h, "desinstalar calculadora");
-    assert!(!h.state().is_installed(AppId::Calc));
-    type_line(&mut h, "abrir calculadora");
-    assert!(h.state().term.lines.last().unwrap().contains("no está instalada"));
-    type_line(&mut h, "desinstalar ajustes");
-    assert!(h.state().term.lines.last().unwrap().contains("no se puede desinstalar"));
-    type_line(&mut h, "instalar calculadora");
-    h.run_steps(120);
-    assert!(h.state().is_installed(AppId::Calc));
-    type_line(&mut h, "apps");
-    assert!(h.state().term.lines.iter().any(|l| l.contains("PDFCraft")));
+fn gestor_quita_y_pone_pdfcraft() {
+    quita_y_pone_desde_el_gestor(AppId::Pdf);
 }
