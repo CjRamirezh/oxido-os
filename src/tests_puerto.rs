@@ -423,4 +423,10 @@ fn las_ordenes_de_medicion() {
     let texto = String::from_utf8(pedir("medir 2").salida).unwrap();
     assert!(texto.starts_with("2 fotogramas de 1200×1920 · ") && texto.contains("ms por fotograma (decidir"), "{texto}");
     assert_eq!(interpretar("bench 5"), ("medir 5".to_string(), Idioma::En));
+    // A quién se le muestran los documentos por USB: la orden y sus palabras, en los dos idiomas.
+    assert_eq!(interpretar("share always"), ("compartir siempre".to_string(), Idioma::En));
+    assert_eq!(interpretar("share ask"), ("compartir preguntar".to_string(), Idioma::En));
+    assert_eq!(interpretar("share closed"), ("compartir cerrado".to_string(), Idioma::En));
+    assert_eq!(interpretar("compartir preguntar"), ("compartir preguntar".to_string(), Idioma::Es));
+    assert!(crate::directo::puerto::ordenes::es_del_sistema("compartir siempre"));
 }

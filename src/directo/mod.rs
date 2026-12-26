@@ -8,7 +8,9 @@
 pub mod inicio;
 pub mod kms;
 pub mod pantalla;
+pub mod archivos_usb;
 pub mod puerto;
+pub mod usb;
 pub mod tactil;
 
 use crate::plataforma::{registrar, Actividad, Equipo, Lectura, Proceso, Puente};
@@ -515,6 +517,34 @@ pub fn png_en_memoria(lienzo: &Lienzo) -> Result<Vec<u8>, String> {
     Ok(png)
 }
 
+/// El nombre de un permiso en el idioma en que se preguntó.
+fn permiso_en(permiso: crate::plataforma::PermisoUsb, idioma: puerto::ordenes::Idioma) -> &'static str {
+    use crate::plataforma::PermisoUsb;
+    match (permiso, idioma) {
+        (p, puerto::ordenes::Idioma::Es) => p.nombre(),
+        (PermisoUsb::Cerrado, _) => "closed",
+        (PermisoUsb::Preguntar, _) => "ask",
+        (PermisoUsb::Siempre, _) => "always",
+    }
+}
+
+/// Cómo están los documentos por USB, en una línea.
+fn documentos_por_usb(puerta: &crate::plataforma::PuertoUsb, idioma: puerto::ordenes::Idioma) -> String {
+    if !puerta.disponible {
+        return idioma.t("no disponible aquí", "not available here").to_string();
+    }
+    let nota = if puerta.falla {
+        idioma.t(" · el kernel no aceptó ofrecerlos por el cable (ver el registro)", " · the kernel refused to offer them over the cable (see the log)")
+    } else if puerta.conectado {
+        idioma.t(" · un computador los está viendo", " · a computer is looking at them")
+    } else if puerta.pregunta {
+        idioma.t(" · un computador espera permiso en la pantalla", " · a computer is waiting for permission on the screen")
+    } else {
+        ""
+    };
+    format!("{}{nota}", permiso_en(puerta.permiso, idioma))
+}
+
 /// Una orden del puerto de diagnóstico que necesita al sistema: mirar cómo está, ver su
 /// pantalla o manejarlo. Los puntos van en píxeles de la captura. La orden llega con su nombre
 /// en español; `idioma` dice en cuál contestar.
@@ -568,13 +598,15 @@ pub fn orden_del_sistema(
                      batería: {bateria:.0} %{}\n\
                      memoria: {usada} de {total} MiB\n\
                      encendido: {encendido}\n\
-                     puerto de diagnóstico: {}\n",
+                     puerto de diagnóstico: {}\n\
+                     documentos por USB: {}\n",
                     equipo.linea_modelo(),
                     equipo.id,
                     os.equipo.origen(),
                     if dormida { "dormida" } else { "despierta" },
                     if os.charging { " (cargando)" } else { "" },
                     os.puerto.permiso.nombre(),
+                    documentos_por_usb(&os.archivos_usb, idioma),
                 ),
                 Idioma::En => format!(
                     "system: Óxido OS 0.2 · {} (profile «{}») · {}\n\
@@ -585,19 +617,30 @@ pub fn orden_del_sistema(
                      battery: {bateria:.0} %{}\n\
                      memory: {usada} of {total} MiB\n\
                      uptime: {encendido}\n\
-                     diagnostic port: {}\n",
+                     diagnostic port: {}\n\
+                     documents over USB: {}\n",
                     equipo.linea_modelo(),
                     equipo.id,
                     os.equipo.origen(),
                     if dormida { "asleep" } else { "awake" },
                     if os.charging { " (charging)" } else { "" },
-                    match os.puerto.permiso {
-                        crate::plataforma::PermisoUsb::Cerrado => "closed",
-                        crate::plataforma::PermisoUsb::Preguntar => "ask",
-                        crate::plataforma::PermisoUsb::Siempre => "always",
-                    },
+                    permiso_en(os.puerto.permiso, idioma),
+                    documentos_por_usb(&os.archivos_usb, idioma),
                 ),
             })
+        }
+        // A quién se le muestran los documentos por USB. Sin palabra, cuenta cómo está.
+        "compartir" => {
+            if !os.archivos_usb.disponible {
+                return Respuesta::mal(idioma.t("aquí no se pueden ofrecer archivos por USB\n", "files cannot be offered over USB here\n"));
+            }
+            if !argumento.is_empty() {
+                match crate::plataforma::PermisoUsb::desde(argumento) {
+                    Some(p) => os.archivos_usb.permiso = p,
+                    None => return Respuesta::mal(idioma.t("uso: compartir [cerrado|preguntar|siempre]\n", "usage: share [closed|ask|always]\n")),
+                }
+            }
+            Respuesta::bien(format!("{}: {}\n", idioma.t("documentos por USB", "documents over USB"), documentos_por_usb(&os.archivos_usb, idioma)))
         }
         "captura" => match png_en_memoria(&motor.lienzo) {
             Ok(png) => Respuesta::bien(png),
@@ -876,25 +919,29 @@ pub fn principal(mut o: Opciones) -> i32 {
     // El puerto de diagnóstico. Por USB solo se ofrece cuando Óxido OS es el primer programa
     // del equipo (si no, el USB es de Android o de la recuperación); por un puerto serie,
     // cuando se pide. Viene cerrado: lo abre la persona en Ajustes.
+    // El USB del equipo es de Óxido OS solo cuando es el primer programa (si no, es de Android
+    // o de la recuperación), o cuando se pide a mano.
+    let usb_propio = (o.puerto.as_deref() == Some("usb") || (o.inicio && inicio::somos_init())) && usb::controlador().is_some();
+    let identidad_usb = {
+        let equipo = crate::perfil::actual();
+        let o_sino = |t: &str, reserva: &str| if t.is_empty() { reserva.to_string() } else { t.to_string() };
+        usb::IdentidadUsb {
+            fabricante: o_sino(&equipo.fabricante, "Oxido OS"),
+            producto: format!("Oxido OS · {}", o_sino(&equipo.modelo, &equipo.nombre)),
+            serie: format!("oxido-{}", equipo.id),
+            solo_puerto: equipo.sin_android.numeros_usb(),
+            solo_archivos: equipo.sin_android.numeros_usb_archivos(false),
+            ambos: equipo.sin_android.numeros_usb_archivos(true),
+        }
+    };
     let via = match o.puerto.as_deref() {
         Some("usb") => true,
         Some(_) => true,
-        None => o.inicio && inicio::somos_init() && puerto::canal::controlador().is_some(),
+        None => usb_propio,
     }
     .then(|| match o.puerto.as_deref() {
         Some(ruta) if ruta != "usb" => puerto::Via::Serie(ruta.to_string()),
-        _ => {
-            let equipo = crate::perfil::actual();
-            let (vendedor, modelo) = equipo.sin_android.numeros_usb();
-            let o_sino = |t: &str, reserva: &str| if t.is_empty() { reserva.to_string() } else { t.to_string() };
-            puerto::Via::Usb(puerto::canal::IdentidadUsb {
-                fabricante: o_sino(&equipo.fabricante, "Oxido OS"),
-                producto: format!("Oxido OS · {}", o_sino(&equipo.modelo, &equipo.nombre)),
-                serie: format!("oxido-{}", equipo.id),
-                vendedor,
-                modelo,
-            })
-        }
+        _ => puerto::Via::Usb(identidad_usb.clone()),
     });
     // Pedirlo a mano por un puerto serie (el emulador) es abrirlo para esa corrida, salvo
     // que ya se haya elegido otra cosa.
@@ -911,6 +958,30 @@ pub fn principal(mut o: Opciones) -> i32 {
     let _ = std::fs::remove_file(&pedido_de_permiso);
     os.puerto.disponible = via.is_some();
     let puerto = via.map(|v| puerto::Puerto::abrir(v, o.datos.clone(), os.puerto.permiso));
+    // Los documentos por USB: la tablet en el administrador de archivos de un computador.
+    // También viene cerrado. Un pedido dejado en el disco de datos lo fija una vez.
+    let pedido_de_archivos = o.datos.join("archivos-usb");
+    if let Some(p) = std::fs::read_to_string(&pedido_de_archivos).ok().and_then(|t| crate::plataforma::PermisoUsb::desde(&t)) {
+        registrar(&format!("archivos por USB: permiso fijado desde fuera: {}", p.nombre()));
+        os.archivos_usb.permiso = p;
+        os.guardar_ahora();
+    }
+    let _ = std::fs::remove_file(&pedido_de_archivos);
+    os.archivos_usb.disponible = usb_propio;
+    let archivos_usb = usb_propio.then(|| {
+        let equipo = crate::perfil::actual();
+        let senas = archivos_usb::mtp::Senas {
+            fabricante: "Óxido OS".to_string(),
+            modelo: if equipo.modelo.is_empty() { equipo.nombre.clone() } else { equipo.modelo.clone() },
+            version: "0.2".to_string(),
+            serie: identidad_usb.serie.clone(),
+        };
+        let carpetas = vec![("Documentos".to_string(), os.carpeta_documentos())];
+        archivos_usb::ArchivosUsb::abrir(identidad_usb.clone(), senas, carpetas, o.datos.join("recibiendo"), os.archivos_usb.permiso)
+    });
+    // Lo que va llegando desde el computador, para avisarlo de una vez cuando termine la tanda.
+    let mut llegados: Vec<String> = Vec::new();
+    let mut ultima_llegada = Instant::now();
     let mut dedo_remoto = DedoRemoto::default();
     let mut primer_fotograma_anotado = false;
     // Un PC espera que la persona conteste en pantalla si lo deja pasar.
@@ -929,7 +1000,8 @@ pub fn principal(mut o: Opciones) -> i32 {
         let tope = if o.control.is_some() { 250 } else { 1000 };
         let ms = espera.as_millis().min(tope) as i32;
         if ms > 0 {
-            tactil::esperar(&entradas, ms, puerto.as_ref().map(|p| p.aviso));
+            let avisos: Vec<i32> = puerto.iter().map(|p| p.aviso).chain(archivos_usb.iter().map(|a| a.aviso)).collect();
+            tactil::esperar(&entradas, ms, &avisos);
         }
         let ahora = inicio.elapsed().as_secs_f64();
         if o.segundos.is_some_and(|s| ahora >= s) {
@@ -1086,6 +1158,43 @@ pub fn principal(mut o: Opciones) -> i32 {
                     let _ = tx.send(if si { puerto::adb::Respuesta::bien("") } else { puerto::adb::Respuesta::mal("no se permitió") });
                     permiso_en_espera = None;
                 }
+            }
+        }
+        if let Some(a) = &archivos_usb {
+            a.vaciar_aviso();
+            a.fijar(os.archivos_usb.permiso, os.phase == Phase::Desktop);
+            os.archivos_usb.conectado = a.conectado();
+            os.archivos_usb.falla = a.falla();
+            // Un computador pide ver los documentos: se le pregunta a la persona (y se
+            // despierta la pantalla), y lo que conteste se le entrega a la puerta.
+            let (respuesta, aparece) = os.archivos_usb.poner_al_dia_la_pregunta(a.pregunta());
+            if let Some(si) = respuesta {
+                a.contestar(si);
+            }
+            if aparece && dormida {
+                dormida = false;
+                despertar = true;
+            }
+            // Lo que el computador cambió: se vuelve a mirar la carpeta y se avisa lo que llegó.
+            let novedades = a.novedades();
+            if !novedades.is_empty() {
+                os.documentos_cambiaron();
+                for novedad in novedades {
+                    if let archivos_usb::mtp::Cambio::Llego { nombre, .. } = novedad {
+                        if !llegados.contains(&nombre) {
+                            llegados.push(nombre);
+                        }
+                        ultima_llegada = Instant::now();
+                    }
+                }
+            }
+            if !llegados.is_empty() && ultima_llegada.elapsed() > Duration::from_millis(1200) {
+                let texto = match llegados.as_slice() {
+                    [uno] => format!("Llegó «{uno}» a Documentos"),
+                    varios => format!("Llegaron {} archivos a Documentos", varios.len()),
+                };
+                os.avisar_a(texto, ahora);
+                llegados.clear();
             }
         }
         let mut salir = false;

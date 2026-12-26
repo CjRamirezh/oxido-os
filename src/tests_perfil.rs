@@ -76,6 +76,16 @@ fn la_sm_t510_se_describe_como_siempre() {
     assert_eq!(p.densidad(), 1.5);
     assert_eq!(p.camino_de_pantalla(), CaminoDePantalla::Decon);
     assert_eq!(p.sin_android.particion_datos, "cache");
+    // Por USB se presenta con los números que ya usa su recuperación: unos para el puerto de
+    // diagnóstico solo y otros cuando ofrece sus documentos (con o sin el puerto).
+    assert_eq!(p.sin_android.numeros_usb(), (0x04e8, 0x685d));
+    assert_eq!(p.sin_android.numeros_usb_archivos(false), (0x04e8, 0x6860));
+    assert_eq!(p.sin_android.numeros_usb_archivos(true), (0x04e8, 0x6860));
+    // Un equipo que no los dice usa los genéricos, distintos según lo que ofrezca.
+    let generico = perfil::SinAndroid { usb: String::new(), usb_archivos: String::new(), ..p.sin_android.clone() };
+    assert_eq!(generico.numeros_usb(), (0x18d1, 0x4ee7));
+    assert_eq!(generico.numeros_usb_archivos(false), (0x18d1, 0x4ee1));
+    assert_eq!(generico.numeros_usb_archivos(true), (0x18d1, 0x4ee2));
     assert_eq!(p.arranque.as_ref().unwrap().particion, "recovery");
 }
 
@@ -157,8 +167,8 @@ fn el_sistema_muestra_lo_que_dice_el_perfil() {
     let p = perfil::actual();
     assert_eq!(p.id, "sm-t510", "las pruebas corren con el equipo de referencia");
     let fs = crate::shell::Vfs::new();
-    assert_eq!(fs.read("/sistema/dispositivo").map(String::as_str), Some(p.texto_dispositivo().as_str()));
+    assert_eq!(fs.read("/sistema/dispositivo").as_deref(), Some(p.texto_dispositivo().as_str()));
     assert!(fs.read("/home/usuario/LEEME.txt").unwrap().contains("para la Samsung Galaxy Tab A 10.1 (2019), modelo SM-T510."));
-    assert_eq!(fs.read("/sistema/drivers/pantalla.drv").map(String::as_str), Some("framebuffer simple 1920x1200 32bpp (estado: listo)"));
+    assert_eq!(fs.read("/sistema/drivers/pantalla.drv").as_deref(), Some("framebuffer simple 1920x1200 32bpp (estado: listo)"));
     assert_eq!(crate::store::storage_gb(), 32.0);
 }

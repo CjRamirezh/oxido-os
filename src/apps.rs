@@ -140,6 +140,35 @@ impl OsApp {
                 if abrir {
                     self.equipo.accion("ajustes-android");
                 }
+                if self.archivos_usb.disponible {
+                    use crate::plataforma::PermisoUsb;
+                    card(ui, pal, |ui| {
+                        ui.label(RichText::new("Documentos por USB").size(16.0).color(pal.text));
+                        ui.label(
+                            RichText::new("La tablet aparece en el administrador de archivos de un computador conectado por el cable, para copiarle y sacarle documentos. El computador ve la carpeta Documentos y nada más.")
+                                .size(13.0)
+                                .color(pal.sub),
+                        );
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            for (permiso, letrero) in [(PermisoUsb::Cerrado, "No compartir"), (PermisoUsb::Preguntar, "Preguntar cada vez"), (PermisoUsb::Siempre, "Compartir siempre")] {
+                                let elegido = self.archivos_usb.permiso == permiso;
+                                let texto = RichText::new(letrero).size(15.0).color(if elegido { Color32::WHITE } else { pal.text });
+                                if ui.add(egui::Button::new(texto).fill(if elegido { pal.accent } else { pal.panel2 })).clicked() {
+                                    self.archivos_usb.permiso = permiso;
+                                }
+                            }
+                        });
+                        let estado = match (self.archivos_usb.permiso, self.archivos_usb.conectado) {
+                            _ if self.archivos_usb.falla => "No se pudieron ofrecer por el cable: el kernel de este equipo no lo aceptó. Quedó anotado en el registro.",
+                            (_, true) => "Hay un computador viendo tus documentos ahora.",
+                            (PermisoUsb::Cerrado, _) => "La tablet no ofrece sus archivos por el cable.",
+                            (PermisoUsb::Preguntar, _) => "Cada computador que se conecte tendrá que ser aceptado aquí, con la tablet desbloqueada.",
+                            (PermisoUsb::Siempre, _) => "Cualquier computador que se enchufe con la tablet desbloqueada ve tus documentos.",
+                        };
+                        ui.label(RichText::new(estado).size(13.0).color(if self.archivos_usb.conectado { pal.accent } else { pal.sub }));
+                    });
+                }
                 if self.puerto.disponible {
                     use crate::plataforma::PermisoUsb;
                     card(ui, pal, |ui| {
@@ -751,7 +780,7 @@ impl OsApp {
                     let info = if *is_dir {
                         format!("{} elementos", self.fs.children(path).len())
                     } else {
-                        format!("{} bytes", self.fs.read(path).map_or(0, |s| s.len()))
+                        crate::tamano_legible(self.fs.size(path).unwrap_or(0))
                     };
                     ui.painter().text(r.right_center() - vec2(14.0, 0.0), Align2::RIGHT_CENTER, info, FontId::proportional(13.0), pal.sub);
                     if resp.clicked() {
@@ -765,7 +794,10 @@ impl OsApp {
             });
         });
         if let Some(f) = open_file {
-            self.files.buf = self.fs.read(&f).cloned().unwrap_or_default();
+            // Lo que no es texto (un PDF, una foto) no se abre en el editor: se dice qué es.
+            let texto = self.fs.read(&f);
+            self.files.no_es_texto = texto.is_none();
+            self.files.buf = texto.unwrap_or_default();
             self.files.open = Some(f);
         }
         if let Some(g) = go {
@@ -786,12 +818,27 @@ impl OsApp {
                         if ui.button("Borrar").clicked() {
                             action = 2;
                         }
-                        if ui.button("Guardar").clicked() {
+                        if !self.files.no_es_texto && ui.button("Guardar").clicked() {
                             action = 1;
                         }
                     });
                 });
                 ui.label(RichText::new(&path).size(12.0).color(pal.sub));
+                if self.files.no_es_texto {
+                    ui.add_space(14.0);
+                    let tamano = crate::tamano_legible(self.fs.size(&path).unwrap_or(0));
+                    ui.label(RichText::new(format!("{tamano} · no es un archivo de texto")).size(15.0).color(pal.text));
+                    ui.add_space(6.0);
+                    let es_pdf = path.to_lowercase().ends_with(".pdf");
+                    if es_pdf && cfg!(feature = "pdfcraft") && self.is_installed(AppId::Pdf) {
+                        if ui.button(RichText::new(format!("Abrir en {}", AppId::Pdf.name())).size(15.0)).clicked() {
+                            action = 4;
+                        }
+                    } else {
+                        ui.label(RichText::new("Óxido OS todavía no tiene una app para abrir este tipo de archivo. Está guardado en la tablet y se puede copiar a un computador por USB.").size(13.0).color(pal.sub));
+                    }
+                    return;
+                }
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     ui.add(
                         egui::TextEdit::multiline(&mut self.files.buf)
@@ -817,9 +864,24 @@ impl OsApp {
                     self.files.open = None;
                 }
                 3 => self.files.open = None,
+                4 => self.abrir_pdf_desde_archivos(&ctx, &path),
                 _ => {}
             }
         }
+    }
+
+    /// Abre en PDFCraft un PDF elegido en Archivos.
+    fn abrir_pdf_desde_archivos(&mut self, ctx: &egui::Context, ruta: &str) {
+        #[cfg(feature = "pdfcraft")]
+        if let Some(en_disco) = self.fs.en_disco(ruta) {
+            match self.pdf.open(&en_disco, None) {
+                Ok(()) => self.open_app(AppId::Pdf),
+                Err(e) => self.notify(ctx, e),
+            }
+            return;
+        }
+        let _ = ruta;
+        self.notify(ctx, "No se pudo abrir el documento");
     }
 
     // ---------------- Monitor ----------------

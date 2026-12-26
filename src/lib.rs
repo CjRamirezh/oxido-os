@@ -37,6 +37,8 @@ mod tests_perfil;
 mod tests_directo;
 #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
 mod tests_puerto;
+#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+mod tests_archivos_usb;
 // El generador de las capturas de shots/ (scripts/capturas.sh): muestra el sistema base.
 #[cfg(all(test, not(feature = "pdfcraft"), any(target_os = "linux", target_os = "android")))]
 mod tests_capturas;
@@ -252,6 +254,8 @@ pub struct FilesState {
     pub open: Option<String>,
     pub buf: String,
     pub new_name: String,
+    /// El archivo abierto no es texto (o es enorme): se muestra qué es, sin editarlo.
+    pub no_es_texto: bool,
 }
 
 pub struct MonitorState {
@@ -297,6 +301,8 @@ pub struct OsApp {
     pub pedidos: Vec<String>,
     /// El puerto de diagnóstico por USB: su permiso y lo que está pasando con él.
     pub puerto: plataforma::PuertoUsb,
+    /// Los documentos por USB (la tablet en el administrador de archivos de un computador).
+    pub archivos_usb: plataforma::PuertoUsb,
     pub charging: bool,
     pub battery: f32,
     pub boot_time: f64,
@@ -326,6 +332,18 @@ impl OsApp {
         let mut os = Self::de_fabrica(shot_path, data);
         // Lo que la persona dejó la última vez (ajustes, notas, dibujo, archivos).
         os.recordar();
+        // La carpeta Documentos del árbol de archivos es la del disco: la misma que usan las
+        // apps y la que se le muestra a un computador por USB.
+        let documentos = os.carpeta_documentos();
+        // (Las marcas internas que versiones anteriores dejaban dentro de las carpetas de la
+        // persona se sacan de ahí desde ya.)
+        if documentos.is_dir() {
+            marca_de_ejemplos(&documentos);
+        }
+        if os.data_dir.join("Música").is_dir() {
+            marca_de_ejemplos(&os.data_dir.join("Música"));
+        }
+        os.fs.montar("/home/usuario/Documentos", documentos);
         os
     }
 
@@ -343,6 +361,7 @@ impl OsApp {
             equipo: plataforma::Equipo::simulado(),
             pedidos: Vec::new(),
             puerto: plataforma::PuertoUsb::default(),
+            archivos_usb: plataforma::PuertoUsb::default(),
             charging: false,
             phase: if skip_intro { Phase::Desktop } else { Phase::Boot(0.0) },
             open: Vec::new(),
@@ -376,7 +395,7 @@ impl OsApp {
             fs: Vfs::new(),
             paint: PaintState { strokes: Vec::new(), color: Color32::from_rgb(230, 80, 60), width: 6.0 },
             calc: CalcState { display: "0".into(), acc: None, op: None, fresh: true },
-            files: FilesState { cwd: "/home/usuario".into(), open: None, buf: String::new(), new_name: String::new() },
+            files: FilesState { cwd: "/home/usuario".into(), open: None, buf: String::new(), new_name: String::new(), no_es_texto: false },
             monitor: MonitorState { hist: vec![0.2; 60], last_sample: 0.0, cores: [0.2; 8], real: None, real_sample: -10.0 },
             // La tablet ya está desbloqueada y lleva LineageOS: los pasos 3 y 4 vienen hechos.
             guide_step: 1,
@@ -433,6 +452,19 @@ impl OsApp {
     pub fn notify(&mut self, ctx: &egui::Context, msg: impl Into<String>) {
         let t = ctx.input(|i| i.time);
         self.toast = Some((msg.into(), t));
+    }
+
+    /// Un aviso en pantalla dado desde fuera del dibujo. `t` es la hora del sistema de dibujo
+    /// (la misma que usa `notify`).
+    pub fn avisar_a(&mut self, msg: impl Into<String>, t: f64) {
+        self.toast = Some((msg.into(), t));
+    }
+
+    /// Algo cambió en la carpeta Documentos sin pasar por las apps (un computador copió o
+    /// borró archivos por USB): lo que las apps tengan leído de ella ya no vale.
+    pub fn documentos_cambiaron(&mut self) {
+        #[cfg(feature = "pdfcraft")]
+        self.pdf.volver_a_mirar();
     }
 
     /// Un botón físico de volumen: sube o baja un paso y lo avisa en pantalla.
@@ -781,6 +813,47 @@ pub fn hora_local_de(instante: chrono::DateTime<chrono::Utc>) -> chrono::NaiveDa
     }
 }
 
+/// Dónde se anota que una app ya dejó sus archivos de ejemplo en su carpeta: al lado de la
+/// carpeta, no dentro (adentro solo va lo de la persona). Si la marca estaba adentro, de una
+/// versión anterior, se saca.
+pub(crate) fn marca_de_ejemplos(carpeta: &std::path::Path) -> std::path::PathBuf {
+    let nombre = carpeta.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let marca = carpeta.with_file_name(format!("{nombre}.ejemplos"));
+    let vieja = carpeta.join(".ejemplos");
+    if vieja.exists() {
+        if marca.exists() {
+            let _ = std::fs::remove_file(&vieja);
+        } else {
+            let _ = std::fs::rename(&vieja, &marca);
+        }
+    }
+    marca
+}
+
+/// Un tamaño en bytes, dicho corto: «1,2 MB».
+pub(crate) fn tamano_legible(bytes: u64) -> String {
+    let b = bytes as f64;
+    if bytes < 1024 {
+        format!("{bytes} bytes")
+    } else if b < 1024.0 * 1024.0 {
+        format!("{:.0} KB", b / 1024.0)
+    } else if b < 1024.0 * 1024.0 * 1024.0 {
+        format!("{:.1} MB", b / (1024.0 * 1024.0)).replace('.', ",")
+    } else {
+        format!("{:.1} GB", b / (1024.0 * 1024.0 * 1024.0)).replace('.', ",")
+    }
+}
+
+/// El instante que corresponde a una hora local (si esa hora existe: en un cambio de hora
+/// hay horas que no).
+pub fn instante_de_hora_local(local: chrono::NaiveDateTime) -> Option<chrono::DateTime<chrono::Utc>> {
+    use chrono::TimeZone;
+    match ZONA.get() {
+        Some(z) => z.from_local_datetime(&local).earliest().map(|i| i.with_timezone(&chrono::Utc)),
+        None => chrono::Local.from_local_datetime(&local).earliest().map(|i| i.with_timezone(&chrono::Utc)),
+    }
+}
+
 pub fn fecha_larga() -> String {
     use chrono::Datelike;
     let n = ahora_local();
@@ -861,9 +934,12 @@ impl OsApp {
             self.kb.target = None;
         }
         // Un PC pide pasar por el puerto de diagnóstico: se pregunta por encima de todo,
-        // también de la pantalla de bloqueo.
+        // también de la pantalla de bloqueo. Para ver los documentos se pregunta solo con el
+        // equipo desbloqueado.
         if self.puerto.pregunta {
-            self.ui_pregunta_del_puerto(&ctx, full, pal);
+            self.ui_pregunta_usb(&ctx, full, pal, false);
+        } else if self.archivos_usb.pregunta && self.phase == Phase::Desktop {
+            self.ui_pregunta_usb(&ctx, full, pal, true);
         }
 
         // Brillo: si el equipo no cambia el brillo de verdad, se oscurece el dibujo.
@@ -884,8 +960,21 @@ impl OsApp {
 }
 
 impl OsApp {
-    /// «¿Dejar que este computador maneje la tablet?» La respuesta queda en `puerto.respuesta`.
-    fn ui_pregunta_del_puerto(&mut self, ctx: &egui::Context, full: Rect, pal: Palette) {
+    /// «¿Dejar pasar a este computador?», para el puerto de diagnóstico o para los documentos.
+    /// La respuesta queda en `puerto.respuesta` o en `archivos_usb.respuesta`.
+    fn ui_pregunta_usb(&mut self, ctx: &egui::Context, full: Rect, pal: Palette, documentos: bool) {
+        let (titulo, explicacion) = if documentos {
+            (
+                "¿Mostrarle tus documentos a este computador?",
+                "Un computador conectado por el cable USB pide ver los archivos de la tablet. Podrá ver, copiar, cambiar y borrar lo que hay en Documentos, y nada más, hasta que se desconecte.",
+            )
+        } else {
+            (
+                "¿Dejar pasar a este computador?",
+                "Un computador conectado por el cable USB pide usar el puerto de diagnóstico. Podrá ver la pantalla, manejar la tablet y leer y cambiar sus datos, hasta que se desconecte.",
+            )
+        };
+        let mut respuesta = None;
         egui::Area::new(Id::unique("pregunta_del_puerto")).order(Order::Foreground).fixed_pos(full.min).show(ctx, |ui| {
             // El fondo se oscurece y se queda con los toques: nada de atrás responde mientras tanto.
             labeled(ui, full, Id::unique("pregunta_del_puerto_fondo"), Sense::click_and_drag(), "Fondo de la pregunta");
@@ -895,27 +984,36 @@ impl OsApp {
             ui.painter().rect_stroke(caja, 18.0, Stroke::new(1.0, pal.line), StrokeKind::Inside);
             let dentro = caja.shrink(24.0);
             ui.scope_builder(UiBuilder::new().max_rect(dentro), |ui| {
-                ui.label(egui::RichText::new("¿Dejar pasar a este computador?").size(21.0).color(pal.text));
+                ui.label(egui::RichText::new(titulo).size(21.0).color(pal.text));
                 ui.add_space(4.0);
-                ui.label(
-                    egui::RichText::new("Un computador conectado por el cable USB pide usar el puerto de diagnóstico. Podrá ver la pantalla, manejar la tablet y leer y cambiar sus datos, hasta que se desconecte.")
-                        .size(15.0)
-                        .color(pal.sub),
-                );
+                ui.label(egui::RichText::new(explicacion).size(15.0).color(pal.sub));
             });
             let alto = 46.0;
             let ancho = (dentro.width() - 16.0) / 2.0;
             let no = Rect::from_min_size(pos2(dentro.left(), dentro.bottom() - alto), vec2(ancho, alto));
             let si = Rect::from_min_size(pos2(no.right() + 16.0, no.top()), vec2(ancho, alto));
             if ui.put(no, egui::Button::new(egui::RichText::new("No permitir").size(16.0).color(pal.text)).fill(pal.panel2)).clicked() {
-                self.puerto.respuesta = Some(false);
-                self.puerto.pregunta = false;
+                respuesta = Some(false);
             }
             if ui.put(si, egui::Button::new(egui::RichText::new("Permitir").size(16.0).color(Color32::WHITE)).fill(pal.accent)).clicked() {
-                self.puerto.respuesta = Some(true);
-                self.puerto.pregunta = false;
+                respuesta = Some(true);
             }
         });
+        if respuesta.is_some() {
+            let puerta = if documentos { &mut self.archivos_usb } else { &mut self.puerto };
+            puerta.respuesta = respuesta;
+            puerta.pregunta = false;
+        }
+    }
+
+    /// Lo que se le dice a la persona, en la barra de arriba, sobre el cable USB.
+    fn letrero_usb(&self) -> Option<&'static str> {
+        match (self.puerto.conectado, self.archivos_usb.conectado) {
+            (true, true) => Some("USB: un computador conectado y viendo tus documentos"),
+            (true, false) => Some("USB: un computador conectado"),
+            (false, true) => Some("USB: un computador viendo tus documentos"),
+            (false, false) => None,
+        }
     }
 
     fn handle_screenshot(&mut self, ctx: &egui::Context) {
@@ -1071,9 +1169,9 @@ impl OsApp {
             FontId::proportional(16.0),
             Color32::from_white_alpha(220),
         );
-        // Bloqueada, pero si un computador la está manejando por USB, que se vea.
-        if self.puerto.conectado {
-            p.text(lc + vec2(0.0, 84.0), Align2::CENTER_CENTER, "USB: un computador conectado", FontId::proportional(13.0), Color32::from_rgb(255, 196, 120));
+        // Bloqueada, pero si un computador la está manejando o mirando por USB, que se vea.
+        if let Some(letrero) = self.letrero_usb() {
+            p.text(lc + vec2(0.0, 84.0), Align2::CENTER_CENTER, letrero, FontId::proportional(13.0), Color32::from_rgb(255, 196, 120));
         }
     }
 
@@ -1361,9 +1459,9 @@ impl OsApp {
             let escrito = p.text(pos2(izquierda, y), Align2::LEFT_CENTER, "No molestar", FontId::proportional(12.0), Color32::WHITE);
             izquierda = escrito.right() + 14.0;
         }
-        // Que se note siempre cuando un computador está manejando la tablet.
-        if self.puerto.conectado {
-            p.text(pos2(izquierda, y), Align2::LEFT_CENTER, "USB: un computador conectado", FontId::proportional(12.0), Color32::from_rgb(255, 196, 120));
+        // Que se note siempre cuando un computador está manejando la tablet o viendo sus archivos.
+        if let Some(letrero) = self.letrero_usb() {
+            p.text(pos2(izquierda, y), Align2::LEFT_CENTER, letrero, FontId::proportional(12.0), Color32::from_rgb(255, 196, 120));
         }
         // Derecha: batería, wifi, bluetooth.
         let mut x = r.right() - 16.0;

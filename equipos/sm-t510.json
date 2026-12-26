@@ -29,7 +29,8 @@
     "pantalla": "decon",
     "particion_datos": "cache",
     "tactil_de_pruebas": "/dev/input/event1",
-    "usb": "04e8:685d"
+    "usb": "04e8:685d",
+    "usb_archivos": "04e8:6860"
   },
   "android": { "abi": "armeabi-v7a" },
   "arranque": {

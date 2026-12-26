@@ -356,6 +356,9 @@ mismo que las opciones del mismo nombre de `oxido-directo --ayuda` (`oxido.barra
 | «Attempted to kill init… exitcode=0x00007f00» apenas monta la raíz | Faltan `/dev/null` y `/dev/console` en la raíz instalada | `scripts/sistema.sh actualizar` los crea |
 | Desde el PC parece apagado | Sin Android no hay adb, y el puerto de diagnóstico está cerrado | Mirar la pantalla; abrir el puerto en Ajustes › Conexiones |
 | `adb devices` lo muestra «unauthorized» | El puerto está en «Preguntar cada vez» | Aceptar en la pantalla del equipo |
+| En el administrador de archivos aparece, pero vacío | Está bloqueado, o espera que acepten en su pantalla | Desbloquearlo; aceptar la pregunta |
+| «Documentos por USB» dice que el kernel no lo aceptó | Al kernel le falta FunctionFS, o no admite dos interfaces a la vez | `scripts/kernel.py revisar`; el motivo queda en `adb shell registro` |
+| El equipo se reinicia solo al copiar o cancelar por el cable | Un defecto del kernel en su parte USB (en la SM-T510 hubo uno) | Dejar un archivo `depurar-archivos-usb` en la carpeta de datos, repetir y leer `archivos-usb.log`: muestra lo último que hizo antes de caer |
 
 ## Lo que falta
 

@@ -39,17 +39,35 @@ Cómo arranca:
 - En el arranque normal el cargador le pide al kernel ignorar el disco de inicio, montar la
   partición `system` y correr su `/init`. Así arranca hoy Óxido OS.
 
+## Defectos conocidos
+
+- **Leer el dato de un pedido de control con una transferencia a medio recibir cuelga el
+  kernel.** Visto el 26-12-2026 con los documentos por USB: el computador cancela una copia
+  hacia la tablet y manda el pedido de control «cancelar», que trae 6 bytes; cuando Óxido OS
+  lee esos 6 bytes (una lectura corriente por el control de FunctionFS) con la copia a medias,
+  el equipo deja de responder y lo reinicia el perro guardián. El cargador lo anota como
+  «Safe Kernel PANIC» con `WDT_RST`, y el registro del kernel no alcanza a decir nada. El mismo
+  pedido, sin una copia a medias, no hace nada malo (probado); tampoco contestar, en reposo, un
+  pedido de control que lleva datos hacia el computador. No se sabe en qué parte del kernel está: la del controlador USB
+  (`dwc3`) o la de FunctionFS.
+
+  Óxido OS lo esquiva sin tocar el kernel: no lee ese dato y rechaza el pedido
+  (`src/directo/archivos_usb/`). Con un kernel corregido podría aceptarlo, y cancelar sería más
+  limpio. Para reproducirlo hace falta el código de antes de esa corrección; cómo se dio con él
+  está en el README, en «Los documentos por USB».
+
 ## Qué le cambiaríamos
 
 Por orden de provecho:
 
-1. **Los parches de la serie 4.4 que le faltan** (de la 4.4.177 a la 4.4.302, la última). Es
+1. **El defecto de arriba**, si aparece dónde está: es de los que botan el equipo entero.
+2. **Los parches de la serie 4.4 que le faltan** (de la 4.4.177 a la 4.4.302, la última). Es
    juntar el código del fabricante con la rama estable `linux-4.4.y`; donde el fabricante tocó
    lo mismo habrá que resolver a mano. Después de la 4.4.302 no hay más: esta serie no se
    mantiene, y el chip no tiene soporte útil en un kernel actual.
-2. **La configuración** de [`oxido.config`](oxido.config): que monte `/dev` solo y que proteja su
+3. **La configuración** de [`oxido.config`](oxido.config): que monte `/dev` solo y que proteja su
    propia memoria contra escritura.
-3. **Quitar lo que solo sirve a Android**, de a poco y midiendo: cada controlador que no se usa
+4. **Quitar lo que solo sirve a Android**, de a poco y midiendo: cada controlador que no se usa
    es código que corre con todos los permisos.
 
 ## La receta

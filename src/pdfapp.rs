@@ -153,12 +153,18 @@ impl PdfState {
         if std::fs::create_dir_all(&self.docs_dir).is_err() {
             return;
         }
-        let marker = self.docs_dir.join(".ejemplos");
+        let marker = crate::marca_de_ejemplos(&self.docs_dir);
         if !marker.exists() {
             let _ = std::fs::write(self.docs_dir.join("Bienvenida a PDFCraft.pdf"), crate::samples::welcome());
             let _ = std::fs::write(self.docs_dir.join("Ficha técnica SM-T510.pdf"), crate::samples::tablet_sheet());
             let _ = std::fs::write(&marker, "PDF de ejemplo creados\n");
         }
+    }
+
+    /// La carpeta cambió por fuera (un computador copió o borró archivos por USB): la próxima
+    /// vez que se muestre la biblioteca, se vuelve a leer.
+    pub fn volver_a_mirar(&mut self) {
+        self.library_scanned = false;
     }
 
     pub fn scan_library(&mut self) {

@@ -134,13 +134,27 @@ pub struct SinAndroid {
     /// diagnóstico: «04e8:685d». Vacío = los genéricos de un equipo en depuración (18d1:4ee7).
     #[serde(default)]
     pub usb: String,
+    /// Con qué números se presenta cuando ofrece sus archivos por USB, con o sin el puerto de
+    /// diagnóstico: «04e8:6860». Vacío = los genéricos (18d1:4ee1 solo archivos, 18d1:4ee2
+    /// archivos y puerto).
+    #[serde(default)]
+    pub usb_archivos: String,
+}
+
+fn par_usb(texto: &str) -> Option<(u16, u16)> {
+    let leer = |t: &str| u16::from_str_radix(t.trim(), 16).ok();
+    texto.split_once(':').and_then(|(v, p)| Some((leer(v)?, leer(p)?)))
 }
 
 impl SinAndroid {
     /// Los números de fabricante y producto para el puerto de diagnóstico.
     pub fn numeros_usb(&self) -> (u16, u16) {
-        let leer = |t: &str| u16::from_str_radix(t.trim(), 16).ok();
-        self.usb.split_once(':').and_then(|(v, p)| Some((leer(v)?, leer(p)?))).unwrap_or((0x18d1, 0x4ee7))
+        par_usb(&self.usb).unwrap_or((0x18d1, 0x4ee7))
+    }
+
+    /// Los números para cuando se ofrecen los archivos, solos o junto al puerto de diagnóstico.
+    pub fn numeros_usb_archivos(&self, con_puerto: bool) -> (u16, u16) {
+        par_usb(&self.usb_archivos).unwrap_or((0x18d1, if con_puerto { 0x4ee2 } else { 0x4ee1 }))
     }
 }
 

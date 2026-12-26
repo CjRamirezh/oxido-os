@@ -33,6 +33,8 @@ pub struct Estado {
     pub volumen: f32,
     /// A quién se le abre el puerto de diagnóstico por USB.
     pub puerto_usb: crate::plataforma::PermisoUsb,
+    /// A quién se le muestran los documentos por USB.
+    pub archivos_usb: crate::plataforma::PermisoUsb,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -99,6 +101,7 @@ impl Default for Estado {
             teclado_en_pantalla: true,
             volumen: 0.8,
             puerto_usb: Default::default(),
+            archivos_usb: Default::default(),
         }
     }
 }
@@ -151,6 +154,7 @@ impl OsApp {
             teclado_en_pantalla: self.kb.enabled,
             volumen: self.music.volume,
             puerto_usb: self.puerto.permiso,
+            archivos_usb: self.archivos_usb.permiso,
         }
     }
 
@@ -191,16 +195,22 @@ impl OsApp {
         self.paint.color = Color32::from_rgb(e.color_dibujo[0], e.color_dibujo[1], e.color_dibujo[2]);
         self.paint.width = if e.ancho_dibujo.is_finite() { e.ancho_dibujo.clamp(1.0, 60.0) } else { 6.0 };
         if e.archivos.iter().any(|(ruta, _)| ruta == "/") {
-            let mut fs = Vfs { nodes: Default::default() };
+            let mut fs = Vfs::vacio();
             for (ruta, contenido) in e.archivos {
                 if ruta.starts_with('/') {
                     fs.nodes.insert(ruta, contenido);
                 }
             }
+            // La carpeta de documentos sigue siendo la del disco.
+            let real = self.fs.real.take();
             self.fs = fs;
+            if let Some((en, carpeta)) = real {
+                self.fs.montar(&en, carpeta);
+            }
         }
         self.kb.enabled = e.teclado_en_pantalla;
         self.puerto.permiso = e.puerto_usb;
+        self.archivos_usb.permiso = e.archivos_usb;
         if e.volumen.is_finite() {
             self.music.volume = e.volumen.clamp(0.0, 1.0);
         }

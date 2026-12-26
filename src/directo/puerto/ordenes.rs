@@ -51,6 +51,7 @@ const NOMBRES: &[(&str, &[&str])] = &[
     ("dormir", &["sleep"]),
     ("despertar", &["wake"]),
     ("girar", &["rotate"]),
+    ("compartir", &["share"]),
     ("archivos", &["files"]),
     ("leer", &["read"]),
     ("escribir", &["write"]),
@@ -72,6 +73,9 @@ pub fn interpretar(orden: &str) -> (String, Idioma) {
     };
     // Las pocas palabras que van después de la orden y también tienen idioma.
     let argumento = match (*propio, resto(&limpia)) {
+        ("compartir", "closed" | "off") => "cerrado",
+        ("compartir", "ask") => "preguntar",
+        ("compartir", "always" | "on") => "siempre",
         ("tecla", "power") => "encendido",
         ("tecla", "volup" | "volume-up" | "up") => "subir",
         ("tecla", "voldown" | "volume-down" | "down") => "bajar",
@@ -110,6 +114,8 @@ Files (inside Óxido OS's data folder)
   checksum <file>         size and CRC-32, to check a copy
 
 The device
+  share [closed|ask|always]   who gets to see the documents over USB, from a computer's
+                          file manager (with no word: how it is now)
   reboot [recovery]       also: adb reboot  ·  adb reboot recovery
   poweroff
   update <bytes> <crc32> [version]   replaces the system program with the one sent
@@ -146,6 +152,8 @@ Archivos (dentro de la carpeta de datos de Óxido OS)
   suma <archivo>          tamaño y suma CRC-32, para comprobar una copia
 
 El equipo
+  compartir [cerrado|preguntar|siempre]   a quién se le muestran los documentos por USB, en el
+                              administrador de archivos de un computador (sin palabra: cómo está)
   reiniciar [recuperacion]    también: adb reboot  ·  adb reboot recovery
   apagar
   actualizar <bytes> <crc32> [versión]   reemplaza el programa del sistema por el que se le manda
@@ -212,7 +220,7 @@ pub fn lee_entrada(orden: &str) -> bool {
 pub fn es_del_sistema(orden: &str) -> bool {
     matches!(
         verbo(orden),
-        "estado" | "captura" | "tocar" | "deslizar" | "texto" | "intro" | "tecla" | "abrir" | "inicio" | "atras" | "bloquear" | "desbloquear" | "dormir" | "despertar" | "girar"
+        "estado" | "captura" | "tocar" | "deslizar" | "texto" | "intro" | "tecla" | "abrir" | "inicio" | "atras" | "bloquear" | "desbloquear" | "dormir" | "despertar" | "girar" | "compartir"
     )
 }
 

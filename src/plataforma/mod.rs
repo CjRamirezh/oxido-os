@@ -125,10 +125,11 @@ impl PermisoUsb {
     }
 }
 
-/// Lo que la interfaz sabe del puerto de diagnóstico. Lo atiende el modo directo.
+/// Lo que la interfaz sabe de una de las dos puertas que el equipo puede abrir por el cable
+/// USB: el puerto de diagnóstico o los archivos de la persona. Las atiende el modo directo.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PuertoUsb {
-    /// ¿Existe el puerto en esta forma de correr? (Solo cuando Óxido OS corre sin Android.)
+    /// ¿Existe esta puerta en esta forma de correr? (Solo cuando Óxido OS corre sin Android.)
     pub disponible: bool,
     pub permiso: PermisoUsb,
     /// Hay un PC conectado y aceptado.
@@ -136,6 +137,26 @@ pub struct PuertoUsb {
     /// Un PC pide pasar: hay que preguntarle a la persona. La respuesta va en `respuesta`.
     pub pregunta: bool,
     pub respuesta: Option<bool>,
+    /// La puerta está abierta en los ajustes, pero el kernel no aceptó ofrecerla por el cable.
+    pub falla: bool,
+}
+
+impl PuertoUsb {
+    /// Pone de acuerdo lo que se ve en pantalla con lo que la puerta necesita. `pendiente`: la
+    /// puerta espera que la persona conteste. Devuelve lo que la persona contestó (si contestó)
+    /// y si la pregunta acaba de aparecer.
+    ///
+    /// Primero va la respuesta. Al revés, la pregunta —que para la puerta sigue pendiente hasta
+    /// que se le entregue la respuesta— se pondría de nuevo encima y la respuesta se perdería.
+    pub fn poner_al_dia_la_pregunta(&mut self, pendiente: bool) -> (Option<bool>, bool) {
+        if let Some(si) = self.respuesta.take() {
+            self.pregunta = false;
+            return (Some(si), false);
+        }
+        let aparece = pendiente && !self.pregunta;
+        self.pregunta = pendiente;
+        (None, aparece)
+    }
 }
 
 /// Lo que el equipo real informa en un momento dado. `None` = no se sabe (se simula).

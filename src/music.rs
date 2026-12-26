@@ -140,7 +140,7 @@ impl MusicState {
         if std::fs::create_dir_all(&self.dir).is_err() {
             return;
         }
-        let marker = self.dir.join(".ejemplos");
+        let marker = crate::marca_de_ejemplos(&self.dir);
         if !marker.exists() {
             for (file, bytes) in crate::tunes::all() {
                 let _ = std::fs::write(self.dir.join(file), bytes);

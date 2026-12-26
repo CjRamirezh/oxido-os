@@ -192,7 +192,7 @@ fn terminal_con_comandos_reales() {
     {
         let s = h.state();
         assert!(s.fs.is_dir("/home/usuario/proyectos"));
-        assert_eq!(s.fs.read("/home/usuario/proyectos/saludo.txt").map(String::as_str), Some("hola tablet"));
+        assert_eq!(s.fs.read("/home/usuario/proyectos/saludo.txt").as_deref(), Some("hola tablet"));
         assert!(s.term.lines.iter().any(|l| l == "hola tablet"), "cat debe mostrar el contenido");
         assert!(s.term.lines.iter().any(|l| l == "/home/usuario/proyectos"));
     }
@@ -942,4 +942,87 @@ fn los_dos_manifiestos_piden_lo_mismo() {
         .collect();
     variante.sort();
     assert_eq!(base, variante, "Cargo.toml y con-pdfcraft/Cargo.toml ya no coinciden");
+}
+
+// ---------- Documentos por USB ----------
+
+#[test]
+fn la_pregunta_por_los_documentos_se_contesta_tocando() {
+    for (boton, esperado) in [("Permitir", true), ("No permitir", false)] {
+        let mut h = tablet(PORTRAIT);
+        h.state_mut().archivos_usb.pregunta = true;
+        h.run_steps(3);
+        let _ = h.get_by_label("¿Mostrarle tus documentos a este computador?");
+        tap(&mut h, boton);
+        assert_eq!(h.state().archivos_usb.respuesta, Some(esperado), "al tocar «{boton}»");
+        assert!(!h.state().archivos_usb.pregunta);
+        h.run_steps(2);
+        assert!(h.query_by_label("¿Mostrarle tus documentos a este computador?").is_none(), "la pregunta se va al contestar");
+    }
+}
+
+#[test]
+fn bloqueada_no_pregunta_por_los_documentos() {
+    let mut app = fresh_app();
+    app.phase = Phase::Lock;
+    app.archivos_usb.pregunta = true;
+    let mut h = tablet_with(app, PORTRAIT);
+    h.run_steps(3);
+    assert!(h.query_by_label("¿Mostrarle tus documentos a este computador?").is_none());
+    // El puerto de diagnóstico sí pregunta con la tablet bloqueada (es otra puerta).
+    h.state_mut().puerto.pregunta = true;
+    h.run_steps(2);
+    let _ = h.get_by_label("¿Dejar pasar a este computador?");
+}
+
+#[test]
+fn ajustes_deja_elegir_a_quien_se_le_muestran_los_documentos() {
+    use crate::plataforma::PermisoUsb;
+    // Las puertas USB existen cuando Óxido OS corre en un equipo de verdad, sin Android.
+    let mut app = fresh_app();
+    app.phase = Phase::Desktop;
+    app.equipo = plataforma::Equipo::con_puente(Box::new(EquipoDePrueba { brillos: Default::default() }));
+    app.archivos_usb.disponible = true;
+    let mut h = tablet_with(app, PORTRAIT);
+    h.run_steps(3);
+    tap(&mut h, "Ajustes");
+    h.run_steps(3);
+    let _ = h.get_by_label("Documentos por USB");
+    assert_eq!(h.state().archivos_usb.permiso, PermisoUsb::Cerrado, "viene cerrado");
+    let _ = h.get_by_label("La tablet no ofrece sus archivos por el cable.");
+    tap(&mut h, "Compartir siempre");
+    assert_eq!(h.state().archivos_usb.permiso, PermisoUsb::Siempre);
+    tap(&mut h, "No compartir");
+    assert_eq!(h.state().archivos_usb.permiso, PermisoUsb::Cerrado);
+    // Lo elegido se recuerda de un arranque a otro.
+    h.state_mut().archivos_usb.permiso = PermisoUsb::Preguntar;
+    let guardado = h.state().estado();
+    let mut otra = fresh_app();
+    otra.aplicar_estado(guardado);
+    assert_eq!(otra.archivos_usb.permiso, PermisoUsb::Preguntar);
+}
+
+#[test]
+fn archivos_muestra_lo_que_llego_a_documentos() {
+    let mut h = tablet(PORTRAIT);
+    // Llega un PDF y una carta por fuera de las apps, como los deja un computador por USB.
+    let documentos = h.state().carpeta_documentos();
+    std::fs::write(documentos.join("Contrato.pdf"), [0x25u8, 0x50, 0x44, 0x46, 0x2d, 0xff, 0xfe, 0x00, 0x01]).unwrap();
+    std::fs::write(documentos.join("carta.txt"), "Hola desde el computador").unwrap();
+    tap(&mut h, "Archivos");
+    h.run_steps(3);
+    tap(&mut h, "Documentos");
+    h.run_steps(2);
+    let _ = h.get_by_label("Contrato.pdf");
+    // El texto se abre en el editor…
+    tap(&mut h, "carta.txt");
+    h.run_steps(2);
+    assert_eq!(h.state().files.buf, "Hola desde el computador");
+    assert!(!h.state().files.no_es_texto);
+    // …y lo que no es texto se muestra como lo que es, sin editor que pueda dañarlo.
+    tap(&mut h, "Contrato.pdf");
+    h.run_steps(2);
+    assert!(h.state().files.no_es_texto);
+    assert!(h.query_by_label("Guardar").is_none());
+    assert_eq!(std::fs::read(documentos.join("Contrato.pdf")).unwrap().len(), 9);
 }

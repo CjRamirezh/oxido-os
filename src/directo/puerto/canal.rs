@@ -11,13 +11,8 @@ use super::adb::{Canal, Mensaje, A_CNXN, MAX_DATOS};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-
-fn en(paso: &str, e: io::Error) -> io::Error {
-    io::Error::new(e.kind(), format!("al {paso}: {e}"))
-}
 
 // ---------- Puerto serie ----------
 
@@ -74,55 +69,8 @@ pub fn buscar_saludo(canal: &mut dyn Canal) -> io::Result<Mensaje> {
 
 // ---------- USB ----------
 
-/// Cómo se presenta el equipo por el cable.
-#[derive(Clone, Debug)]
-pub struct IdentidadUsb {
-    pub fabricante: String,
-    pub producto: String,
-    /// Lo que `adb devices` muestra como nombre del equipo.
-    pub serie: String,
-    /// Los números de fabricante y de producto (los que mira el PC para dar permiso).
-    pub vendedor: u16,
-    pub modelo: u16,
-}
-
-const CONFIGFS: &str = "/sys/kernel/config";
-/// El dispositivo USB se arma con los mismos nombres que usan Android y TWRP.
-const GADGET: &str = "/sys/kernel/config/usb_gadget/g1";
-const FFS: &str = "/dev/usb-ffs/adb";
-/// En los Samsung, además, el controlador «android_usb» quiere saber qué función va.
-const ANDROID_USB: &str = "/sys/class/android_usb/android0";
-
-fn montar(origen: &str, destino: &str, tipo: &str) -> io::Result<()> {
-    use std::ffi::CString;
-    let (o, d, t) = (CString::new(origen)?, CString::new(destino)?, CString::new(tipo)?);
-    if unsafe { libc::mount(o.as_ptr(), d.as_ptr(), t.as_ptr(), 0, std::ptr::null()) } != 0 {
-        let e = io::Error::last_os_error();
-        // EBUSY = ya estaba montado.
-        if e.raw_os_error() != Some(libc::EBUSY) {
-            return Err(e);
-        }
-    }
-    Ok(())
-}
-
-fn crear_carpeta(ruta: &str) -> io::Result<()> {
-    match std::fs::create_dir(ruta) {
-        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => Err(io::Error::new(e.kind(), format!("{ruta}: {e}"))),
-        _ => Ok(()),
-    }
-}
-
-fn poner(ruta: &str, valor: &str) -> io::Result<()> {
-    std::fs::write(ruta, valor).map_err(|e| io::Error::new(e.kind(), format!("{ruta}: {e}")))
-}
-
-/// El controlador USB del equipo que puede actuar como dispositivo («13600000.dwc3» en la SM-T510).
-pub fn controlador() -> Option<String> {
-    let mut nombres: Vec<String> = std::fs::read_dir("/sys/class/udc").ok()?.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-    nombres.sort();
-    nombres.into_iter().next()
-}
+pub use crate::directo::usb::IdentidadUsb;
+use crate::directo::usb::{self, Extremos, Interfaz};
 
 /// La descripción de la interfaz que se le entrega al kernel: una interfaz «ADB» (clase 0xFF,
 /// subclase 0x42, protocolo 1) con dos tuberías de datos, una de ida y una de vuelta, descrita
@@ -145,107 +93,70 @@ pub fn descriptores() -> Vec<u8> {
     d
 }
 
-/// Los textos de la interfaz (uno, en inglés de EE. UU., como espera USB).
-pub fn textos() -> Vec<u8> {
-    let nombre = b"ADB Interface\0";
+/// Los textos de una interfaz (uno, en inglés de EE. UU., como espera USB).
+pub fn textos_de(nombre: &str) -> Vec<u8> {
+    let nombre = [nombre.as_bytes(), &[0]].concat();
     let mut t = Vec::new();
     t.extend_from_slice(&2u32.to_le_bytes()); // la marca de «textos»
     t.extend_from_slice(&((16 + 2 + nombre.len()) as u32).to_le_bytes());
     t.extend_from_slice(&1u32.to_le_bytes()); // un texto
     t.extend_from_slice(&1u32.to_le_bytes()); // en un idioma
     t.extend_from_slice(&0x0409u16.to_le_bytes());
-    t.extend_from_slice(nombre);
+    t.extend_from_slice(&nombre);
     t
 }
 
+pub fn textos() -> Vec<u8> {
+    textos_de("ADB Interface")
+}
+
 pub struct CanalUsb {
-    /// El control de la interfaz: mientras esté abierto, el equipo existe para el PC.
-    _control: Arc<File>,
-    del_pc: File,
-    al_pc: File,
-    /// El archivo donde se nombra el controlador: escribirle vacío desenchufa el equipo.
-    udc: PathBuf,
+    extremos: Arc<Extremos>,
     /// ¿Hay un PC al otro lado del cable?
     pub enchufado: Arc<AtomicBool>,
 }
 
+/// El hilo que escucha el control de la interfaz se lanza una sola vez: la interfaz, una vez
+/// preparada, vive lo que viva el programa (ver `usb.rs`).
+static ENCHUFADO: std::sync::Mutex<Option<Arc<AtomicBool>>> = std::sync::Mutex::new(None);
+
 impl CanalUsb {
-    /// Prepara el USB del equipo y lo anuncia. No espera a que haya un PC.
+    /// Prepara el USB del equipo y lo anuncia con el puerto de diagnóstico. No espera a que
+    /// haya un PC.
     pub fn abrir(id: &IdentidadUsb) -> io::Result<CanalUsb> {
-        let Some(controlador) = controlador() else {
-            return Err(io::Error::new(io::ErrorKind::NotFound, "el kernel no ofrece un controlador USB de dispositivo (/sys/class/udc está vacío)"));
-        };
-        montar("none", CONFIGFS, "configfs").map_err(|e| en("montar configfs", e))?;
-        crear_carpeta(GADGET)?;
-        let udc = Path::new(GADGET).join("UDC");
-        // Si quedó anunciado de antes, se retira para poder cambiarlo.
-        let _ = std::fs::write(&udc, "\n");
-        poner(&format!("{GADGET}/idVendor"), &format!("0x{:04x}", id.vendedor))?;
-        poner(&format!("{GADGET}/idProduct"), &format!("0x{:04x}", id.modelo))?;
-        crear_carpeta(&format!("{GADGET}/strings/0x409"))?;
-        poner(&format!("{GADGET}/strings/0x409/manufacturer"), &id.fabricante)?;
-        poner(&format!("{GADGET}/strings/0x409/product"), &id.producto)?;
-        poner(&format!("{GADGET}/strings/0x409/serialnumber"), &id.serie)?;
-        crear_carpeta(&format!("{GADGET}/configs/c.1"))?;
-        crear_carpeta(&format!("{GADGET}/configs/c.1/strings/0x409"))?;
-        poner(&format!("{GADGET}/configs/c.1/strings/0x409/configuration"), "Diagnostico")?;
-        crear_carpeta(&format!("{GADGET}/functions/ffs.adb"))?;
-        match std::os::unix::fs::symlink(format!("{GADGET}/functions/ffs.adb"), format!("{GADGET}/configs/c.1/ffs.adb")) {
-            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(en("enlazar la interfaz a la configuración", e)),
-            _ => {}
-        }
-        std::fs::create_dir_all(FFS)?;
-        montar("adb", FFS, "functionfs").map_err(|e| en("montar functionfs", e))?;
-
-        // Se describe la interfaz: recién entonces el kernel crea las dos tuberías.
-        let mut control = OpenOptions::new().read(true).write(true).open(format!("{FFS}/ep0")).map_err(|e| en("abrir el control de la interfaz (ep0)", e))?;
-        control.write_all(&descriptores()).map_err(|e| en("describir la interfaz", e))?;
-        control.write_all(&textos()).map_err(|e| en("nombrar la interfaz", e))?;
-        let del_pc = OpenOptions::new().read(true).open(format!("{FFS}/ep1")).map_err(|e| en("abrir la tubería de entrada (ep1)", e))?;
-        let al_pc = OpenOptions::new().write(true).open(format!("{FFS}/ep2")).map_err(|e| en("abrir la tubería de salida (ep2)", e))?;
-
-        // Y se anuncia. En los Samsung, el orden y estos tres archivos son los de TWRP.
-        let samsung = Path::new(ANDROID_USB).exists();
-        if samsung {
-            let _ = std::fs::write(format!("{ANDROID_USB}/enable"), "0");
-            let _ = std::fs::write(format!("{ANDROID_USB}/functions"), "adb");
-        }
-        poner(&udc.to_string_lossy(), &controlador).map_err(|e| en(&format!("anunciar el equipo por {controlador}"), e))?;
-        if samsung {
-            let _ = std::fs::write(format!("{ANDROID_USB}/enable"), "1");
-        }
-
-        // El kernel va contando por el control lo que pasa con el cable: hay que leerlo.
-        let control = Arc::new(control);
-        let enchufado = Arc::new(AtomicBool::new(false));
-        {
-            let (control, enchufado) = (control.clone(), enchufado.clone());
-            std::thread::Builder::new().name("usb-control".into()).spawn(move || {
-                // Cada aviso: 8 bytes de pedido, 1 de tipo y 3 de relleno. Tipos: 2 = el PC
-                // activó la interfaz, 3 = la soltó (o se desenchufó el cable).
-                let mut aviso = [0u8; 12];
-                while (&*control).read_exact(&mut aviso).is_ok() {
-                    match aviso[8] {
-                        2 => enchufado.store(true, Ordering::Relaxed),
-                        1 | 3 => enchufado.store(false, Ordering::Relaxed),
-                        _ => {}
-                    }
+        let extremos = usb::preparar(id, Interfaz::Diagnostico, &descriptores(), &textos())?;
+        let enchufado = {
+            let mut guardado = ENCHUFADO.lock().map_err(|_| io::Error::other("el control del USB quedó a medio abrir"))?;
+            match guardado.as_ref() {
+                Some(e) => e.clone(),
+                None => {
+                    // El kernel va contando por el control lo que pasa con el cable: hay que leerlo.
+                    let enchufado = Arc::new(AtomicBool::new(false));
+                    let (control, aviso) = (extremos.clone(), enchufado.clone());
+                    std::thread::Builder::new().name("usb-control".into()).spawn(move || {
+                        let mut leido = [0u8; usb::LARGO_DEL_AVISO];
+                        while (&control.control).read_exact(&mut leido).is_ok() {
+                            match leido[8] {
+                                usb::AVISO_ACTIVADA => aviso.store(true, Ordering::Relaxed),
+                                usb::AVISO_RETIRADA | usb::AVISO_SOLTADA => aviso.store(false, Ordering::Relaxed),
+                                _ => {}
+                            }
+                        }
+                    })?;
+                    *guardado = Some(enchufado.clone());
+                    enchufado
                 }
-            })?;
-        }
-        Ok(CanalUsb { _control: control, del_pc, al_pc, udc, enchufado })
-    }
-
-    /// El archivo que, al escribirle vacío, retira el equipo del cable (para cerrar la puerta ya).
-    pub fn archivo_del_controlador(&self) -> PathBuf {
-        self.udc.clone()
+            }
+        };
+        usb::ofrecer(Interfaz::Diagnostico, true)?;
+        Ok(CanalUsb { extremos, enchufado })
     }
 }
 
 impl Drop for CanalUsb {
     fn drop(&mut self) {
-        // Puerta cerrada: el equipo deja de anunciarse.
-        let _ = std::fs::write(&self.udc, "\n");
+        // Puerta cerrada: el equipo deja de ofrecer el puerto. (Sus archivos quedan abiertos.)
+        let _ = usb::ofrecer(Interfaz::Diagnostico, false);
     }
 }
 
@@ -260,7 +171,7 @@ impl Canal for CanalUsb {
         let mut vacios = 0;
         while leido < destino.len() {
             let hasta = (leido + TROZO).min(destino.len());
-            match self.del_pc.read(&mut destino[leido..hasta]) {
+            match (&self.extremos.del_pc).read(&mut destino[leido..hasta]) {
                 // Un envío vacío no es un corte: `adb` manda uno detrás de cada envío cuyo
                 // largo es múltiplo exacto del paquete (512 bytes), para marcar su fin. No trae
                 // nada: se sigue leyendo. (Si no para de llegar vacío, algo anda mal.)
@@ -283,7 +194,7 @@ impl Canal for CanalUsb {
 
     fn escribir(&mut self, datos: &[u8]) -> io::Result<()> {
         for trozo in datos.chunks(TROZO) {
-            self.al_pc.write_all(trozo)?;
+            (&self.extremos.al_pc).write_all(trozo)?;
         }
         Ok(())
     }

@@ -73,8 +73,8 @@ struct Compartido {
     saludado: AtomicBool,
     /// Por USB: si hay un cable con un PC al otro lado (lo va diciendo el kernel).
     cable: std::sync::Mutex<Option<Arc<AtomicBool>>>,
-    /// El archivo que retira el equipo del cable, cuando el camino es USB.
-    controlador: std::sync::Mutex<Option<PathBuf>>,
+    /// El camino es el USB del equipo y su interfaz ya está preparada.
+    por_usb: AtomicBool,
 }
 
 /// El puerto, visto desde el bucle del sistema.
@@ -101,14 +101,15 @@ impl Puerto {
         Puerto { pedidos, aviso, compartido }
     }
 
-    /// El permiso que eligió la persona. Al cerrar, el equipo se retira del cable de inmediato.
+    /// El permiso que eligió la persona. Al cerrar, el equipo deja de ofrecer el puerto de
+    /// inmediato; al abrir, lo vuelve a ofrecer.
     pub fn fijar_permiso(&self, permiso: PermisoUsb) {
         let antes = self.compartido.permiso.swap(a_numero(permiso), Ordering::Relaxed);
-        if permiso == PermisoUsb::Cerrado && antes != 0 {
-            if let Some(udc) = self.compartido.controlador.lock().ok().and_then(|c| c.clone()) {
-                // El hilo está esperando al PC: retirar el equipo lo saca de esa espera.
-                let _ = std::fs::write(udc, "\n");
-            }
+        let (estaba, queda) = (antes != 0, permiso != PermisoUsb::Cerrado);
+        if estaba != queda && self.compartido.por_usb.load(Ordering::Relaxed) {
+            // El hilo del puerto puede estar esperando al PC: dejar de ofrecer la interfaz lo
+            // saca de esa espera, y volver a ofrecerla lo deja seguir.
+            let _ = crate::directo::usb::ofrecer(crate::directo::usb::Interfaz::Diagnostico, queda);
         }
     }
 
@@ -147,9 +148,6 @@ impl Hilo {
                 // Puerta cerrada: se suelta el camino (por USB, el equipo deja de anunciarse).
                 if abierto.take().is_some() {
                     registrar("puerto de diagnóstico: cerrado");
-                    if let Ok(mut c) = self.compartido.controlador.lock() {
-                        *c = None;
-                    }
                 }
                 self.compartido.saludado.store(false, Ordering::Relaxed);
                 std::thread::sleep(Duration::from_millis(500));
@@ -210,16 +208,12 @@ impl Hilo {
             }
             Via::Usb(id) => {
                 let c = canal::CanalUsb::abrir(id)?;
-                if let Ok(mut guardado) = self.compartido.controlador.lock() {
-                    *guardado = Some(c.archivo_del_controlador());
-                }
+                self.compartido.por_usb.store(true, Ordering::Relaxed);
                 if let Ok(mut cable) = self.compartido.cable.lock() {
                     *cable = Some(c.enchufado.clone());
                 }
                 registrar(&format!(
-                    "puerto de diagnóstico: abierto por USB como {:04x}:{:04x} «{}» (permiso: {})",
-                    id.vendedor,
-                    id.modelo,
+                    "puerto de diagnóstico: abierto por USB como «{}» (permiso: {})",
                     id.serie,
                     self.permiso().nombre()
                 ));

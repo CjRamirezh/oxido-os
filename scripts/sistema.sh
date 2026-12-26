@@ -14,6 +14,9 @@
 #   scripts/sistema.sh puerto <cerrado|preguntar|siempre>
 #                                    deja dicho, para el próximo arranque, a quién se le abre el
 #                                    puerto de diagnóstico por USB (después se cambia en Ajustes)
+#   scripts/sistema.sh documentos <cerrado|preguntar|siempre>
+#                                    lo mismo para los documentos por USB (la tablet en el
+#                                    administrador de archivos de un computador)
 #   scripts/sistema.sh restaurar     devuelve la partición desde el respaldo (pide confirmación)
 #
 # Qué partición es sale del perfil del equipo (arranque.raiz); otro equipo: EQUIPO=mi-equipo.
@@ -173,6 +176,13 @@ case "${1:-}" in
     en "mkdir -p $MD && mount -t ext4 $DATOS $MD && mkdir -p $MD/oxido && echo $2 > $MD/oxido/puerto-usb && sync && umount $MD" \
       || { echo "No se pudo dejar el pedido en el disco de datos." >&2; exit 1; }
     echo "En el próximo arranque de Óxido OS el puerto de diagnóstico queda: $2"
+    ;;
+  documentos)
+    case "${2:-}" in cerrado | preguntar | siempre) ;; *) echo "documentos <cerrado|preguntar|siempre>" >&2; exit 64 ;; esac
+    comprobar
+    en "mkdir -p $MD && mount -t ext4 $DATOS $MD && mkdir -p $MD/oxido && echo $2 > $MD/oxido/archivos-usb && sync && umount $MD" \
+      || { echo "No se pudo dejar el pedido en el disco de datos." >&2; exit 1; }
+    echo "En el próximo arranque de Óxido OS los documentos por USB quedan: $2"
     ;;
   restaurar)
     comprobar

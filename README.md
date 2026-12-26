@@ -16,6 +16,11 @@ corre de cinco maneras:
 Las apps (Ajustes, Notas, Terminal, Dibujo, Calculadora, Archivos, Monitor, Guía tablet,
 Música, Gestor de apps y, si está su código, PDFCraft) son las mismas en los cinco casos.
 
+Sin Android, además, la tablet se conecta a un computador por el cable USB de dos maneras, las
+dos hechas aquí y las dos cerradas mientras la persona no las abra: aparece en el administrador
+de archivos para **copiarle documentos**, y ofrece un **puerto de diagnóstico** para verla y
+manejarla con `adb`.
+
 | | |
 |---|---|
 | ![El escritorio](shots/escritorio.png) | ![Ajustes: acerca de la tablet](shots/ajustes.png) |
@@ -28,6 +33,10 @@ los píxeles en la tablet sin Android; `scripts/capturas.sh` las rehace cuando c
 
 Comprobado en la tablet real (SM-T510; el 25-12-2026 con LineageOS 21 de 32 bits, el 26 ya sin Android):
 
+- **Los documentos por USB** (26-12-2026): la tablet aparece en el administrador de archivos de
+  un PC con Linux y se le copian, sacan, renombran, mueven y borran archivos y carpetas; los
+  tres permisos (no compartir, preguntar, compartir siempre) y que bloqueada no muestre nada.
+  Ver «Los documentos por USB».
 - **El puerto de diagnóstico por USB** (26-12-2026): con Óxido OS como sistema, `adb` ve la
   tablet y la maneja con las órdenes propias de Óxido OS; incluye actualizar el programa del
   sistema sin pasar por la recuperación. La orden `recuperacion` de la Terminal también quedó
@@ -75,6 +84,11 @@ No comprobado:
   `adb reboot recovery` (está hecho y probado en el emulador, no en la tablet).
 - Del puerto de diagnóstico en la tablet: el modo «Preguntar cada vez» (en el emulador sí) y
   cerrar el puerto desde Ajustes.
+- De los documentos por USB: computadores con Windows o con macOS, y el administrador de
+  archivos de KDE; arrastrar en la ventana misma (se probó el motor que usan los de GNOME,
+  Cinnamon y XFCE, por línea de órdenes); desenchufar el cable a mitad de una copia; y elegir
+  el permiso tocando en Ajustes (se eligió por el puerto de diagnóstico; la pregunta en
+  pantalla sí se contestó tocando).
 - Con Óxido OS como sistema: que el rescate tras tres arranques fallidos funcione en la tablet
   (en el emulador sí), la carga de la batería con Óxido OS andando, y qué hace la tablet apagada
   al enchufarle el cargador.
@@ -355,6 +369,97 @@ PUERTO=1 scripts/emulador.sh correr
 adb connect 127.0.0.1:5557 && SERIE=127.0.0.1:5557 scripts/usb.sh estado
 ```
 
+## Los documentos por USB: la tablet en el administrador de archivos
+
+Con el cable puesto, la tablet aparece en el administrador de archivos del computador, como
+aparece un teléfono, y se le copian y sacan documentos arrastrando o con copiar y pegar. No hace
+falta ningún programa en el computador ni saber de `adb`.
+
+**Qué ve el computador:** la carpeta Documentos de la tablet, y nada más. Ni el sistema, ni sus
+ajustes, ni las otras carpetas. Es la misma carpeta que muestra la app Archivos (Tablet › home ›
+usuario › Documentos) y la que usa PDFCraft: lo que llega por el cable aparece ahí, con un aviso
+en pantalla («Llegó «contrato.pdf» a Documentos»), y lo que se guarda ahí se puede sacar.
+
+**Es otra puerta, distinta del puerto de diagnóstico, y también viene cerrada.** Se abre en
+Ajustes › Conexiones › Documentos por USB:
+
+- **No compartir**: la tablet no ofrece sus archivos por el cable.
+- **Preguntar cada vez**: al conectarse un computador, la tablet pregunta en pantalla si se le
+  muestran los documentos. Vale hasta que se desenchufa.
+- **Compartir siempre**: cualquier computador que se enchufe los ve.
+
+En los dos últimos la tablet tiene que estar **desbloqueada** en el momento en que el computador
+entra: enchufar una tablet bloqueada muestra un dispositivo vacío, y los documentos aparecen al
+desbloquearla. Una vez adentro, el computador sigue viéndolos aunque la pantalla se bloquee (si
+no, una copia larga se cortaría); mientras tanto la barra de estado dice «USB: un computador
+viendo tus documentos». Desde el puerto de diagnóstico es `adb shell compartir preguntar`, y
+desde la recuperación, `scripts/sistema.sh documentos preguntar`.
+
+Por qué así y no como un pendrive: un pendrive le entrega el disco entero al computador, que ve
+todo lo que hay en él y, mientras lo usa, la tablet no puede. Con el protocolo de los teléfonos
+(MTP) la tablet sigue siendo la dueña: el computador pide «muéstrame esta carpeta», «toma este
+archivo», y la tablet decide qué muestra. Además, el kernel de la SM-T510 ni siquiera trae la
+función de pendrive (lo dice `scripts/kernel.py`).
+
+Lo que se cuida, y está en las pruebas (`src/tests_archivos_usb.rs`, contra un computador de
+mentira que imita cómo viajan los paquetes USB):
+
+- **Nada sale de la carpeta compartida.** Los nombres que manda el computador se aceptan solo
+  si son un nombre suelto (sin `/` ni `..`), y nunca se sigue un enlace simbólico.
+- **Un archivo a medio llegar no aparece.** Se recibe en una carpeta aparte y se pone en su
+  lugar cuando llegó entero. Si se corta el cable o se cancela la copia, no queda nada.
+- **No se pisa lo que existe**, y el computador no puede llenar el disco: siempre queda una
+  reserva para el sistema.
+- **Los archivos no pasan por la memoria**: van por trozos del cable al disco. Copiar 40 MB no
+  le cambia la memoria al sistema.
+- **Lo que manda el computador no es de fiar.** Un dato mal formado se rechaza; y si aun así
+  algo fallara de forma imprevista, se anota y se sigue atendiendo, sin botar el sistema.
+
+Comprobado en la tablet real el 26-12-2026, desde un PC con Linux, con el motor de archivos que
+usan los administradores de GNOME, Cinnamon y XFCE (gvfs), manejado por línea de órdenes: la
+tablet aparece sola como «Oxido OS · SM T510»;
+bloqueada no muestra nada y al desbloquearla aparece Documentos; archivos de 0 bytes a 40 MB de
+ida y de vuelta con suma verificada, incluidos los tamaños que calzan justo en paquetes de USB
+(40 MB en 1,5 segundos, unos 25 MB por segundo); carpetas dentro de carpetas, nombres con
+tildes, espacios y otros alfabetos; renombrar, mover, reemplazar, borrar; guardar directo en la
+tablet y leer sin copiar; cancelar una copia a la mitad en los dos sentidos; un archivo que no
+cabe (se rechaza antes de empezar); los tres permisos, y la pregunta contestada con «Permitir»
+y con «No permitir». En la tablet: el aviso de llegada, la app Archivos mostrando lo copiado y
+un PDF abierto en PDFCraft desde ahí.
+
+Lo que costó, y conviene saber:
+
+- **El kernel de la SM-T510 se cuelga si se lee el dato del pedido de cancelar** mientras hay
+  una copia a medio recibir: el equipo entero se reinicia por el perro guardián, sin dejar
+  rastro en su registro. Costó cuatro reinicios dar con ello; lo mostró una bitácora grabada a
+  disco línea por línea. Óxido OS ya no lee ese dato: rechaza el pedido, toma nota de que el
+  computador quiso cancelar y deja la copia a medias cuando llega su orden siguiente. Queda
+  anotado en [kernel/sm-t510](kernel/sm-t510/README.md) como defecto por corregir.
+- **Un envío que calza justo en paquetes completos se cierra con un paquete vacío**, y el
+  computador no escucha la respuesta mientras no se lo reciban. Contestar sin leerlo deja a los
+  dos esperándose un minuto.
+
+Lo que le falta:
+
+- **Espacio.** Hoy caben unos 100 MB: los datos de Óxido OS viven en la partición chica que el
+  perfil de la SM-T510 le asigna (`cache`, 150 MB). La grande de la tablet (25 GB) sigue con el
+  formato que le dejó Android; usarla es cambiar `sin_android.particion_datos` y formatearla.
+- **Solo Documentos.** La carpeta de Música está al lado y se podría ofrecer igual (el código
+  admite varias carpetas; cada una sería un «almacenamiento» para el computador).
+- **Lo que cambia en la tablet mientras el computador mira** (un archivo borrado desde la app
+  Archivos) no se le avisa: lo ve al volver a entrar.
+- **Las fechas.** Se conservan si el computador las manda; el de Linux no las manda, y el
+  archivo queda con la hora en que llegó.
+- Al cancelar una copia que sale de la tablet, a veces la tablet se desenchufa y se enchufa
+  sola del cable (es la manera sana de soltar lo que quedó a medio mandar en este kernel).
+
+Por dentro: `src/directo/usb.rs` arma el dispositivo USB, que ahora puede llevar una o dos
+interfaces (los documentos y el puerto de diagnóstico; el computador las ve como un solo
+equipo). `src/directo/archivos_usb/mtp.rs` es el protocolo, sin nada de USB, y `mod.rs` lo
+conecta con el cable y con la regla de quién pasa. Si algo anda mal con el cable en otro
+equipo, dejar un archivo `depurar-archivos-usb` en su carpeta de datos enciende una bitácora
+(`archivos-usb.log`) que se graba línea por línea y sobrevive a una caída.
+
 ## El kernel
 
 Óxido OS corre sobre el kernel Linux que ya tiene cada equipo. La carpeta [`kernel/`](kernel/README.md)
@@ -380,8 +485,9 @@ src/plataforma/     el equipo real: batería, memoria, brillo, apps de Android (
 src/raster.rs       dibujante por software: triángulos de egui → píxeles, por baldosas
 src/directo/        sin Android: pantalla (pantalla.rs elige entre DRM/KMS —kms.rs—, el
                     framebuffer clásico e ION + DECON de Samsung), táctil (evdev), bucle
-                    principal, inicio.rs (ser el /init del sistema) y puerto/ (el puerto de
-                    diagnóstico: el protocolo de adb por USB)
+                    principal, inicio.rs (ser el /init del sistema), usb.rs (el equipo como
+                    dispositivo USB), puerto/ (el puerto de diagnóstico: el protocolo de adb)
+                    y archivos_usb/ (los documentos por USB: el protocolo MTP)
 android/            el manifiesto y la única clase Java (oculta las barras, responde a Rust)
 equipos/            un archivo por equipo (los leen el programa y los scripts)
 PORTAR.md           la guía para llevarlo a otro equipo

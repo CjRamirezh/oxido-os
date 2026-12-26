@@ -1,15 +1,29 @@
 //! Sistema de archivos virtual y terminal de Óxido OS.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 /// Árbol de archivos en memoria. `None` = carpeta, `Some(texto)` = archivo.
+///
+/// Una de sus carpetas puede estar de verdad en el disco (`real`): la de documentos, que es la
+/// misma que usan las apps y la que se le muestra a un computador por USB. Lo que se haga
+/// dentro de ella se hace sobre archivos de verdad.
 pub struct Vfs {
     pub nodes: BTreeMap<String, Option<String>>,
+    /// Dónde va en el árbol la carpeta real y dónde está en el disco.
+    pub real: Option<(String, PathBuf)>,
 }
 
+/// El archivo de texto más grande que se abre para leer o editar.
+const TEXTO_MAX: u64 = 1024 * 1024;
+
 impl Vfs {
+    pub fn vacio() -> Self {
+        Vfs { nodes: BTreeMap::new(), real: None }
+    }
+
     pub fn new() -> Self {
-        let mut v = Vfs { nodes: BTreeMap::new() };
+        let mut v = Vfs::vacio();
         for d in [
             "/",
             "/home",
@@ -103,26 +117,100 @@ impl Vfs {
         }
     }
 
+    /// Pone una carpeta del disco en un lugar del árbol. Lo que hubiera ahí en memoria (los
+    /// archivos de ejemplo, o lo que la persona guardó antes de que la carpeta fuera real) se
+    /// pasa al disco, sin pisar nada.
+    pub fn montar(&mut self, en: &str, carpeta: PathBuf) {
+        let _ = std::fs::create_dir_all(&carpeta);
+        let prefijo = format!("{en}/");
+        let adentro: Vec<(String, Option<String>)> = self.nodes.iter().filter(|(k, _)| k.starts_with(&prefijo)).map(|(k, v)| (k.clone(), v.clone())).collect();
+        self.real = Some((en.to_string(), carpeta));
+        for (ruta, contenido) in adentro {
+            self.nodes.remove(&ruta);
+            let Some(destino) = self.en_disco(&ruta) else { continue };
+            match contenido {
+                None => {
+                    let _ = std::fs::create_dir_all(&destino);
+                }
+                Some(texto) => {
+                    if let Some(padre) = destino.parent() {
+                        let _ = std::fs::create_dir_all(padre);
+                    }
+                    if std::fs::symlink_metadata(&destino).is_err() {
+                        let _ = std::fs::write(&destino, texto);
+                    }
+                }
+            }
+        }
+        self.nodes.insert(en.to_string(), None);
+    }
+
+    /// Si esta ruta del árbol cae dentro de la carpeta real, dónde está en el disco.
+    pub fn en_disco(&self, p: &str) -> Option<PathBuf> {
+        let (base, carpeta) = self.real.as_ref()?;
+        let resto = if p == base { "" } else { p.strip_prefix(base.as_str())?.strip_prefix('/')? };
+        let mut ruta = carpeta.clone();
+        for parte in resto.split('/').filter(|s| !s.is_empty()) {
+            if parte == "." || parte == ".." || parte.contains('\0') {
+                return None;
+            }
+            ruta.push(parte);
+        }
+        Some(ruta)
+    }
+
     pub fn exists(&self, p: &str) -> bool {
-        self.nodes.contains_key(p)
+        match self.en_disco(p) {
+            Some(ruta) => std::fs::symlink_metadata(ruta).is_ok_and(|m| m.is_dir() || m.is_file()),
+            None => self.nodes.contains_key(p),
+        }
     }
 
     pub fn is_dir(&self, p: &str) -> bool {
-        matches!(self.nodes.get(p), Some(None))
+        match self.en_disco(p) {
+            Some(ruta) => std::fs::symlink_metadata(ruta).is_ok_and(|m| m.is_dir()),
+            None => matches!(self.nodes.get(p), Some(None)),
+        }
     }
 
-    pub fn read(&self, p: &str) -> Option<&String> {
-        self.nodes.get(p).and_then(|n| n.as_ref())
+    /// El texto de un archivo. En la carpeta real, solo si es texto y no es enorme.
+    pub fn read(&self, p: &str) -> Option<String> {
+        match self.en_disco(p) {
+            Some(ruta) => {
+                let meta = std::fs::symlink_metadata(&ruta).ok()?;
+                if !meta.is_file() || meta.len() > TEXTO_MAX {
+                    return None;
+                }
+                String::from_utf8(std::fs::read(ruta).ok()?).ok()
+            }
+            None => self.nodes.get(p).and_then(|n| n.clone()),
+        }
+    }
+
+    /// Cuánto mide un archivo, en bytes.
+    pub fn size(&self, p: &str) -> Option<u64> {
+        match self.en_disco(p) {
+            Some(ruta) => std::fs::symlink_metadata(ruta).ok().filter(|m| m.is_file()).map(|m| m.len()),
+            None => self.nodes.get(p).and_then(|n| n.as_ref()).map(|t| t.len() as u64),
+        }
     }
 
     /// Hijos directos: carpetas primero, luego archivos.
     pub fn children(&self, dir: &str) -> Vec<(String, bool)> {
-        let mut out: Vec<(String, bool)> = self
-            .nodes
-            .iter()
-            .filter(|(k, _)| k.as_str() != "/" && Vfs::parent(k) == dir)
-            .map(|(k, v)| (k.clone(), v.is_none()))
-            .collect();
+        let mut out: Vec<(String, bool)> = match self.en_disco(dir) {
+            Some(ruta) => std::fs::read_dir(ruta)
+                .map(|rd| {
+                    rd.flatten()
+                        .filter_map(|e| {
+                            let tipo = e.file_type().ok()?;
+                            let nombre = e.file_name().into_string().ok()?;
+                            (tipo.is_dir() || tipo.is_file()).then(|| (format!("{}/{nombre}", dir.trim_end_matches('/')), tipo.is_dir()))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            None => self.nodes.iter().filter(|(k, _)| k.as_str() != "/" && Vfs::parent(k) == dir).map(|(k, v)| (k.clone(), v.is_none())).collect(),
+        };
         out.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.to_lowercase().cmp(&b.0.to_lowercase())));
         out
     }
@@ -134,8 +222,13 @@ impl Vfs {
         if !self.is_dir(&Vfs::parent(p)) {
             return Err(format!("{}: no existe la carpeta", Vfs::parent(p)));
         }
-        self.nodes.insert(p.to_string(), Some(content.to_string()));
-        Ok(())
+        match self.en_disco(p) {
+            Some(ruta) => std::fs::write(ruta, content).map_err(|e| format!("{p}: {e}")),
+            None => {
+                self.nodes.insert(p.to_string(), Some(content.to_string()));
+                Ok(())
+            }
+        }
     }
 
     pub fn mkdir(&mut self, p: &str) -> Result<(), String> {
@@ -145,16 +238,26 @@ impl Vfs {
         if !self.is_dir(&Vfs::parent(p)) {
             return Err(format!("{}: no existe la carpeta", Vfs::parent(p)));
         }
-        self.nodes.insert(p.to_string(), None);
-        Ok(())
+        match self.en_disco(p) {
+            Some(ruta) => std::fs::create_dir(ruta).map_err(|e| format!("{p}: {e}")),
+            None => {
+                self.nodes.insert(p.to_string(), None);
+                Ok(())
+            }
+        }
     }
 
     pub fn remove(&mut self, p: &str) -> Result<(), String> {
-        if p == "/" || p == "/sistema" || p == "/home" || p == "/home/usuario" {
+        let es_la_real = self.real.as_ref().is_some_and(|(base, _)| base == p);
+        if p == "/" || p == "/sistema" || p == "/home" || p == "/home/usuario" || es_la_real {
             return Err(format!("{p}: protegido por el sistema"));
         }
         if !self.exists(p) {
             return Err(format!("{p}: no existe"));
+        }
+        if let Some(ruta) = self.en_disco(p) {
+            let borrado = if self.is_dir(p) { std::fs::remove_dir_all(ruta) } else { std::fs::remove_file(ruta) };
+            return borrado.map_err(|e| format!("{p}: {e}"));
         }
         let prefix = format!("{p}/");
         self.nodes.retain(|k, _| k != p && !k.starts_with(&prefix));
@@ -339,6 +442,7 @@ impl Terminal {
                     let p = Vfs::resolve(&self.cwd, a);
                     match fs.read(&p) {
                         Some(t) => out.extend(t.lines().map(|l| l.to_string())),
+                        None if fs.size(&p).is_some() => out.push(format!("cat: {p}: no es un archivo de texto ({})", crate::tamano_legible(fs.size(&p).unwrap_or(0)))),
                         None => out.push(format!("cat: {p}: no es un archivo")),
                     }
                 }
