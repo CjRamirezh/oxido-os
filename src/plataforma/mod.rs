@@ -96,6 +96,48 @@ pub fn version_del_kernel() -> String {
     leida.unwrap_or_else(|| if del_perfil.is_empty() { "Linux".to_string() } else { del_perfil.clone() })
 }
 
+/// A quién se le abre el puerto de diagnóstico (USB): la puerta por la que un PC puede ver y
+/// manejar Óxido OS. Viene cerrada.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum PermisoUsb {
+    /// A nadie: el equipo ni siquiera se anuncia por el cable.
+    #[default]
+    Cerrado,
+    /// A quien la persona acepte en la pantalla del equipo, cada vez que un PC se conecta.
+    Preguntar,
+    /// A cualquier PC que se enchufe (para desarrollar).
+    Siempre,
+}
+
+impl PermisoUsb {
+    pub const TODOS: [PermisoUsb; 3] = [PermisoUsb::Cerrado, PermisoUsb::Preguntar, PermisoUsb::Siempre];
+
+    pub fn nombre(self) -> &'static str {
+        match self {
+            PermisoUsb::Cerrado => "cerrado",
+            PermisoUsb::Preguntar => "preguntar",
+            PermisoUsb::Siempre => "siempre",
+        }
+    }
+
+    pub fn desde(texto: &str) -> Option<PermisoUsb> {
+        PermisoUsb::TODOS.into_iter().find(|p| p.nombre() == texto.trim())
+    }
+}
+
+/// Lo que la interfaz sabe del puerto de diagnóstico. Lo atiende el modo directo.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PuertoUsb {
+    /// ¿Existe el puerto en esta forma de correr? (Solo cuando Óxido OS corre sin Android.)
+    pub disponible: bool,
+    pub permiso: PermisoUsb,
+    /// Hay un PC conectado y aceptado.
+    pub conectado: bool,
+    /// Un PC pide pasar: hay que preguntarle a la persona. La respuesta va en `respuesta`.
+    pub pregunta: bool,
+    pub respuesta: Option<bool>,
+}
+
 /// Lo que el equipo real informa en un momento dado. `None` = no se sabe (se simula).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Lectura {

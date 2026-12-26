@@ -12,6 +12,9 @@
 #                                es la pantalla que deja puesta el arranque, sin controlador propio
 #   PANTALLA=auto|kms|framebuffer   por cuál camino llega Óxido OS a la pantalla (por defecto auto)
 #   BARRAS=1                     mostrar solo las barras de colores (para revisar el orden de colores)
+#   PUERTO=1                     abre el puerto de diagnóstico en un puerto serie del emulador, que
+#                                queda en 127.0.0.1:5557 (PUERTO_TCP) para hablarle con adb:
+#                                adb connect 127.0.0.1:5557 && adb -s 127.0.0.1:5557 shell estado
 #   RAIZ=disco                   en vez de un disco de inicio en memoria, el kernel monta un disco
 #                                como raíz (solo lectura) y arranca Óxido OS desde ahí: así queda
 #                                un equipo con Óxido OS instalado como su sistema (scripts/sistema.sh)
@@ -106,12 +109,19 @@ lanzar() {
   if [ "${RAIZ:-}" = disco ]; then
     [ -f "$DISCO_RAIZ" ] || disco_raiz
     # El disco de datos es el primero (vda); la raíz, el segundo (vdb).
-    ARRANQUE=(-drive "file=$DISCO_RAIZ,format=raw,if=virtio,readonly=on")
+    ARRANQUE=(-drive "file=$DISCO_RAIZ,format=raw,if=virtio")
     # Como en la tablet: el kernel no monta /dev por su cuenta (devtmpfs.mount=0) ni le abre al
     # programa una consola (console=ram no existe; lo que el kernel anota sale igual por el
     # puerto serie con earlyprintk). El programa parte con lo que haya en el disco y nada más.
     KERNEL_EXTRA="$KERNEL_EXTRA root=/dev/vdb ro rootwait init=/init devtmpfs.mount=0"
     CONSOLA="console=ram earlyprintk=serial,ttyS0,115200,keep"
+  fi
+  # El puerto de diagnóstico: el segundo puerto serie del emulador, que desde el PC se alcanza
+  # solo por la propia máquina (127.0.0.1).
+  local SERIE_DEL_PUERTO=()
+  if [ -n "${PUERTO:-}" ]; then
+    SERIE_DEL_PUERTO=(-serial "tcp:127.0.0.1:${PUERTO_TCP:-5557},server=on,wait=off")
+    KERNEL_EXTRA="$KERNEL_EXTRA oxido.puerto=/dev/ttyS1"
   fi
   [ -z "${PANTALLA:-}" ] || KERNEL_EXTRA="$KERNEL_EXTRA oxido.pantalla=$PANTALLA"
   [ -z "${BARRAS:-}" ] || KERNEL_EXTRA="$KERNEL_EXTRA oxido.barras=$BARRAS"
@@ -121,7 +131,7 @@ lanzar() {
     -append "$CONSOLA loglevel=5 printk.devkmsg=on oxido.densidad=$DENSIDAD $KERNEL_EXTRA ${EXTRA:-}" \
     -vga none "${VIDEO[@]}" -device virtio-tablet-pci \
     -drive "file=$DISCO_DATOS,format=raw,if=virtio" "${ARRANQUE[@]}" \
-    "$@"
+    "$@" "${SERIE_DEL_PUERTO[@]}"
 }
 
 case "${1:-}" in

@@ -283,6 +283,55 @@ no vuelva a pasar inadvertido.
 En la tablet de referencia quedó así desde el 26-12-2026: `system` con Óxido OS, la recuperación
 con TWRP, la partición de arranque sin cambios, y Android respaldado en el PC.
 
+## El puerto de diagnóstico: manejar el equipo por USB
+
+Sin Android no hay adb: un equipo corriendo Óxido OS se ve desde el PC igual que uno apagado. El
+puerto de diagnóstico lo resuelve. Óxido OS se presenta por el cable como un dispositivo que la
+herramienta `adb` reconoce, y habla su protocolo él mismo, sin Android ni TWRP. No es un
+intérprete de Unix: entiende sus propias órdenes y nada más.
+
+| Para | Orden |
+|---|---|
+| Saber cómo está | `adb shell estado` |
+| Leer lo que anotó el sistema, o el kernel | `adb shell registro` · `adb shell kernel` |
+| Ver la pantalla | `adb exec-out captura > foto.png` |
+| Tocarla | `adb shell tocar 600 960` · `adb shell deslizar 600 1500 600 400` |
+| Escribir | `adb shell texto hola` · `adb shell intro` |
+| Abrir una app, volver al inicio, bloquear | `adb shell abrir terminal` · `inicio` · `atras` · `bloquear` |
+| Copiar archivos de su carpeta de datos | `scripts/usb.sh llevar a.txt` · `scripts/usb.sh traer registro.txt` |
+| Cambiar el programa del sistema | `scripts/usb.sh actualizar` |
+| Reiniciar | `adb reboot` · `adb reboot recovery` |
+
+`adb shell ayuda` las lista todas, y `scripts/usb.sh` envuelve las más usadas y verifica las
+copias. Los puntos de `tocar` y `deslizar` son píxeles de la captura. Cada orden devuelve su
+código de salida (0 = resultó), así que sirven en scripts.
+
+**Es una puerta, y viene cerrada.** Un PC conectado puede ver la pantalla, manejar el equipo,
+leer y cambiar sus datos y hasta reemplazar el programa del sistema. Por eso se abre en el
+equipo, en Ajustes › Conexiones, y tiene tres posiciones:
+
+- **Cerrado**: el equipo ni siquiera se anuncia por el cable.
+- **Preguntar cada vez**: `adb` lo ve como «unauthorized» hasta que la persona acepta en la
+  pantalla del equipo. No se recuerdan los PC aceptados: pregunta en cada conexión.
+- **Siempre abierto**: para desarrollar.
+
+Mientras hay un PC conectado, la barra de estado y la pantalla de bloqueo lo dicen.
+
+Lo que no hace: `adb push` y `adb pull` (para copiar están `llevar` y `traer`), `adb logcat`,
+`adb install`, ni una sesión interactiva (`adb shell` a secas). Y vive dentro de Óxido OS: si el
+sistema no llega a arrancar, no hay puerto; para eso sigue estando la recuperación.
+
+Por dentro: el kernel ofrece la parte «dispositivo» de USB (FunctionFS, lo mismo que usan
+Android y TWRP). `src/directo/puerto/canal.rs` describe una interfaz ADB con dos tuberías,
+`adb.rs` habla el protocolo y `ordenes.rs` tiene las órdenes. Un hilo aparte atiende al PC; lo
+que necesita la pantalla se lo pide al bucle principal entre un fotograma y otro. En el
+emulador va por un puerto serie:
+
+```sh
+PUERTO=1 scripts/emulador.sh correr
+adb connect 127.0.0.1:5557 && SERIE=127.0.0.1:5557 scripts/usb.sh estado
+```
+
 ## Cómo está hecho
 
 ```
@@ -294,7 +343,8 @@ src/plataforma/     el equipo real: batería, memoria, brillo, apps de Android (
 src/raster.rs       dibujante por software: triángulos de egui → píxeles, por baldosas
 src/directo/        sin Android: pantalla (pantalla.rs elige entre DRM/KMS —kms.rs—, el
                     framebuffer clásico e ION + DECON de Samsung), táctil (evdev), bucle
-                    principal e inicio.rs (ser el /init del sistema)
+                    principal, inicio.rs (ser el /init del sistema) y puerto/ (el puerto de
+                    diagnóstico: el protocolo de adb por USB)
 android/            el manifiesto y la única clase Java (oculta las barras, responde a Rust)
 equipos/            un archivo por equipo (los leen el programa y los scripts)
 PORTAR.md           la guía para llevarlo a otro equipo

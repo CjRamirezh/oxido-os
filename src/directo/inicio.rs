@@ -312,6 +312,36 @@ pub fn recordar_datos(datos: &Path) {
     let _ = DATOS_DE_ESTE_ARRANQUE.set(datos.to_path_buf());
 }
 
+/// Reemplaza el programa del sistema (`/init`) por uno nuevo, cuando Óxido OS es el sistema
+/// instalado del equipo. La raíz está montada de solo lectura: se abre para escribir solo lo
+/// que dura el cambio. El programa que está corriendo queda como `/init.anterior`.
+pub fn reemplazar_programa(programa: &[u8]) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let raiz = CString::new("/")?;
+    let remontar = |banderas: libc::c_ulong| -> std::io::Result<()> {
+        if unsafe { libc::mount(std::ptr::null(), raiz.as_ptr(), std::ptr::null(), libc::MS_REMOUNT | banderas, std::ptr::null()) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    };
+    remontar(0)?;
+    let cambio = (|| -> std::io::Result<()> {
+        let mut nuevo = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o755).open("/init.nuevo")?;
+        nuevo.write_all(programa)?;
+        nuevo.sync_all()?;
+        drop(nuevo);
+        let _ = std::fs::remove_file("/init.anterior");
+        std::fs::hard_link("/init", "/init.anterior")?;
+        // El cambio de nombre es de una vez: o queda el viejo o queda el nuevo, nunca a medias.
+        std::fs::rename("/init.nuevo", "/init")?;
+        std::fs::File::open("/")?.sync_all()
+    })();
+    unsafe { libc::sync() };
+    // Pase lo que pase, la raíz vuelve a quedar de solo lectura.
+    let cierre = remontar(libc::MS_RDONLY);
+    cambio.and(cierre)
+}
+
 /// Cómo termina el sistema.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Final {

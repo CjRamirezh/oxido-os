@@ -348,9 +348,10 @@ pub fn abrir_todos() -> Vec<Dispositivo> {
     lista
 }
 
-/// Espera hasta que algún dispositivo tenga algo o pase `espera_ms`.
-pub fn esperar(dispositivos: &[Dispositivo], espera_ms: i32) {
-    let mut fds: Vec<libc::pollfd> = dispositivos.iter().map(|d| libc::pollfd { fd: d.fd(), events: libc::POLLIN, revents: 0 }).collect();
+/// Espera hasta que algún dispositivo tenga algo o pase `espera_ms`. `ademas` es otro
+/// descriptor por el que también se despierta (el aviso del puerto de diagnóstico).
+pub fn esperar(dispositivos: &[Dispositivo], espera_ms: i32, ademas: Option<i32>) {
+    let mut fds: Vec<libc::pollfd> = dispositivos.iter().map(|d| d.fd()).chain(ademas).map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 }).collect();
     if fds.is_empty() {
         std::thread::sleep(std::time::Duration::from_millis(espera_ms.max(0) as u64));
         return;

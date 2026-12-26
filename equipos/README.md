@@ -52,6 +52,7 @@ reconoce el equipo solo, con las señas de `deteccion`; se le puede imponer uno 
 | `sin_android.pantalla` | Camino de pantalla sin Android: `kms` (DRM/KMS, el de los kernels actuales), `framebuffer` (el clásico de Linux), `decon` (Samsung Exynos) o `auto` (decidir según lo que ofrezca el kernel). |
 | `sin_android.particion_datos` | Nombre de la partición donde Óxido OS guarda sus datos al arrancar solo. |
 | `sin_android.tactil_de_pruebas` | Dispositivo táctil al que los scripts de prueba inyectan toques. |
+| `sin_android.usb` | Números de fabricante y producto con que el equipo se presenta por USB en el puerto de diagnóstico (`04e8:685d`). Conviene usar los que ya usa su recuperación: el PC ya les da permiso. Si falta, van los genéricos `18d1:4ee7`. |
 | `android.abi` | Para qué arquitectura se compila la app de Android (`armeabi-v7a`, `arm64-v8a`, `x86_64`). |
 | `arranque.particion` | Partición donde va la imagen de Óxido OS. |
 | `arranque.cabecera` | Versión de la cabecera de su imagen de arranque de Android. |

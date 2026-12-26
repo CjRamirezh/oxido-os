@@ -8,6 +8,7 @@
 pub mod inicio;
 pub mod kms;
 pub mod pantalla;
+pub mod puerto;
 pub mod tactil;
 
 use crate::plataforma::{registrar, Actividad, Equipo, Lectura, Proceso, Puente};
@@ -38,6 +39,9 @@ pub struct Opciones {
     pub pantalla: Option<crate::perfil::CaminoDePantalla>,
     /// Con DRM/KMS: formato de píxel a probar primero (para un equipo que muestre los colores cambiados).
     pub formato: Option<String>,
+    /// El puerto de diagnóstico: «usb» o un puerto serie (`/dev/ttyS1`). `None` = por USB cuando
+    /// Óxido OS es el primer programa del equipo, y ninguno si no.
+    pub puerto: Option<String>,
     /// App que se abre al empezar (salta el arranque y el bloqueo).
     pub abrir: Option<AppId>,
     /// Solo mostrar barras de colores (para comprobar la pantalla) y salir.
@@ -72,6 +76,7 @@ impl Default for Opciones {
             fb: None,
             pantalla: None,
             formato: None,
+            puerto: None,
             abrir: None,
             prueba_pantalla: false,
             info: false,
@@ -130,6 +135,7 @@ impl Opciones {
                     kms::formatos_en_orden(Some(&v))?;
                     o.formato = Some(v);
                 }
+                "--puerto" => o.puerto = Some(valor(&mut i)?),
                 "--abrir" => {
                     let v = valor(&mut i)?;
                     o.abrir = Some(AppId::from_name(&v).ok_or_else(|| format!("no existe la app '{v}'"))?);
@@ -170,6 +176,9 @@ pub const AYUDA: &str = "Óxido OS directo sobre el kernel Linux (sin Android)
   --fb <ruta>           qué pantalla usar: /dev/fb0, /dev/dri/card0… (por defecto la busca)
   --formato <nombre>    con DRM/KMS, formato de píxel a probar primero: XRGB8888, XBGR8888,
                         ARGB8888 o ABGR8888 (si los colores salen cambiados)
+  --puerto <usb|ruta>   abrir el puerto de diagnóstico (para manejar el equipo con adb) por USB o
+                        por un puerto serie como /dev/ttyS1. Sin esto, solo por USB y solo cuando
+                        Óxido OS es el primer programa del equipo; lo abre la persona en Ajustes
   --prueba-pantalla     mostrar barras de colores y salir
   --zona <nombre>       zona horaria, p. ej. America/Santiago (se recuerda para la próxima vez)
   --info                decir qué pantalla y entradas hay, y salir
@@ -316,6 +325,12 @@ impl Traductor {
     pub fn traducir(&mut self, aviso: Aviso, eventos: &mut Vec<Event>) {
         let Aviso::Dedo { id, fase, x, y } = aviso else { return };
         let pos = self.punto(x, y);
+        self.dedo_en(id, fase, pos, eventos);
+    }
+
+    /// Un dedo en un punto de lo dibujado (en puntos, ya con el giro aplicado). Así llegan los
+    /// toques del puerto de diagnóstico, que se dan sobre la captura de pantalla.
+    pub fn dedo_en(&mut self, id: u64, fase: Fase, pos: Pos2, eventos: &mut Vec<Event>) {
         let phase = match fase {
             Fase::Toca => TouchPhase::Start,
             Fase::Mueve => TouchPhase::Move,
@@ -430,6 +445,194 @@ fn patron(l: &mut Lienzo) {
     }
 }
 
+/// Los toques pedidos por el puerto de diagnóstico, repartidos en el tiempo como los de un dedo
+/// de verdad: apoyar, moverse y levantar ocurren en fotogramas distintos.
+#[derive(Default)]
+pub struct DedoRemoto {
+    pasos: std::collections::VecDeque<(Instant, Fase, Pos2)>,
+}
+
+impl DedoRemoto {
+    /// El momento en que puede empezar un gesto nuevo: ahora, o cuando termine el que está en curso.
+    fn desde(&self) -> Instant {
+        let ahora = Instant::now();
+        self.pasos.back().map(|(t, _, _)| *t + Duration::from_millis(40)).filter(|t| *t > ahora).unwrap_or(ahora)
+    }
+
+    pub fn tocar(&mut self, punto: Pos2) {
+        let t = self.desde();
+        self.pasos.push_back((t, Fase::Toca, punto));
+        self.pasos.push_back((t + Duration::from_millis(70), Fase::Suelta, punto));
+    }
+
+    pub fn deslizar(&mut self, de: Pos2, a: Pos2, ms: u64) {
+        let t = self.desde();
+        let tramos = (ms / 16).clamp(2, 120);
+        self.pasos.push_back((t, Fase::Toca, de));
+        for i in 1..=tramos {
+            let f = i as f32 / tramos as f32;
+            self.pasos.push_back((t + Duration::from_millis(ms * i / tramos), Fase::Mueve, de + (a - de) * f));
+        }
+        self.pasos.push_back((t + Duration::from_millis(ms + 30), Fase::Suelta, a));
+    }
+
+    /// Entrega los pasos a los que ya les llegó la hora. Apoyar y levantar nunca van en el
+    /// mismo fotograma: el sistema tiene que alcanzar a ver el dedo puesto.
+    pub fn vencidos(&mut self, traductor: &mut Traductor, eventos: &mut Vec<Event>) {
+        let ahora = Instant::now();
+        while let Some((t, fase, punto)) = self.pasos.front().copied() {
+            if t > ahora {
+                break;
+            }
+            self.pasos.pop_front();
+            traductor.dedo_en(DEDO_REMOTO, fase, punto, eventos);
+            if fase != Fase::Mueve {
+                break;
+            }
+        }
+    }
+
+    /// Cuánto falta para el próximo paso (`None` = no hay gesto en curso).
+    pub fn proximo(&self) -> Option<Duration> {
+        self.pasos.front().map(|(t, _, _)| t.saturating_duration_since(Instant::now()))
+    }
+
+    pub fn en_curso(&self) -> usize {
+        self.pasos.len()
+    }
+}
+
+/// El número con que se distingue el dedo del puerto de diagnóstico de los del panel.
+const DEDO_REMOTO: u64 = 9000;
+
+/// La imagen como PNG en memoria (para mandarla por el puerto de diagnóstico).
+pub fn png_en_memoria(lienzo: &Lienzo) -> Result<Vec<u8>, String> {
+    use image::ImageEncoder;
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(&lienzo.rgba(), lienzo.ancho as u32, lienzo.alto as u32, image::ExtendedColorType::Rgba8)
+        .map_err(|e| e.to_string())?;
+    Ok(png)
+}
+
+/// Una orden del puerto de diagnóstico que necesita al sistema: mirar cómo está, ver su
+/// pantalla o manejarlo. Los puntos van en píxeles de la captura.
+#[allow(clippy::too_many_arguments)]
+pub fn orden_del_sistema(orden: &str, os: &mut OsApp, motor: &Motor, dedo: &mut DedoRemoto, eventos: &mut Vec<Event>, dormida: bool, giro: Giro, ahora: f64) -> puerto::adb::Respuesta {
+    use puerto::adb::Respuesta;
+    let argumento = puerto::ordenes::resto(orden);
+    let numeros: Vec<f32> = argumento.split_whitespace().filter_map(|t| t.parse().ok()).collect();
+    let (ancho, alto) = (motor.lienzo.ancho as f32, motor.lienzo.alto as f32);
+    // De píxeles de la captura a puntos del sistema.
+    let punto = |x: f32, y: f32| pos2(x.clamp(0.0, ancho - 1.0) / motor.densidad, y.clamp(0.0, alto - 1.0) / motor.densidad);
+    let hecho = |texto: &str| Respuesta::bien(format!("{texto}\n"));
+    match puerto::ordenes::verbo(orden) {
+        "estado" => {
+            let equipo = crate::perfil::actual();
+            let fase = match os.phase {
+                Phase::Boot(_) => "arrancando",
+                Phase::Lock => "bloqueado",
+                Phase::Desktop => "en uso",
+            };
+            let abiertas: Vec<&str> = os.open.iter().map(|a| a.name()).collect();
+            let grados = match giro {
+                Giro::Normal => 0,
+                Giro::Derecha => 90,
+                Giro::Invertido => 180,
+                Giro::Izquierda => 270,
+            };
+            Respuesta::bien(format!(
+                "sistema: Óxido OS 0.2 · {} (perfil «{}») · {}\n\
+                 fase: {fase}\n\
+                 app en pantalla: {}\n\
+                 apps abiertas: {}\n\
+                 pantalla: {}×{} píxeles · giro {grados}° · densidad {} · {}\n\
+                 batería: {:.0} %{}\n\
+                 memoria: {} de {} MiB\n\
+                 encendido: {}\n\
+                 puerto de diagnóstico: {}\n",
+                equipo.linea_modelo(),
+                equipo.id,
+                os.equipo.origen(),
+                os.current.map(|a| a.name()).unwrap_or("ninguna (escritorio)"),
+                if abiertas.is_empty() { "ninguna".to_string() } else { abiertas.join(", ") },
+                motor.lienzo.ancho,
+                motor.lienzo.alto,
+                motor.densidad,
+                if dormida { "dormida" } else { "despierta" },
+                os.battery,
+                if os.charging { " (cargando)" } else { "" },
+                os.mem_used(),
+                os.mem_total(),
+                crate::shell::fmt_uptime(ahora - os.boot_time),
+                os.puerto.permiso.nombre(),
+            ))
+        }
+        "captura" => match png_en_memoria(&motor.lienzo) {
+            Ok(png) => Respuesta::bien(png),
+            Err(e) => Respuesta::mal(format!("no se pudo armar la captura: {e}")),
+        },
+        _ if dormida => Respuesta::mal("la pantalla está dormida: primero «despertar»"),
+        "tocar" if numeros.len() == 2 => {
+            dedo.tocar(punto(numeros[0], numeros[1]));
+            hecho("toque")
+        }
+        "deslizar" if numeros.len() >= 4 => {
+            let ms = numeros.get(4).map(|m| m.clamp(50.0, 5000.0) as u64).unwrap_or(300);
+            dedo.deslizar(punto(numeros[0], numeros[1]), punto(numeros[2], numeros[3]), ms);
+            hecho("deslizado")
+        }
+        "tocar" | "deslizar" => Respuesta::mal("tocar x y · deslizar x1 y1 x2 y2 [ms] (en píxeles de la captura)"),
+        "texto" if !argumento.is_empty() => {
+            eventos.push(Event::Text(argumento.to_string()));
+            hecho("escrito")
+        }
+        "intro" => {
+            for pressed in [true, false] {
+                eventos.push(Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Default::default() });
+            }
+            hecho("intro")
+        }
+        "tecla" => match argumento {
+            "subir" | "bajar" => {
+                os.boton_de_volumen(argumento == "subir", ahora);
+                hecho("volumen")
+            }
+            _ => Respuesta::mal("tecla encendido|subir|bajar"),
+        },
+        "abrir" => match AppId::from_name(argumento) {
+            Some(app) => {
+                os.phase = Phase::Desktop;
+                os.open_app(app);
+                hecho(&format!("abierta: {}", app.name()))
+            }
+            None => Respuesta::mal(format!("no existe la app «{argumento}»")),
+        },
+        "inicio" => {
+            os.phase = Phase::Desktop;
+            os.ir_al_escritorio();
+            hecho("escritorio")
+        }
+        "atras" => {
+            os.atras();
+            hecho("atrás")
+        }
+        "bloquear" => {
+            os.phase = Phase::Lock;
+            hecho("bloqueado")
+        }
+        "desbloquear" => {
+            os.phase = Phase::Desktop;
+            hecho("desbloqueado")
+        }
+        "dormir" | "girar" => {
+            os.pedidos.push(puerto::ordenes::verbo(orden).to_string());
+            hecho("hecho")
+        }
+        otra => Respuesta::mal(format!("orden desconocida: {otra}")),
+    }
+}
+
 /// Punto de entrada del sistema directo. Devuelve el código de salida del programa.
 pub fn principal(mut o: Opciones) -> i32 {
     crate::plataforma::registrar_fallos();
@@ -471,6 +674,7 @@ pub fn principal(mut o: Opciones) -> i32 {
                     Err(e) => registrar(&e),
                 },
                 "barras" => o.prueba_pantalla = valor != "0",
+                "puerto" => o.puerto = Some(valor),
                 "abrir" => o.abrir = AppId::from_name(&valor),
                 "zona" => o.zona = Some(valor),
                 _ => registrar(&format!("opción del kernel desconocida: oxido.{nombre}")),
@@ -631,6 +835,48 @@ pub fn principal(mut o: Opciones) -> i32 {
     let (mut vol_mas, mut vol_menos) = (false, false);
     let mut ambos_desde: Option<Instant> = None;
     let mut espera = Duration::ZERO;
+
+    // El puerto de diagnóstico. Por USB solo se ofrece cuando Óxido OS es el primer programa
+    // del equipo (si no, el USB es de Android o de la recuperación); por un puerto serie,
+    // cuando se pide. Viene cerrado: lo abre la persona en Ajustes.
+    let via = match o.puerto.as_deref() {
+        Some("usb") => true,
+        Some(_) => true,
+        None => o.inicio && inicio::somos_init() && puerto::canal::controlador().is_some(),
+    }
+    .then(|| match o.puerto.as_deref() {
+        Some(ruta) if ruta != "usb" => puerto::Via::Serie(ruta.to_string()),
+        _ => {
+            let equipo = crate::perfil::actual();
+            let (vendedor, modelo) = equipo.sin_android.numeros_usb();
+            let o_sino = |t: &str, reserva: &str| if t.is_empty() { reserva.to_string() } else { t.to_string() };
+            puerto::Via::Usb(puerto::canal::IdentidadUsb {
+                fabricante: o_sino(&equipo.fabricante, "Oxido OS"),
+                producto: format!("Oxido OS · {}", o_sino(&equipo.modelo, &equipo.nombre)),
+                serie: format!("oxido-{}", equipo.id),
+                vendedor,
+                modelo,
+            })
+        }
+    });
+    // Pedirlo a mano por un puerto serie (el emulador) es abrirlo para esa corrida, salvo
+    // que ya se haya elegido otra cosa.
+    if o.puerto.as_deref().is_some_and(|p| p != "usb") && os.puerto.permiso == crate::plataforma::PermisoUsb::Cerrado {
+        os.puerto.permiso = crate::plataforma::PermisoUsb::Siempre;
+    }
+    // Un pedido dejado en el disco de datos (desde la recuperación) fija el permiso una vez.
+    let pedido_de_permiso = o.datos.join("puerto-usb");
+    if let Some(p) = std::fs::read_to_string(&pedido_de_permiso).ok().and_then(|t| crate::plataforma::PermisoUsb::desde(&t)) {
+        registrar(&format!("puerto de diagnóstico: permiso fijado desde fuera: {}", p.nombre()));
+        os.puerto.permiso = p;
+        os.guardar_ahora();
+    }
+    let _ = std::fs::remove_file(&pedido_de_permiso);
+    os.puerto.disponible = via.is_some();
+    let puerto = via.map(|v| puerto::Puerto::abrir(v, o.datos.clone(), os.puerto.permiso));
+    let mut dedo_remoto = DedoRemoto::default();
+    // Un PC espera que la persona conteste en pantalla si lo deja pasar.
+    let mut permiso_en_espera: Option<(std::sync::mpsc::Sender<puerto::adb::Respuesta>, Instant)> = None;
     let (mut t_pintar, mut t_mostrar, mut n_medidos) = (0.0f64, 0.0f64, 0u32);
     let mut ultimo_informe = Instant::now();
     // El arranque se da por bueno cuando el sistema lleva un rato funcionando (ver `inicio`).
@@ -645,7 +891,7 @@ pub fn principal(mut o: Opciones) -> i32 {
         let tope = if o.control.is_some() { 250 } else { 1000 };
         let ms = espera.as_millis().min(tope) as i32;
         if ms > 0 {
-            tactil::esperar(&entradas, ms);
+            tactil::esperar(&entradas, ms, puerto.as_ref().map(|p| p.aviso));
         }
         let ahora = inicio.elapsed().as_secs_f64();
         if o.segundos.is_some_and(|s| ahora >= s) {
@@ -682,6 +928,9 @@ pub fn principal(mut o: Opciones) -> i32 {
             d.leer(&mut avisos);
         }
         let mut eventos = Vec::new();
+        if !dormida {
+            dedo_remoto.vencidos(&mut traductor, &mut eventos);
+        }
         let mut girar = false;
         let mut despertar = false;
         let mut dormir = false;
@@ -739,6 +988,66 @@ pub fn principal(mut o: Opciones) -> i32 {
             if c.join("girar").exists() {
                 let _ = std::fs::remove_file(c.join("girar"));
                 girar = true;
+            }
+        }
+        if let Some(p) = &puerto {
+            p.vaciar_aviso();
+            p.fijar_permiso(os.puerto.permiso);
+            os.puerto.conectado = p.conectado();
+            while let Ok(pedido) = p.pedidos.try_recv() {
+                let texto = pedido.texto.as_str();
+                let respuesta = match puerto::ordenes::verbo(texto) {
+                    // Un PC pide pasar: se le pregunta a la persona (y se despierta la pantalla).
+                    "permiso" => {
+                        if let (None, Some(tx)) = (&permiso_en_espera, pedido.respuesta) {
+                            os.puerto.pregunta = true;
+                            os.puerto.respuesta = None;
+                            permiso_en_espera = Some((tx, Instant::now()));
+                            if dormida {
+                                dormida = false;
+                                despertar = true;
+                            }
+                        }
+                        continue;
+                    }
+                    // Lo que el puerto dejó pedido para después de contestar: lo atiende el
+                    // mismo camino que el panel rápido.
+                    "reiniciar" | "apagar" | "recuperacion" if pedido.respuesta.is_none() => {
+                        os.pedidos.push(texto.to_string());
+                        continue;
+                    }
+                    "despertar" => {
+                        if dormida {
+                            dormida = false;
+                            despertar = true;
+                        }
+                        puerto::adb::Respuesta::bien("despierta\n")
+                    }
+                    "tecla" if puerto::ordenes::resto(texto) == "encendido" => {
+                        dormida = !dormida;
+                        if dormida {
+                            dormir = true;
+                        } else {
+                            despertar = true;
+                        }
+                        puerto::adb::Respuesta::bien(if dormida { "pantalla apagada\n" } else { "pantalla encendida\n" })
+                    }
+                    _ => orden_del_sistema(texto, &mut os, &motor, &mut dedo_remoto, &mut eventos, dormida, giro, ahora),
+                };
+                if let Some(tx) = pedido.respuesta {
+                    let _ = tx.send(respuesta);
+                }
+            }
+            // La respuesta de la persona a «¿dejar pasar a este computador?». Sin respuesta en
+            // un rato, es que no.
+            if let Some((tx, desde)) = &permiso_en_espera {
+                let contesto = os.puerto.respuesta.take().or_else(|| (desde.elapsed() > Duration::from_secs(50)).then_some(false));
+                if let Some(si) = contesto {
+                    os.puerto.pregunta = false;
+                    registrar(if si { "puerto de diagnóstico: la persona dejó pasar al PC" } else { "puerto de diagnóstico: no se dejó pasar al PC" });
+                    let _ = tx.send(if si { puerto::adb::Respuesta::bien("") } else { puerto::adb::Respuesta::mal("no se permitió") });
+                    permiso_en_espera = None;
+                }
             }
         }
         let mut salir = false;
@@ -858,6 +1167,9 @@ pub fn principal(mut o: Opciones) -> i32 {
         let gastado = t0.elapsed();
         let minimo = Duration::from_millis(16).saturating_sub(gastado);
         espera = pedida.max(minimo).min(Duration::from_secs(1));
+        if let Some(falta) = dedo_remoto.proximo() {
+            espera = espera.min(falta);
+        }
     }
     os.guardar_ahora();
     luz.luz(os.settings.brightness.max(0.2));

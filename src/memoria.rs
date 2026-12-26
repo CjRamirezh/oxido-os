@@ -31,6 +31,8 @@ pub struct Estado {
     pub archivos: Vec<(String, Option<String>)>,
     pub teclado_en_pantalla: bool,
     pub volumen: f32,
+    /// A quién se le abre el puerto de diagnóstico por USB.
+    pub puerto_usb: crate::plataforma::PermisoUsb,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -96,6 +98,7 @@ impl Default for Estado {
             archivos: Vec::new(),
             teclado_en_pantalla: true,
             volumen: 0.8,
+            puerto_usb: Default::default(),
         }
     }
 }
@@ -147,6 +150,7 @@ impl OsApp {
             archivos: self.fs.nodes.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
             teclado_en_pantalla: self.kb.enabled,
             volumen: self.music.volume,
+            puerto_usb: self.puerto.permiso,
         }
     }
 
@@ -196,6 +200,7 @@ impl OsApp {
             self.fs = fs;
         }
         self.kb.enabled = e.teclado_en_pantalla;
+        self.puerto.permiso = e.puerto_usb;
         if e.volumen.is_finite() {
             self.music.volume = e.volumen.clamp(0.0, 1.0);
         }

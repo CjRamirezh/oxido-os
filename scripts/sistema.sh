@@ -11,6 +11,9 @@
 #   scripts/sistema.sh actualizar    cambia solo el programa por el de dist/oxido-directo
 #   scripts/sistema.sh probar [seg]  reinicia en Óxido OS por «seg» segundos (60) y vuelve solo a la
 #                                    recuperación; al volver muestra lo que anotó
+#   scripts/sistema.sh puerto <cerrado|preguntar|siempre>
+#                                    deja dicho, para el próximo arranque, a quién se le abre el
+#                                    puerto de diagnóstico por USB (después se cambia en Ajustes)
 #   scripts/sistema.sh restaurar     devuelve la partición desde el respaldo (pide confirmación)
 #
 # Qué partición es sale del perfil del equipo (arranque.raiz); otro equipo: EQUIPO=mi-equipo.
@@ -163,6 +166,14 @@ case "${1:-}" in
     # (Si la recuperación ya tiene montado ese disco para escribir, pedirlo de solo lectura falla.)
     en "mkdir -p $MD; mount -t ext4 $DATOS $MD 2>/dev/null || mount -t ext4 -o ro $DATOS $MD 2>/dev/null; cat $MD/oxido/registro.txt 2>/dev/null || echo '(no dejó registro: no alcanzó a montar su disco de datos)'; umount $MD 2>/dev/null; true"
     ;;
+  puerto)
+    case "${2:-}" in cerrado | preguntar | siempre) ;; *) echo "puerto <cerrado|preguntar|siempre>" >&2; exit 64 ;; esac
+    comprobar
+    # Óxido OS lo lee de su disco de datos al partir, lo guarda como su ajuste y borra el pedido.
+    en "mkdir -p $MD && mount -t ext4 $DATOS $MD && mkdir -p $MD/oxido && echo $2 > $MD/oxido/puerto-usb && sync && umount $MD" \
+      || { echo "No se pudo dejar el pedido en el disco de datos." >&2; exit 1; }
+    echo "En el próximo arranque de Óxido OS el puerto de diagnóstico queda: $2"
+    ;;
   restaurar)
     comprobar
     [ -f "$RESPALDO" ] || { echo "Falta $RESPALDO." >&2; exit 1; }
@@ -176,5 +187,5 @@ case "${1:-}" in
     [ "$(en "head -c $tam $PARTICION | sha256sum" | cut -d' ' -f1)" = "$(suma_local "$RESPALDO")" ] || { echo "¡La partición no quedó igual al respaldo!" >&2; exit 1; }
     echo "Restaurado y verificado."
     ;;
-  *) sed -n 2,19p "$0" ;;
+  *) sed -n 2,22p "$0" ;;
 esac

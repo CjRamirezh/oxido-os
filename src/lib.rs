@@ -35,6 +35,8 @@ mod tests;
 mod tests_perfil;
 #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
 mod tests_directo;
+#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+mod tests_puerto;
 // El generador de las capturas de shots/ (scripts/capturas.sh): muestra el sistema base.
 #[cfg(all(test, not(feature = "pdfcraft"), any(target_os = "linux", target_os = "android")))]
 mod tests_capturas;
@@ -292,6 +294,8 @@ pub struct OsApp {
     /// Acciones pedidas desde el panel rápido que debe atender quien dibuja el sistema
     /// (el modo directo): «girar», «dormir», «salir».
     pub pedidos: Vec<String>,
+    /// El puerto de diagnóstico por USB: su permiso y lo que está pasando con él.
+    pub puerto: plataforma::PuertoUsb,
     pub charging: bool,
     pub battery: f32,
     pub boot_time: f64,
@@ -337,6 +341,7 @@ impl OsApp {
             guardado: memoria::Registro::default(),
             equipo: plataforma::Equipo::simulado(),
             pedidos: Vec::new(),
+            puerto: plataforma::PuertoUsb::default(),
             charging: false,
             phase: if skip_intro { Phase::Desktop } else { Phase::Boot(0.0) },
             open: Vec::new(),
@@ -854,6 +859,11 @@ impl OsApp {
         } else {
             self.kb.target = None;
         }
+        // Un PC pide pasar por el puerto de diagnóstico: se pregunta por encima de todo,
+        // también de la pantalla de bloqueo.
+        if self.puerto.pregunta {
+            self.ui_pregunta_del_puerto(&ctx, full, pal);
+        }
 
         // Brillo: si el equipo no cambia el brillo de verdad, se oscurece el dibujo.
         let dim = ((1.0 - self.settings.brightness) * 0.65 * 255.0) as u8;
@@ -873,6 +883,40 @@ impl OsApp {
 }
 
 impl OsApp {
+    /// «¿Dejar que este computador maneje la tablet?» La respuesta queda en `puerto.respuesta`.
+    fn ui_pregunta_del_puerto(&mut self, ctx: &egui::Context, full: Rect, pal: Palette) {
+        egui::Area::new(Id::unique("pregunta_del_puerto")).order(Order::Foreground).fixed_pos(full.min).show(ctx, |ui| {
+            // El fondo se oscurece y se queda con los toques: nada de atrás responde mientras tanto.
+            labeled(ui, full, Id::unique("pregunta_del_puerto_fondo"), Sense::click_and_drag(), "Fondo de la pregunta");
+            ui.painter().rect_filled(full, 0.0, Color32::from_black_alpha(170));
+            let caja = Rect::from_center_size(full.center(), vec2(full.width().min(560.0) - 32.0, 250.0));
+            ui.painter().rect_filled(caja, 18.0, pal.panel);
+            ui.painter().rect_stroke(caja, 18.0, Stroke::new(1.0, pal.line), StrokeKind::Inside);
+            let dentro = caja.shrink(24.0);
+            ui.scope_builder(UiBuilder::new().max_rect(dentro), |ui| {
+                ui.label(egui::RichText::new("¿Dejar pasar a este computador?").size(21.0).color(pal.text));
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new("Un computador conectado por el cable USB pide usar el puerto de diagnóstico. Podrá ver la pantalla, manejar la tablet y leer y cambiar sus datos, hasta que se desconecte.")
+                        .size(15.0)
+                        .color(pal.sub),
+                );
+            });
+            let alto = 46.0;
+            let ancho = (dentro.width() - 16.0) / 2.0;
+            let no = Rect::from_min_size(pos2(dentro.left(), dentro.bottom() - alto), vec2(ancho, alto));
+            let si = Rect::from_min_size(pos2(no.right() + 16.0, no.top()), vec2(ancho, alto));
+            if ui.put(no, egui::Button::new(egui::RichText::new("No permitir").size(16.0).color(pal.text)).fill(pal.panel2)).clicked() {
+                self.puerto.respuesta = Some(false);
+                self.puerto.pregunta = false;
+            }
+            if ui.put(si, egui::Button::new(egui::RichText::new("Permitir").size(16.0).color(Color32::WHITE)).fill(pal.accent)).clicked() {
+                self.puerto.respuesta = Some(true);
+                self.puerto.pregunta = false;
+            }
+        });
+    }
+
     fn handle_screenshot(&mut self, ctx: &egui::Context) {
         let Some(path) = self.shot_path.clone() else { return };
         self.frame += 1;
@@ -1026,6 +1070,10 @@ impl OsApp {
             FontId::proportional(16.0),
             Color32::from_white_alpha(220),
         );
+        // Bloqueada, pero si un computador la está manejando por USB, que se vea.
+        if self.puerto.conectado {
+            p.text(lc + vec2(0.0, 84.0), Align2::CENTER_CENTER, "USB: un computador conectado", FontId::proportional(13.0), Color32::from_rgb(255, 196, 120));
+        }
     }
 
     // ---------- escritorio ----------
@@ -1307,8 +1355,14 @@ impl OsApp {
         p.rect_filled(r, 0.0, if solid { Color32::from_black_alpha(200) } else { Color32::from_black_alpha(40) });
         let y = r.center().y;
         p.text(pos2(r.left() + 18.0, y), Align2::LEFT_CENTER, hora(), FontId::proportional(15.0), Color32::WHITE);
+        let mut izquierda = r.left() + 70.0;
         if self.settings.dnd {
-            p.text(pos2(r.left() + 70.0, y), Align2::LEFT_CENTER, "No molestar", FontId::proportional(12.0), Color32::WHITE);
+            let escrito = p.text(pos2(izquierda, y), Align2::LEFT_CENTER, "No molestar", FontId::proportional(12.0), Color32::WHITE);
+            izquierda = escrito.right() + 14.0;
+        }
+        // Que se note siempre cuando un computador está manejando la tablet.
+        if self.puerto.conectado {
+            p.text(pos2(izquierda, y), Align2::LEFT_CENTER, "USB: un computador conectado", FontId::proportional(12.0), Color32::from_rgb(255, 196, 120));
         }
         // Derecha: batería, wifi, bluetooth.
         let mut x = r.right() - 16.0;
@@ -1396,6 +1450,18 @@ impl OsApp {
                 }
             }
         }
+    }
+
+    /// El botón Atrás de la barra de abajo.
+    pub fn atras(&mut self) {
+        self.go_back();
+    }
+
+    /// El botón Inicio: al escritorio, con los paneles cerrados (las apps siguen abiertas).
+    pub fn ir_al_escritorio(&mut self) {
+        self.quick_panel = false;
+        self.show_recents = false;
+        self.current = None;
     }
 
     fn go_back(&mut self) {

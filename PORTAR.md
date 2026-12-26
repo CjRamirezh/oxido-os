@@ -229,8 +229,9 @@ tiene fastboot).
   `misc` que hay que arrancar en recuperación. Óxido OS la borra al partir, pero si la imagen no
   llega a arrancar, el equipo queda reiniciándose sin parar. Entrando con las teclas no queda
   nada guardado: si falla, el siguiente encendido va a Android.
-- **Sin Android no hay adb.** Desde el PC, un equipo corriendo Óxido OS se ve igual que uno
-  apagado. Hay que mirar la pantalla.
+- **Sin Android no hay adb**, salvo que el puerto de diagnóstico de Óxido OS esté abierto.
+  Con el puerto cerrado, o si el sistema no llegó a arrancar, desde el PC el equipo se ve
+  igual que uno apagado: hay que mirar la pantalla.
 - **Para volver**: «Reiniciar en Android» o «Apagar tablet» en el panel rápido, o Volumen + y
   Volumen − dos segundos.
 - **Qué pasó en un arranque fallido** queda en el registro del kernel anterior: `/proc/last_kmsg`
@@ -283,7 +284,9 @@ así).
 Comprobado en la SM-T510: Óxido OS parte como primer programa a los 1,8 segundos del kernel, y
 la prueba de un minuto vuelve sola a TWRP.
 
-Sin Android no hay adb, así que hay tres resguardos para no quedar a ciegas:
+Sin Android no hay adb de Android. Con el sistema andando está el puerto de diagnóstico (el
+README lo explica: Óxido OS habla el protocolo de `adb` él mismo, si la persona abre esa
+puerta). Para cuando el sistema no llega a arrancar hay tres resguardos:
 
 - **`probar`** deja un pedido de una sola vez: Óxido OS corre el tiempo indicado, reinicia en la
   recuperación y el script muestra lo que anotó. Si algo falla, se sabe antes de dejarlo así.
@@ -341,7 +344,8 @@ mismo que las opciones del mismo nombre de `oxido-directo --ayuda` (`oxido.barra
 | Tras `adb reboot recovery`, se reinicia sin parar | Quedó la orden guardada y la imagen no arranca | El modo de rescate; después, entrar con las teclas |
 | «uncompression error» en el registro del kernel | El disco de inicio pasó el tope del cargador | Achicarlo (`PDFCRAFT=0`) |
 | «Attempted to kill init… exitcode=0x00007f00» apenas monta la raíz | Faltan `/dev/null` y `/dev/console` en la raíz instalada | `scripts/sistema.sh actualizar` los crea |
-| Desde el PC parece apagado | Sin Android no hay adb | Mirar la pantalla |
+| Desde el PC parece apagado | Sin Android no hay adb, y el puerto de diagnóstico está cerrado | Mirar la pantalla; abrir el puerto en Ajustes › Conexiones |
+| `adb devices` lo muestra «unauthorized» | El puerto está en «Preguntar cada vez» | Aceptar en la pantalla del equipo |
 
 ## Lo que falta
 

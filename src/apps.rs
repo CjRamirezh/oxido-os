@@ -140,6 +140,34 @@ impl OsApp {
                 if abrir {
                     self.equipo.accion("ajustes-android");
                 }
+                if self.puerto.disponible {
+                    use crate::plataforma::PermisoUsb;
+                    card(ui, pal, |ui| {
+                        ui.label(RichText::new("Puerto de diagnóstico (USB)").size(16.0).color(pal.text));
+                        ui.label(
+                            RichText::new("Deja que un computador conectado por el cable vea la pantalla, maneje la tablet y lea sus datos con la herramienta adb. Es una puerta: mejor cerrada cuando no se usa.")
+                                .size(13.0)
+                                .color(pal.sub),
+                        );
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            for (permiso, letrero) in [(PermisoUsb::Cerrado, "Cerrado"), (PermisoUsb::Preguntar, "Preguntar cada vez"), (PermisoUsb::Siempre, "Siempre abierto")] {
+                                let elegido = self.puerto.permiso == permiso;
+                                let texto = RichText::new(letrero).size(15.0).color(if elegido { Color32::WHITE } else { pal.text });
+                                if ui.add(egui::Button::new(texto).fill(if elegido { pal.accent } else { pal.panel2 })).clicked() {
+                                    self.puerto.permiso = permiso;
+                                }
+                            }
+                        });
+                        let estado = match (self.puerto.permiso, self.puerto.conectado) {
+                            (_, true) => "Hay un computador conectado ahora.",
+                            (PermisoUsb::Cerrado, _) => "La tablet no se anuncia por el cable.",
+                            (PermisoUsb::Preguntar, _) => "Cada computador que se conecte tendrá que ser aceptado aquí, en la pantalla.",
+                            (PermisoUsb::Siempre, _) => "Cualquier computador que se enchufe puede manejar la tablet. Para desarrollar.",
+                        };
+                        ui.label(RichText::new(estado).size(13.0).color(if self.puerto.conectado { pal.accent } else { pal.sub }));
+                    });
+                }
             }
             0 => {
                 heading(ui, pal, "Conexiones");

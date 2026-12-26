@@ -130,6 +130,18 @@ pub struct SinAndroid {
     /// Dispositivo al que los scripts de prueba inyectan toques (el programa no lo usa).
     #[serde(default)]
     pub tactil_de_pruebas: String,
+    /// Con qué números de fabricante y producto se presenta el equipo por USB en el puerto de
+    /// diagnóstico: «04e8:685d». Vacío = los genéricos de un equipo en depuración (18d1:4ee7).
+    #[serde(default)]
+    pub usb: String,
+}
+
+impl SinAndroid {
+    /// Los números de fabricante y producto para el puerto de diagnóstico.
+    pub fn numeros_usb(&self) -> (u16, u16) {
+        let leer = |t: &str| u16::from_str_radix(t.trim(), 16).ok();
+        self.usb.split_once(':').and_then(|(v, p)| Some((leer(v)?, leer(p)?))).unwrap_or((0x18d1, 0x4ee7))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]

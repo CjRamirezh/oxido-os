@@ -643,3 +643,104 @@ fn el_registro_queda_copiado_en_el_disco() {
     assert!(!texto.contains("esto ya no va al archivo"));
     assert_eq!(std::fs::read_to_string(dir.join("registro-anterior.txt")).unwrap(), "arranque de antes\n");
 }
+
+// ---------- El puerto de diagnóstico, visto desde el sistema ----------
+
+#[test]
+fn el_puerto_de_diagnostico_ve_y_maneja_el_sistema() {
+    use crate::directo::puerto::adb::Respuesta;
+    use crate::directo::{orden_del_sistema, DedoRemoto};
+    let mut os = sistema();
+    os.phase = Phase::Lock;
+    let mut motor = Motor::nuevo(PANEL.0, PANEL.1, DENSIDAD);
+    let mut traductor = Traductor::nuevo((PANEL.0 as f32, PANEL.1 as f32), Giro::Normal, DENSIDAD);
+    let mut dedo = DedoRemoto::default();
+    let mut reloj = 0.0;
+    // Una orden, y después los fotogramas que hagan falta para que el dedo remoto termine su
+    // gesto (apoyar y levantar van en fotogramas distintos, como un dedo de verdad).
+    let mut pedir = |orden: &str, os: &mut OsApp| -> Respuesta {
+        let mut eventos = Vec::new();
+        let r = orden_del_sistema(orden, os, &motor, &mut dedo, &mut eventos, false, Giro::Normal, reloj);
+        for vuelta in 0..200 {
+            dedo.vencidos(&mut traductor, &mut eventos);
+            reloj += 1.0 / 60.0;
+            motor.fotograma(os, reloj, std::mem::take(&mut eventos));
+            if dedo.en_curso() == 0 && vuelta >= 3 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        r
+    };
+    let texto = |r: &Respuesta| String::from_utf8_lossy(&r.salida).into_owned();
+
+    // Mirar.
+    let r = pedir("estado", &mut os);
+    assert_eq!(r.codigo, 0);
+    assert!(texto(&r).contains("fase: bloqueado") && texto(&r).contains("pantalla: 1200×1920 píxeles"), "{}", texto(&r));
+    let r = pedir("captura", &mut os);
+    assert!(r.salida.starts_with(b"\x89PNG"), "la captura es un PNG");
+    let imagen = image::load_from_memory(&r.salida).unwrap();
+    assert_eq!((imagen.width() as usize, imagen.height() as usize), PANEL, "del tamaño de la pantalla");
+
+    // Manejar: un toque desbloquea, igual que con el dedo.
+    assert_eq!(pedir("tocar 600 1700", &mut os).codigo, 0);
+    assert!(os.phase == Phase::Desktop, "el toque remoto desbloqueó");
+    assert_eq!(pedir("abrir notas", &mut os).codigo, 0);
+    assert_eq!(os.current, Some(AppId::Notes));
+    assert!(texto(&pedir("estado", &mut os)).contains("app en pantalla: Notas"));
+    pedir("inicio", &mut os);
+    assert_eq!(os.current, None);
+    assert!(os.open.contains(&AppId::Notes), "ir al escritorio no cierra la app");
+    pedir("abrir calc", &mut os);
+    pedir("atras", &mut os);
+    assert_eq!(os.current, None);
+    pedir("bloquear", &mut os);
+    assert!(os.phase == Phase::Lock);
+    // Deslizar hacia arriba también desbloquea.
+    assert_eq!(pedir("deslizar 600 1500 600 400 200", &mut os).codigo, 0);
+    assert!(os.phase == Phase::Desktop);
+    // «girar» y «dormir» quedan pedidos a quien maneja la pantalla.
+    pedir("girar", &mut os);
+    assert_eq!(std::mem::take(&mut os.pedidos), vec!["girar".to_string()]);
+
+    // Lo mal pedido se rechaza sin hacer nada.
+    for orden in ["tocar 600", "deslizar 1 2 3", "abrir nada", "tecla f1", "volar"] {
+        assert_eq!(pedir(orden, &mut os).codigo, 1, "{orden}");
+    }
+    assert!(os.phase == Phase::Desktop);
+}
+
+#[test]
+fn con_la_pantalla_dormida_el_puerto_mira_pero_no_toca() {
+    use crate::directo::{orden_del_sistema, DedoRemoto};
+    let mut os = sistema();
+    let motor = Motor::nuevo(PANEL.0, PANEL.1, DENSIDAD);
+    let mut dedo = DedoRemoto::default();
+    let mut eventos = Vec::new();
+    let mut pedir = |orden: &str, os: &mut OsApp| orden_del_sistema(orden, os, &motor, &mut dedo, &mut eventos, true, Giro::Normal, 0.0);
+    assert!(String::from_utf8_lossy(&pedir("estado", &mut os).salida).contains("dormida"));
+    assert_eq!(pedir("captura", &mut os).codigo, 0);
+    for orden in ["tocar 100 100", "abrir notas", "texto hola"] {
+        let r = pedir(orden, &mut os);
+        assert_eq!(r.codigo, 1, "{orden}");
+        assert!(String::from_utf8_lossy(&r.errores).contains("despertar"));
+    }
+    assert_eq!(os.current, None);
+}
+
+#[test]
+fn el_permiso_del_puerto_se_recuerda_y_viene_cerrado() {
+    use crate::plataforma::PermisoUsb;
+    let datos = carpeta();
+    let mut os = OsApp::create_in(None, datos.clone());
+    assert_eq!(os.puerto.permiso, PermisoUsb::Cerrado, "de fábrica, la puerta está cerrada");
+    os.puerto.permiso = PermisoUsb::Preguntar;
+    os.guardar_ahora();
+    assert_eq!(OsApp::create_in(None, datos).puerto.permiso, PermisoUsb::Preguntar);
+    assert_eq!(PermisoUsb::desde("siempre\n"), Some(PermisoUsb::Siempre));
+    assert_eq!(PermisoUsb::desde("abierto"), None);
+    // Los números con que el equipo se presenta por USB salen de su perfil.
+    assert_eq!(crate::perfil::por_id("sm-t510").unwrap().sin_android.numeros_usb(), (0x04e8, 0x685d));
+    assert_eq!(crate::perfil::por_id("generico").unwrap().sin_android.numeros_usb(), (0x18d1, 0x4ee7));
+}
