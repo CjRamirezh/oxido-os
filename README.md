@@ -257,3 +257,34 @@ pantalla en baldosas de 64 px, repinta solo las que cambiaron y se salta lo que 
 fondos opacos. En la SM-T510, con Android detenido: una pantalla quieta cuesta 2–5 ms por fotograma;
 con la app Monitor animando, cada fotograma tarda 8,7 ms en calcularse (unos 40 por segundo en
 pantalla); repintar la pantalla entera, entre 17 y 29 ms (medido con Android aún corriendo).
+
+## Licencia
+
+Óxido OS se publica bajo licencia doble, a elección de quien lo use:
+
+- Apache 2.0 ([LICENSE-APACHE](LICENSE-APACHE)), o
+- MIT ([LICENSE-MIT](LICENSE-MIT)).
+
+Cubre todo lo que está en este repositorio: el código, los scripts, los perfiles de equipo y la
+documentación. Lo que no cubre:
+
+- **PDFCraft** es un proyecto aparte y su código no viene aquí: para él vale su propia licencia.
+  Lo que sí está aquí —`src/pdfapp.rs` y `con-pdfcraft/`, que lo conectan— va bajo la de Óxido OS.
+- **Las bibliotecas de las que depende** siguen cada una con la suya. Todas son permisivas (MIT,
+  Apache 2.0, BSD y parecidas: solo piden conservar su aviso), con dos cosas que conviene saber:
+  el decodificador de audio Symphonia es MPL-2.0 (quien modifique ese código debe publicar sus
+  cambios a esos archivos), y egui trae incrustadas tipografías con licencias propias (OFL 1.1 y
+  Ubuntu Font Licence 1.0). `scripts/licencias.py` las lista y avisa si aparece alguna que
+  obligue a algo más.
+- Quien distribuya Óxido OS **ya compilado** (un APK, una imagen de arranque) debe acompañarlo
+  de los avisos de licencia de esas bibliotecas.
+
+Las estructuras con que el programa le habla al kernel (framebuffer, DRM/KMS, ION, DECON,
+entradas) describen interfaces del kernel Linux: se escribieron de nuevo en Rust siguiendo sus
+cabeceras, y cada archivo dice cuáles.
+
+### Aportes
+
+Salvo que digas expresamente otra cosa, todo aporte que envíes para incluirlo en Óxido OS (en el
+sentido de la licencia Apache 2.0) se entiende entregado bajo la misma licencia doble, sin
+condiciones adicionales.

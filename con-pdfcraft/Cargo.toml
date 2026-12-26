@@ -9,11 +9,15 @@
 # PDFCraft en el manifiesto de la raíz, nadie sin ese código podría compilar nada.
 # Una prueba (los_dos_manifiestos_piden_lo_mismo) avisa si este archivo y el de la raíz
 # dejan de coincidir en todo lo demás.
+#
+# La licencia que se declara aquí es la de estas fuentes (las de Óxido OS). PDFCraft es un
+# proyecto aparte y tiene la suya.
 
 [package]
 name = "oxido-os"
 version = "0.1.0"
 edition = "2021"
+license = "MIT OR Apache-2.0"
 
 [lib]
 name = "oxido_os"
