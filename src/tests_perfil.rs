@@ -43,6 +43,13 @@ fn un_perfil_mal_escrito_se_rechaza() {
     assert!(Perfil::desde_json(&bueno.replace("\"decon\"", "\"mágico\"")).is_err());
     assert!(Perfil::desde_json(&bueno.replace("\"id\": \"sm-t510\"", "\"id\": \"sm t510\"")).is_err());
     assert!(Perfil::desde_json(&bueno.replace("\"densidad\": 1.5", "\"densidad\": 9")).is_err());
+    // Los cuatro caminos de pantalla sí se aceptan.
+    let caminos = [("auto", CaminoDePantalla::Auto), ("kms", CaminoDePantalla::Kms), ("framebuffer", CaminoDePantalla::Framebuffer), ("decon", CaminoDePantalla::Decon)];
+    assert_eq!(caminos.map(|(nombre, _)| nombre), CaminoDePantalla::NOMBRES);
+    for (nombre, camino) in caminos {
+        let p = Perfil::desde_json(&bueno.replace("\"decon\"", &format!("\"{nombre}\""))).unwrap();
+        assert_eq!(p.camino_de_pantalla(), camino, "{nombre}");
+    }
 }
 
 /// La tablet de referencia se describe con las mismas palabras que cuando estaban escritas a mano.

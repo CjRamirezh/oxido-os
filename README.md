@@ -34,8 +34,21 @@ Comprobado en la tablet real (25-12-2026, SM-T510 con LineageOS 21 de 32 bits):
   (donde Android nunca corrió): monta `/dev`, `/proc`, `/sys` y su disco de datos (la partición
   `cache`), guarda ahí su estado y deja su registro en `registro.txt`.
 
+Comprobado solo en el emulador (26-12-2026, QEMU con un kernel Linux 7.0):
+
+- **La pantalla por DRM/KMS**, el camino de los kernels actuales, con tres controladores
+  distintos: la tarjeta VGA del emulador (`bochs`), `virtio-gpu` y la pantalla que deja puesta el
+  arranque sin controlador propio (`simpledrm`). En los tres: colores exactos (las barras de
+  `--prueba-pantalla`, comparadas píxel a píxel en la captura), el sistema completo con toques,
+  dormir y despertar con el botón de encendido, y apagado limpio. También el reemplazo para
+  controladores que no cambian de imagen en el refresco y el de un formato de píxel rechazado.
+- En un PC real solo se comprobó la parte que mira —qué salidas y resoluciones hay—, sin tomar
+  la pantalla.
+
 No comprobado:
 
+- **Ningún equipo real ha mostrado imagen por DRM/KMS**: ni un PC arrancando Óxido OS, ni un
+  teléfono o tablet con ese tipo de kernel.
 - Sin Android no hay sonido ni manejo del Wi-Fi (se ve si hay conexión, nada más).
 - «Apagar tablet» desde Óxido OS, y que Óxido OS borre la orden de arranque que deja
   `adb reboot recovery` (está hecho y probado en el emulador, no en la tablet).
@@ -88,13 +101,42 @@ Qué esperar en un equipo que no sea la SM-T510:
 |---|---|
 | Simulador en el PC | Nada. `cargo run -- --equipo <id>` simula otro equipo. |
 | App de Android | Android 8 o posterior. Sin root. La arquitectura sale del perfil (o `ABI=arm64-v8a`). |
-| Sin Android | Root, y que el kernel ofrezca un framebuffer clásico o el controlador DECON de Samsung. Los equipos que solo ofrecen DRM/KMS todavía no están cubiertos. |
+| Sin Android | Root, y que el kernel ofrezca alguno de los tres caminos de pantalla (ver abajo). |
 | Arranque solo | Además: cargador de arranque desbloqueado, un respaldo de su partición y su bloque `arranque` en el perfil. Hoy solo se arman imágenes con cabecera versión 1. |
 
 Sin Android y arrancando solo, cada equipo es un caso: fuera de la SM-T510 nada de eso está
 probado. El orden que sirvió aquí, de menor a mayor riesgo: `scripts/directo.sh info` (solo
 mira), `--prueba-pantalla` (barras de colores), el ensayo como primer programa, y recién
 entonces escribir una imagen.
+
+### Los tres caminos de pantalla sin Android
+
+| Camino | Dónde | Estado |
+|---|---|---|
+| `kms` — DRM/KMS (`/dev/dri/card0`) | Los kernels actuales: PC, placas como la Raspberry Pi, teléfonos y tablets con kernel reciente. | Comprobado en el emulador con tres controladores; en ningún equipo real. |
+| `framebuffer` — el clásico (`/dev/fb0`, `/dev/graphics/fb0`) | Kernels antiguos de Android y equipos sencillos. | Comprobado en el emulador. |
+| `decon` — ION + DECON | Samsung Exynos con kernel 4.x. | Comprobado en la SM-T510. |
+
+El perfil del equipo dice cuál usar (`sin_android.pantalla`). Con `auto` —lo que usa un equipo sin
+perfil— Óxido OS decide solo: el de Samsung si la pantalla la maneja ese controlador; si no,
+DRM/KMS; y si tampoco, el framebuffer clásico. Se puede imponer con `--pantalla <camino>` o, al
+arrancar solo, con `oxido.pantalla=<camino>` en la línea de órdenes del kernel.
+
+Por DRM/KMS se usa la parte más simple y extendida de esa interfaz: dos imágenes en memoria
+corriente («dumb buffers») que se alternan en cada refresco, sin el chip gráfico. Elige sola la
+tarjeta, la salida (prefiere la pantalla propia del equipo a un monitor enchufado), la resolución
+propia del panel y el formato de píxel. `oxido-directo --info` muestra lo que encontró sin cambiar
+nada. Si un equipo mostrara los colores cambiados, `--formato` (u `oxido.formato=`) pone otro
+formato primero; `--fb /dev/dri/card1` elige otra tarjeta.
+
+Lo que se sabe que falta para un equipo real por este camino:
+
+- Mientras otro programa tenga el mando de la pantalla (el compositor de un escritorio, el de
+  Android), Óxido OS no puede tomarla: lo dice en el registro y no dibuja. Arrancando solo no
+  hay nadie más.
+- No lee cómo está montado el panel (hay equipos con el panel girado): la orientación se elige
+  con `--giro` u `oxido.giro=`.
+- Solo formatos de 32 bits por píxel.
 
 ## En el PC
 
@@ -142,6 +184,9 @@ rápido (se abre tocando la barra de arriba). El botón de encendido apaga y enc
 scripts/emulador.sh preparar       # compila para el PC y arma el disco de inicio
 scripts/emulador.sh correr         # Óxido OS arrancando solo, en una ventana
 scripts/emulador.sh prueba 25      # sin ventana: arranca, captura la pantalla y apaga
+TARJETA=virtio scripts/emulador.sh prueba    # con otra tarjeta de pantalla: vga, virtio o simple
+PANTALLA=framebuffer scripts/emulador.sh prueba   # por otro camino de pantalla: auto, kms, framebuffer
+BARRAS=1 scripts/emulador.sh prueba 8        # solo las barras de colores
 
 scripts/imagen.sh construir        # arma dist/oxido-recuperacion.img
 scripts/imagen.sh estado           # qué hay hoy en la partición de recuperación (solo lee)
@@ -184,8 +229,9 @@ src/memoria.rs      lo que el sistema recuerda entre encendidos (estado.json)
 src/perfil.rs       el perfil del equipo: lee equipos/*.json y reconoce en cuál corre
 src/plataforma/     el equipo real: batería, memoria, brillo, apps de Android (por JNI)
 src/raster.rs       dibujante por software: triángulos de egui → píxeles, por baldosas
-src/directo/        sin Android: pantalla (ION + DECON de Samsung, o framebuffer), táctil
-                    (evdev), bucle principal e inicio.rs (ser el /init del sistema)
+src/directo/        sin Android: pantalla (pantalla.rs elige entre DRM/KMS —kms.rs—, el
+                    framebuffer clásico e ION + DECON de Samsung), táctil (evdev), bucle
+                    principal e inicio.rs (ser el /init del sistema)
 android/            el manifiesto y la única clase Java (oculta las barras, responde a Rust)
 equipos/            un archivo por equipo (los leen el programa y los scripts)
 scripts/            compilar, empaquetar, probar en la tablet, emulador e imagen

@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Maneja el emulador desde fuera: espera, toca la pantalla, saca una captura y lo apaga.
 
-    emulador_qmp.py <zócalo QMP> <segundos de espera> <captura.png> ["x,y;x,y;…"]
+    emulador_qmp.py <zócalo QMP> <segundos de espera> <captura.png> ["x,y;encendido;captura;…"]
 
-Los toques van en fracciones de la pantalla (0 a 1), uno por segundo, antes de la captura.
+Los pasos van uno por segundo, antes de la captura final:
+    x,y        un toque, en fracciones de la pantalla (0 a 1)
+    encendido  apretar el botón de encendido (duerme o despierta la pantalla)
+    captura    una captura intermedia (captura-1.png, captura-2.png… junto a la final)
 """
 import json
 import socket
@@ -13,7 +16,7 @@ import time
 
 def main():
     ruta, espera, salida = sys.argv[1], float(sys.argv[2]), sys.argv[3]
-    toques = [tuple(float(v) for v in t.split(",")) for t in sys.argv[4].split(";") if t] if len(sys.argv) > 4 else []
+    pasos = [t.strip() for t in sys.argv[4].split(";") if t.strip()] if len(sys.argv) > 4 else []
     s = socket.socket(socket.AF_UNIX)
     for _ in range(100):
         try:
@@ -33,8 +36,31 @@ def main():
 
     f.readline()  # saludo de QEMU
     orden("qmp_capabilities")
-    time.sleep(max(0.0, espera - len(toques)))
-    for x, y in toques:
+    def capturar(destino):
+        ppm = destino.rsplit(".", 1)[0] + ".ppm"
+        print("captura:", orden("screendump", filename=ppm))
+        time.sleep(0.5)
+        try:
+            from PIL import Image
+
+            Image.open(ppm).save(destino)
+            print("guardada en", destino)
+        except Exception as e:  # noqa: BLE001
+            print("no se pudo convertir la captura:", e)
+
+    time.sleep(max(0.0, espera - len(pasos)))
+    intermedias = 0
+    for paso in pasos:
+        if paso == "encendido":
+            orden("system_powerdown")
+            time.sleep(1.0)
+            continue
+        if paso == "captura":
+            intermedias += 1
+            capturar(salida.rsplit(".", 1)[0].rsplit("/", 1)[0] + f"/captura-{intermedias}.png")
+            time.sleep(0.5)
+            continue
+        x, y = (float(v) for v in paso.split(","))
         # El puntero del emulador informa posiciones absolutas de 0 a 32767.
         pos = [{"type": "abs", "data": {"axis": "x", "value": int(x * 32767)}}, {"type": "abs", "data": {"axis": "y", "value": int(y * 32767)}}]
         orden("input-send-event", events=pos)
@@ -42,18 +68,13 @@ def main():
         time.sleep(0.12)
         orden("input-send-event", events=[{"type": "btn", "data": {"down": False, "button": "left"}}])
         time.sleep(0.9)
-    ppm = salida.rsplit(".", 1)[0] + ".ppm"
-    print("captura:", orden("screendump", filename=ppm))
-    time.sleep(0.5)
-    try:
-        from PIL import Image
-
-        Image.open(ppm).save(salida)
-        print("guardada en", salida)
-    except Exception as e:  # noqa: BLE001
-        print("no se pudo convertir la captura:", e)
+    capturar(salida)
     orden("quit")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (OSError, ValueError):
+        # El emulador se cerró solo (Óxido OS terminó y apagó la máquina) antes de la captura.
+        print("el emulador terminó antes de la captura")

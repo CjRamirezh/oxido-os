@@ -39,7 +39,7 @@ reconoce el equipo solo, con las señas de `deteccion`; se le puede imponer uno 
 | `pantalla.pulgadas`, `pantalla.ppp`, `pantalla.tipo` | Solo informativos. |
 | `deteccion.modelos`, `deteccion.nombres_clave` | Con cuáles nombres exactos se presenta el equipo (Android: `ro.product.vendor.model`; kernel: `androidboot.em.model`). |
 | `deteccion.contiene` | Trozos que aparecen en el nombre que da el kernel (`/proc/device-tree/model`, o el nombre de producto en un PC). |
-| `sin_android.pantalla` | Camino de pantalla sin Android: `decon` (Samsung Exynos), `framebuffer` (el clásico de Linux) o `auto`. |
+| `sin_android.pantalla` | Camino de pantalla sin Android: `kms` (DRM/KMS, el de los kernels actuales), `framebuffer` (el clásico de Linux), `decon` (Samsung Exynos) o `auto` (decidir según lo que ofrezca el kernel). |
 | `sin_android.particion_datos` | Nombre de la partición donde Óxido OS guarda sus datos al arrancar solo. |
 | `sin_android.tactil_de_pruebas` | Dispositivo táctil al que los scripts de prueba inyectan toques. |
 | `android.abi` | Para qué arquitectura se compila la app de Android (`armeabi-v7a`, `arm64-v8a`, `x86_64`). |

@@ -161,7 +161,8 @@ pub fn cargar_modulos(carpeta: &Path) {
 }
 
 /// Opciones que llegan por la línea de órdenes del kernel: `oxido.densidad=1`, `oxido.giro=90`,
-/// `oxido.segundos=30`, `oxido.abrir=pdf`. Devuelve pares (nombre, valor).
+/// `oxido.segundos=30`, `oxido.abrir=notas`, `oxido.pantalla=kms`, `oxido.barras=1`…
+/// Devuelve pares (nombre, valor).
 pub fn opciones_del_kernel() -> Vec<(String, String)> {
     opciones_en(&std::fs::read_to_string("/proc/cmdline").unwrap_or_default())
 }

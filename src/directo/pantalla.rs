@@ -1,7 +1,15 @@
-//! La pantalla real, a través del «framebuffer» del kernel Linux (`/dev/graphics/fb0`
-//! en la tablet, `/dev/fb0` en un PC o emulador): una zona de memoria donde cada
-//! número es un píxel. Sin Android, sin servidor gráfico.
+//! La pantalla real, sin Android y sin servidor gráfico. Hay tres caminos para llegar al
+//! panel, según lo que ofrezca el kernel del equipo:
+//!
+//! - **DRM/KMS** (`/dev/dri/card0`): el de los kernels actuales. Vive en `kms.rs`.
+//! - **Framebuffer clásico** (`/dev/fb0`, o `/dev/graphics/fb0` en Android): una zona de
+//!   memoria donde cada número es un píxel.
+//! - **ION + DECON**: el de los Samsung Exynos, cuyo framebuffer no sirve (ver más abajo).
+//!
+//! Aquí se elige el camino y se copia lo dibujado, girándolo si hace falta.
 
+use super::kms::Kms;
+use crate::perfil::CaminoDePantalla;
 use crate::raster::{Dano, Lienzo};
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -241,15 +249,57 @@ impl Drop for BufferIon {
     }
 }
 
-/// Las dos imágenes que se alternan (una en pantalla, otra donde se dibuja la siguiente).
-struct Decon {
-    buffers: [BufferIon; 2],
+/// La cuenta de dos imágenes que se alternan: una está en pantalla y en la otra se dibuja
+/// el fotograma siguiente. La de atrás siempre tiene dos fotogramas de atraso, así que hay
+/// que copiarle lo que cambió ahora y también lo que cambió en el fotograma anterior.
+#[derive(Clone, Copy, Debug)]
+pub struct DosImagenes {
     /// Cuál se está dibujando ahora.
-    atras: usize,
+    pub atras: usize,
     /// Filas que cambiaron en el fotograma anterior (hay que repetirlas en la otra imagen).
     danio_previo: Option<(usize, usize)>,
     /// Fotogramas enteros que faltan por copiar (los dos primeros, y tras un giro).
     completos: u8,
+}
+
+impl DosImagenes {
+    /// `atras` es la imagen donde se dibuja primero.
+    pub fn nuevo(atras: usize) -> Self {
+        DosImagenes { atras, danio_previo: None, completos: 2 }
+    }
+
+    /// Dadas las filas del panel que cambiaron en este fotograma (`None` = todas), dice
+    /// cuáles hay que copiar a la imagen de atrás (`None` = todas).
+    pub fn filas_por_copiar(&mut self, ahora: Option<(usize, usize)>) -> Option<(usize, usize)> {
+        let copiar = if self.completos > 0 {
+            self.completos -= 1;
+            None
+        } else {
+            match (ahora, self.danio_previo) {
+                (Some((a0, a1)), Some((p0, p1))) => Some((a0.min(p0), a1.max(p1))),
+                _ => None,
+            }
+        };
+        self.danio_previo = ahora;
+        copiar
+    }
+
+    /// La imagen de atrás pasó a pantalla: ahora se dibuja en la otra.
+    pub fn alternar(&mut self) {
+        self.atras = 1 - self.atras;
+    }
+
+    /// Tras un giro (o al despertar) hay que volver a copiar las dos imágenes enteras.
+    pub fn repintar_todo(&mut self) {
+        self.completos = 2;
+        self.danio_previo = None;
+    }
+}
+
+/// Las dos imágenes del camino de Samsung.
+struct Decon {
+    buffers: [BufferIon; 2],
+    dos: DosImagenes,
 }
 
 /// El último error del sistema, diciendo en qué paso ocurrió.
@@ -310,32 +360,142 @@ impl Giro {
     }
 }
 
-pub struct Pantalla {
+/// El framebuffer del kernel, abierto: lo usan el camino clásico y el de Samsung.
+struct Fb {
     archivo: File,
-    /// Memoria del framebuffer clásico (nula si el kernel no la entrega).
+    /// Memoria del framebuffer clásico (nula si se usa el camino de Samsung o el kernel no la entrega).
     mem: *mut u8,
     mem_len: usize,
-    /// Camino de Samsung, cuando el framebuffer clásico no sirve.
-    decon: Option<Decon>,
     var: VarInfo,
-    pub ancho: usize,
-    pub alto: usize,
     paso: usize,
     /// Posición (en bits) de rojo, verde y azul dentro de cada píxel de 32 bits.
     rojo: u32,
     verde: u32,
     azul: u32,
     opaco: u32,
+}
+
+impl Fb {
+    /// Enciende (o apaga) el panel.
+    fn encender(&self, si: bool) -> io::Result<()> {
+        // FB_BLANK_UNBLANK = 0, FB_BLANK_POWERDOWN = 4.
+        let modo: libc::c_ulong = if si { 0 } else { 4 };
+        if unsafe { libc::ioctl(self.archivo.as_raw_fd(), FBIOBLANK as _, modo) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// Deja la pantalla en negro.
+    fn negro(&self, alto: usize) {
+        if self.mem.is_null() || self.paso * alto > self.mem_len {
+            return;
+        }
+        let px = unsafe { std::slice::from_raw_parts_mut(self.mem as *mut u32, self.paso * alto / 4) };
+        px.fill(self.opaco);
+        let _ = self.presentar();
+    }
+
+    /// Le dice al kernel que muestre la memoria (hay controladores que no la refrescan solos).
+    fn presentar(&self) -> io::Result<()> {
+        let mut v = self.var;
+        v.xoffset = 0;
+        v.yoffset = 0;
+        v.activate = 0; // FB_ACTIVATE_NOW
+        let fd = self.archivo.as_raw_fd();
+        if unsafe { libc::ioctl(fd, FBIOPAN_DISPLAY as _, &v) } != 0 {
+            let e = io::Error::last_os_error();
+            // Algunos controladores no tienen «pan» pero aceptan volver a poner el modo.
+            if unsafe { libc::ioctl(fd, FBIOPUT_VSCREENINFO as _, &v) } != 0 {
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Fb {
+    fn drop(&mut self) {
+        if !self.mem.is_null() {
+            unsafe {
+                libc::munmap(self.mem as *mut libc::c_void, self.mem_len);
+            }
+        }
+    }
+}
+
+/// Por cuál de los tres caminos se llega al panel.
+enum Salida {
+    Clasico(Fb),
+    Decon(Fb, Decon),
+    Kms(Kms),
+}
+
+/// Qué pantalla abrir y cómo.
+#[derive(Clone, Copy, Debug)]
+pub struct Pedido<'a> {
+    /// Ruta dada a mano (`/dev/fb0`, `/dev/dri/card0`). `None` = buscarla.
+    pub ruta: Option<&'a str>,
+    /// El camino que pide el perfil del equipo (`Auto` = decidir según lo que ofrezca el kernel).
+    pub camino: CaminoDePantalla,
+    /// Con DRM/KMS: el formato de píxel a probar primero (`None` = el orden de siempre).
+    pub formato: Option<&'a str>,
+    /// Solo averiguar qué pantalla hay, sin cambiar nada en el equipo.
+    pub solo_mirar: bool,
+}
+
+pub struct Pantalla {
+    salida: Salida,
+    pub ancho: usize,
+    pub alto: usize,
     pub nombre: String,
 }
 
 impl Pantalla {
-    /// Abre la pantalla del kernel. Prueba la ruta de Android y la de Linux corriente.
-    /// `camino` es el que pide el perfil del equipo (`Auto` = decidir según el controlador).
-    pub fn abrir(ruta: Option<&str>, camino: crate::perfil::CaminoDePantalla) -> io::Result<Pantalla> {
+    /// Abre la pantalla del kernel por el camino que corresponda.
+    pub fn abrir(p: &Pedido) -> io::Result<Pantalla> {
+        // Una ruta dada a mano dice sola de qué camino es.
+        let camino = match p.ruta {
+            Some(r) if r.starts_with("/dev/dri/") => CaminoDePantalla::Kms,
+            Some(_) if p.camino == CaminoDePantalla::Kms => CaminoDePantalla::Auto,
+            _ => p.camino,
+        };
+        match camino {
+            CaminoDePantalla::Kms => Kms::abrir(p.ruta, p.formato, p.solo_mirar).map(Self::con_kms),
+            CaminoDePantalla::Decon | CaminoDePantalla::Framebuffer => Self::abrir_fb(p.ruta, camino),
+            CaminoDePantalla::Auto => {
+                // Si hay una ruta de framebuffer dada a mano, o la pantalla la maneja el
+                // controlador de Samsung, va por el framebuffer (que elige el camino de Samsung).
+                if p.ruta.is_some() || RUTAS_FB.iter().any(|r| Self::controlador_es_decon(r)) {
+                    return Self::abrir_fb(p.ruta, camino);
+                }
+                // Si no, primero DRM/KMS, que es lo que traen los kernels actuales, y el
+                // framebuffer clásico queda de respaldo.
+                match Kms::abrir(None, p.formato, p.solo_mirar) {
+                    Ok(k) => Ok(Self::con_kms(k)),
+                    Err(kms) => match Self::abrir_fb(None, camino) {
+                        Ok(pantalla) => {
+                            if !super::kms::tarjetas().is_empty() {
+                                crate::plataforma::registrar(&format!("pantalla: DRM/KMS no sirvió ({kms}): se usa el framebuffer clásico"));
+                            }
+                            Ok(pantalla)
+                        }
+                        Err(fb) => Err(io::Error::new(fb.kind(), format!("{fb}; y por DRM/KMS tampoco: {kms}"))),
+                    },
+                }
+            }
+        }
+    }
+
+    fn con_kms(k: Kms) -> Pantalla {
+        Pantalla { ancho: k.ancho, alto: k.alto, nombre: k.nombre.clone(), salida: Salida::Kms(k) }
+    }
+
+    /// Abre el framebuffer del kernel. Prueba la ruta de Android y la de Linux corriente.
+    fn abrir_fb(ruta: Option<&str>, camino: CaminoDePantalla) -> io::Result<Pantalla> {
         let rutas: Vec<&str> = match ruta {
             Some(r) => vec![r],
-            None => vec!["/dev/graphics/fb0", "/dev/fb0"],
+            None => RUTAS_FB.to_vec(),
         };
         let mut ultimo = io::Error::new(io::ErrorKind::NotFound, "no hay pantalla del kernel (framebuffer)");
         for r in rutas {
@@ -356,7 +516,7 @@ impl Pantalla {
             .is_some_and(|n| n.contains("decon"))
     }
 
-    fn con_archivo(archivo: File, ruta: &str, camino: crate::perfil::CaminoDePantalla) -> io::Result<Pantalla> {
+    fn con_archivo(archivo: File, ruta: &str, camino: CaminoDePantalla) -> io::Result<Pantalla> {
         let fd = archivo.as_raw_fd();
         let mut var = VarInfo::default();
         let mut fix: FixInfo = unsafe { std::mem::zeroed() };
@@ -383,12 +543,11 @@ impl Pantalla {
         // conserva o no la memoria del framebuffer. (Además, en ese equipo el framebuffer clásico
         // informa mal el orden de los colores: TWRP tiene que corregirlo a mano.) Lo pide el
         // perfil del equipo; si el perfil no dice (un equipo sin perfil), se mira qué controlador
-        // maneja la pantalla. En un PC o emulador se usa el framebuffer clásico.
-        use crate::perfil::CaminoDePantalla;
+        // maneja la pantalla.
         let quiere_decon = match camino {
             CaminoDePantalla::Decon => true,
-            CaminoDePantalla::Framebuffer => false,
             CaminoDePantalla::Auto => Self::controlador_es_decon(ruta),
+            CaminoDePantalla::Framebuffer | CaminoDePantalla::Kms => false,
         };
         let mut decon = None;
         let mut error_decon = None;
@@ -415,20 +574,15 @@ impl Pantalla {
         }
         let nombre = String::from_utf8_lossy(&fix.id).trim_end_matches('\0').to_string();
         let opaco = if var.transp.length > 0 { ((1u32 << var.transp.length) - 1) << var.transp.offset } else { 0xFF00_0000 };
+        let fb = Fb { archivo, mem: mem as *mut u8, mem_len, paso, rojo: var.red.offset, verde: var.green.offset, azul: var.blue.offset, opaco, var };
         Ok(Pantalla {
-            archivo,
-            mem: mem as *mut u8,
-            mem_len,
-            decon,
             ancho: var.xres as usize,
             alto: var.yres as usize,
-            paso,
-            rojo: var.red.offset,
-            verde: var.green.offset,
-            azul: var.blue.offset,
-            opaco,
-            var,
             nombre: if nombre.is_empty() { ruta.to_string() } else { nombre },
+            salida: match decon {
+                Some(d) => Salida::Decon(fb, d),
+                None => Salida::Clasico(fb),
+            },
         })
     }
 
@@ -437,45 +591,56 @@ impl Pantalla {
         let fd = ion.as_raw_fd();
         let a = BufferIon::pedir(fd, len)?;
         let b = BufferIon::pedir(fd, len)?;
-        Ok(Decon { buffers: [a, b], atras: 0, danio_previo: None, completos: 2 })
+        Ok(Decon { buffers: [a, b], dos: DosImagenes::nuevo(0) })
     }
 
     /// Qué camino se usa para llegar al panel.
     pub fn camino(&self) -> &'static str {
-        if self.decon.is_some() {
-            "ION + DECON (Samsung)"
-        } else {
-            "framebuffer"
+        match &self.salida {
+            Salida::Decon(..) => "ION + DECON (Samsung)",
+            Salida::Clasico(_) => "framebuffer",
+            Salida::Kms(_) => "DRM/KMS",
         }
     }
 
     pub fn descripcion(&self) -> String {
+        let fb = match &self.salida {
+            Salida::Kms(k) => return k.descripcion(),
+            Salida::Clasico(fb) | Salida::Decon(fb, _) => fb,
+        };
         format!(
             "{} · {}×{} (virtual {}×{}) · {} bpp · línea de {} bytes · memoria {} KiB · R@{} G@{} B@{} A@{}/{}",
             self.nombre,
             self.ancho,
             self.alto,
-            self.var.xres_virtual,
-            self.var.yres_virtual,
-            self.var.bits_per_pixel,
-            self.paso,
-            self.mem_len / 1024,
-            self.rojo,
-            self.verde,
-            self.azul,
-            self.var.transp.offset,
-            self.var.transp.length,
+            fb.var.xres_virtual,
+            fb.var.yres_virtual,
+            fb.var.bits_per_pixel,
+            fb.paso,
+            fb.mem_len / 1024,
+            fb.rojo,
+            fb.verde,
+            fb.azul,
+            fb.var.transp.offset,
+            fb.var.transp.length,
         )
     }
 
     /// Enciende (o apaga) el panel.
-    pub fn encender(&self, si: bool) -> io::Result<()> {
-        // FB_BLANK_UNBLANK = 0, FB_BLANK_POWERDOWN = 4.
-        let modo: libc::c_ulong = if si { 0 } else { 4 };
-        if unsafe { libc::ioctl(self.archivo.as_raw_fd(), FBIOBLANK as _, modo) } != 0 {
-            return Err(io::Error::last_os_error());
+    pub fn encender(&mut self, si: bool) -> io::Result<()> {
+        let alto = self.alto;
+        match &mut self.salida {
+            Salida::Kms(k) => k.encender(si),
+            Salida::Clasico(fb) => {
+                if !si {
+                    // Hay controladores que no saben apagar el panel: que al menos no quede
+                    // a la vista lo último que se mostró con el equipo ya bloqueado.
+                    fb.negro(alto);
+                }
+                fb.encender(si)
+            }
+            Salida::Decon(fb, _) => fb.encender(si),
         }
-        Ok(())
     }
 
     /// Copia lo dibujado a la pantalla, girándolo si hace falta, y le pide al kernel mostrarlo.
@@ -485,8 +650,6 @@ impl Pantalla {
         if lienzo.ancho != lw || lienzo.alto != lh {
             return Err(io::Error::other("lo dibujado no tiene el tamaño de la pantalla"));
         }
-        let (sr, sg, sb, op) = (self.rojo, self.verde, self.azul, self.opaco);
-        let directo = sr == 0 && sg == 8 && sb == 16;
         let (w, h) = (self.ancho, self.alto);
         // La zona que cambió, llevada a filas del panel según el giro.
         let filas = dano.map(|d| match giro {
@@ -495,39 +658,28 @@ impl Pantalla {
             Giro::Derecha => (d.x0, d.x1),
             Giro::Izquierda => (h.saturating_sub(d.x1), h.saturating_sub(d.x0)),
         });
-        // Destino: la imagen de atrás (Samsung) o la memoria del framebuffer clásico.
-        let (mem, paso, directo, conv_op, filas) = match &mut self.decon {
-            Some(d) => {
-                // Con dos imágenes alternadas, la de atrás tiene dos fotogramas de atraso:
-                // hay que copiarle lo que cambió ahora y lo que cambió en el anterior.
-                let ahora = filas;
-                let copiar = if d.completos > 0 {
-                    d.completos -= 1;
-                    None
-                } else {
-                    match (ahora, d.danio_previo) {
-                        (Some((a0, a1)), Some((p0, p1))) => Some((a0.min(p0), a1.max(p1))),
-                        _ => None,
-                    }
-                };
-                d.danio_previo = ahora;
-                (d.buffers[d.atras].mem, w * 4, true, 0xFF00_0000u32, copiar)
+        // Destino: dónde se escribe, cuánto mide cada fila, dónde va cada color dentro del
+        // píxel (rojo, verde, azul y los bits de «opaco») y qué filas hay que copiar.
+        let (mem, paso, (sr, sg, sb, op), filas) = match &mut self.salida {
+            // Con dos imágenes alternadas (Samsung y DRM/KMS) se dibuja en la de atrás.
+            Salida::Decon(_, d) => {
+                let copiar = d.dos.filas_por_copiar(filas);
+                (d.buffers[d.dos.atras].mem, w * 4, (0, 8, 16, 0xFF00_0000u32), copiar)
             }
-            None => {
-                if self.paso * h > self.mem_len {
+            Salida::Kms(k) => {
+                let (mem, paso) = k.destino()?;
+                let f = k.formato;
+                (mem, paso, (f.rojo, f.verde, f.azul, f.opaco), k.dos.filas_por_copiar(filas))
+            }
+            // El framebuffer clásico es una sola imagen: la que está en pantalla.
+            Salida::Clasico(fb) => {
+                if fb.paso * h > fb.mem_len {
                     return Err(io::Error::other("la memoria de la pantalla es más chica que la imagen"));
                 }
-                (self.mem, self.paso, directo, op, filas)
+                (fb.mem, fb.paso, (fb.rojo, fb.verde, fb.azul, fb.opaco), filas)
             }
         };
-        let op = conv_op;
-        let conv = move |p: u32| -> u32 {
-            if directo {
-                p | op
-            } else {
-                ((p & 255) << sr) | (((p >> 8) & 255) << sg) | (((p >> 16) & 255) << sb) | op
-            }
-        };
+        let conv = move |p: u32| pixel_de_pantalla(p, sr, sg, sb, op);
         // Cada fila del panel se arma leyendo lo dibujado en la dirección que toca según el giro.
         let fila = |y: usize, dst: &mut [u32]| fila_del_panel(lienzo, giro, w, h, y, dst, &conv);
         let (y0, y1) = match filas {
@@ -561,78 +713,77 @@ impl Pantalla {
         self.presentar()
     }
 
-    /// Le dice al kernel que muestre la memoria (necesario en la tablet: el controlador
-    /// de pantalla de Samsung no la refresca solo).
+    /// Le pide al kernel que muestre lo recién copiado.
     pub fn presentar(&mut self) -> io::Result<()> {
-        if self.decon.is_some() {
-            return self.presentar_decon();
-        }
-        let mut v = self.var;
-        v.xoffset = 0;
-        v.yoffset = 0;
-        v.activate = 0; // FB_ACTIVATE_NOW
-        let fd = self.archivo.as_raw_fd();
-        if unsafe { libc::ioctl(fd, FBIOPAN_DISPLAY as _, &v) } != 0 {
-            let e = io::Error::last_os_error();
-            // Algunos controladores no tienen «pan» pero aceptan volver a poner el modo.
-            if unsafe { libc::ioctl(fd, FBIOPUT_VSCREENINFO as _, &v) } != 0 {
-                return Err(e);
-            }
-        }
-        Ok(())
-    }
-}
-
-impl Pantalla {
-    /// Entrega la imagen de atrás al controlador de Samsung y pasa a dibujar en la otra.
-    fn presentar_decon(&mut self) -> io::Result<()> {
         let (w, h) = (self.ancho as u32, self.alto as u32);
-        let fd = self.archivo.as_raw_fd();
-        let Some(d) = self.decon.as_mut() else { return Ok(()) };
-        let marco = Marco { x: 0, y: 0, w, h, f_w: w, f_h: h };
-        let mut datos = WinConfigData { fence: -1, fd_odma: -1, ..Default::default() };
-        for c in datos.config.iter_mut() {
-            c.buf.fd_idma = [-1; 3];
-            c.buf.fence_fd = -1;
-            c.buf.rel_fence = -1;
+        match &mut self.salida {
+            Salida::Decon(fb, d) => presentar_decon(fb.archivo.as_raw_fd(), d, w, h),
+            Salida::Kms(k) => k.presentar(),
+            Salida::Clasico(fb) => fb.presentar(),
         }
-        let c = &mut datos.config[VENTANA];
-        c.state = DECON_WIN_STATE_BUFFER;
-        c.buf.fd_idma[0] = d.buffers[d.atras].fd;
-        c.buf.plane_alpha = 255;
-        c.buf.blending = 0; // sin mezcla: la imagen es opaca
-        c.buf.idma_type = IDMA_G0;
-        c.buf.format = DECON_PIXEL_FORMAT_RGBA_8888;
-        c.buf.src = marco;
-        c.dst = marco;
-        if unsafe { libc::ioctl(fd, S3CFB_WIN_CONFIG as _, &mut datos) } != 0 {
-            return Err(etapa("entregar la imagen al controlador de pantalla (S3CFB_WIN_CONFIG)"));
-        }
-        // El kernel devuelve «vallas» (avisos de sincronía) como descriptores: la general
-        // avisa cuando la imagen ya está en pantalla. Se espera un momento y se cierran.
-        if datos.fence >= 0 {
-            let mut p = libc::pollfd { fd: datos.fence, events: libc::POLLIN, revents: 0 };
-            unsafe {
-                libc::poll(&mut p, 1, 100);
-                libc::close(datos.fence);
-            }
-        }
-        for c in datos.config.iter() {
-            if c.buf.rel_fence >= 0 {
-                unsafe { libc::close(c.buf.rel_fence) };
-            }
-        }
-        d.atras = 1 - d.atras;
-        Ok(())
     }
 
     /// Tras un giro (o al despertar) hay que volver a copiar las dos imágenes enteras.
     pub fn repintar_todo(&mut self) {
-        if let Some(d) = self.decon.as_mut() {
-            d.completos = 2;
-            d.danio_previo = None;
+        match &mut self.salida {
+            Salida::Decon(_, d) => d.dos.repintar_todo(),
+            Salida::Kms(k) => k.dos.repintar_todo(),
+            Salida::Clasico(_) => {}
         }
     }
+}
+
+/// Dónde buscar el framebuffer: la ruta de Android y la de Linux corriente.
+const RUTAS_FB: [&str; 2] = ["/dev/graphics/fb0", "/dev/fb0"];
+
+/// Un píxel de lo dibujado (rojo en los 8 bits de abajo, luego verde y azul) llevado al
+/// formato de la pantalla: cada color a su posición, más los bits de «opaco».
+#[inline]
+pub fn pixel_de_pantalla(p: u32, rojo: u32, verde: u32, azul: u32, opaco: u32) -> u32 {
+    if rojo == 0 && verde == 8 && azul == 16 {
+        p | opaco
+    } else {
+        ((p & 255) << rojo) | (((p >> 8) & 255) << verde) | (((p >> 16) & 255) << azul) | opaco
+    }
+}
+
+/// Entrega la imagen de atrás al controlador de Samsung y pasa a dibujar en la otra.
+fn presentar_decon(fd: i32, d: &mut Decon, w: u32, h: u32) -> io::Result<()> {
+    let marco = Marco { x: 0, y: 0, w, h, f_w: w, f_h: h };
+    let mut datos = WinConfigData { fence: -1, fd_odma: -1, ..Default::default() };
+    for c in datos.config.iter_mut() {
+        c.buf.fd_idma = [-1; 3];
+        c.buf.fence_fd = -1;
+        c.buf.rel_fence = -1;
+    }
+    let c = &mut datos.config[VENTANA];
+    c.state = DECON_WIN_STATE_BUFFER;
+    c.buf.fd_idma[0] = d.buffers[d.dos.atras].fd;
+    c.buf.plane_alpha = 255;
+    c.buf.blending = 0; // sin mezcla: la imagen es opaca
+    c.buf.idma_type = IDMA_G0;
+    c.buf.format = DECON_PIXEL_FORMAT_RGBA_8888;
+    c.buf.src = marco;
+    c.dst = marco;
+    if unsafe { libc::ioctl(fd, S3CFB_WIN_CONFIG as _, &mut datos) } != 0 {
+        return Err(etapa("entregar la imagen al controlador de pantalla (S3CFB_WIN_CONFIG)"));
+    }
+    // El kernel devuelve «vallas» (avisos de sincronía) como descriptores: la general
+    // avisa cuando la imagen ya está en pantalla. Se espera un momento y se cierran.
+    if datos.fence >= 0 {
+        let mut p = libc::pollfd { fd: datos.fence, events: libc::POLLIN, revents: 0 };
+        unsafe {
+            libc::poll(&mut p, 1, 100);
+            libc::close(datos.fence);
+        }
+    }
+    for c in datos.config.iter() {
+        if c.buf.rel_fence >= 0 {
+            unsafe { libc::close(c.buf.rel_fence) };
+        }
+    }
+    d.dos.alternar();
+    Ok(())
 }
 
 /// Arma la fila `y` del panel (de `w`×`h` píxeles) a partir de lo dibujado, según el giro.
@@ -661,16 +812,6 @@ pub fn fila_del_panel(lienzo: &Lienzo, giro: Giro, w: usize, h: usize, y: usize,
             // Panel (x, y) ← dibujo (h-1-y, x).
             for (x, d) in dst.iter_mut().enumerate() {
                 *d = conv(lienzo.px[x * lw + (h - 1 - y)]);
-            }
-        }
-    }
-}
-
-impl Drop for Pantalla {
-    fn drop(&mut self) {
-        if !self.mem.is_null() {
-            unsafe {
-                libc::munmap(self.mem as *mut libc::c_void, self.mem_len);
             }
         }
     }

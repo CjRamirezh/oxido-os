@@ -6,6 +6,7 @@
 //! cambia quién pone los píxeles y de dónde vienen los toques.
 
 pub mod inicio;
+pub mod kms;
 pub mod pantalla;
 pub mod tactil;
 
@@ -31,8 +32,12 @@ pub struct Opciones {
     pub equipo: Option<String>,
     /// Salir solo después de estos segundos (red de seguridad en las pruebas).
     pub segundos: Option<f64>,
-    /// Ruta del framebuffer; `None` = buscarlo.
+    /// Ruta de la pantalla (`/dev/fb0`, `/dev/dri/card0`); `None` = buscarla.
     pub fb: Option<String>,
+    /// Camino de pantalla pedido a mano. `None` = el del perfil del equipo.
+    pub pantalla: Option<crate::perfil::CaminoDePantalla>,
+    /// Con DRM/KMS: formato de píxel a probar primero (para un equipo que muestre los colores cambiados).
+    pub formato: Option<String>,
     /// App que se abre al empezar (salta el arranque y el bloqueo).
     pub abrir: Option<AppId>,
     /// Solo mostrar barras de colores (para comprobar la pantalla) y salir.
@@ -65,6 +70,8 @@ impl Default for Opciones {
             equipo: None,
             segundos: None,
             fb: None,
+            pantalla: None,
+            formato: None,
             abrir: None,
             prueba_pantalla: false,
             info: false,
@@ -113,6 +120,16 @@ impl Opciones {
                 }
                 "--segundos" => o.segundos = Some(valor(&mut i)?.parse().map_err(|_| "segundos no válidos".to_string())?),
                 "--fb" => o.fb = Some(valor(&mut i)?),
+                "--pantalla" => {
+                    let v = valor(&mut i)?;
+                    let nombres = crate::perfil::CaminoDePantalla::NOMBRES.join(", ");
+                    o.pantalla = Some(crate::perfil::CaminoDePantalla::desde(&v).ok_or_else(|| format!("camino de pantalla desconocido: {v} (usa {nombres})"))?);
+                }
+                "--formato" => {
+                    let v = valor(&mut i)?;
+                    kms::formatos_en_orden(Some(&v))?;
+                    o.formato = Some(v);
+                }
                 "--abrir" => {
                     let v = valor(&mut i)?;
                     o.abrir = Some(AppId::from_name(&v).ok_or_else(|| format!("no existe la app '{v}'"))?);
@@ -148,7 +165,11 @@ pub const AYUDA: &str = "Óxido OS directo sobre el kernel Linux (sin Android)
   --equipo <id>         usar ese perfil de equipo en vez de reconocerlo (ver equipos/)
   --segundos <n>        salir solo tras n segundos
   --abrir <app>         abrir una app al empezar
-  --fb <ruta>           framebuffer a usar (por defecto lo busca)
+  --pantalla <camino>   cómo llegar al panel: auto, kms (DRM/KMS), framebuffer o decon (Samsung).
+                        Por defecto, lo que diga el perfil del equipo
+  --fb <ruta>           qué pantalla usar: /dev/fb0, /dev/dri/card0… (por defecto la busca)
+  --formato <nombre>    con DRM/KMS, formato de píxel a probar primero: XRGB8888, XBGR8888,
+                        ARGB8888 o ABGR8888 (si los colores salen cambiados)
   --prueba-pantalla     mostrar barras de colores y salir
   --zona <nombre>       zona horaria, p. ej. America/Santiago (se recuerda para la próxima vez)
   --info                decir qué pantalla y entradas hay, y salir
@@ -435,6 +456,16 @@ pub fn principal(mut o: Opciones) -> i32 {
                     }
                 }
                 "segundos" => o.segundos = valor.parse().ok(),
+                "pantalla" => match crate::perfil::CaminoDePantalla::desde(&valor) {
+                    Some(c) => o.pantalla = Some(c),
+                    None => registrar(&format!("camino de pantalla desconocido: oxido.pantalla={valor}")),
+                },
+                "fb" => o.fb = Some(valor),
+                "formato" => match kms::formatos_en_orden(Some(&valor)) {
+                    Ok(_) => o.formato = Some(valor),
+                    Err(e) => registrar(&e),
+                },
+                "barras" => o.prueba_pantalla = valor != "0",
                 "abrir" => o.abrir = AppId::from_name(&valor),
                 "zona" => o.zona = Some(valor),
                 _ => registrar(&format!("opción del kernel desconocida: oxido.{nombre}")),
@@ -470,7 +501,13 @@ pub fn principal(mut o: Opciones) -> i32 {
     let intentos = if o.inicio { 100 } else { 1 };
     let mut pantalla = None;
     for i in 0..intentos {
-        match Pantalla::abrir(o.fb.as_deref(), equipo.camino_de_pantalla()) {
+        let pedido = pantalla::Pedido {
+            ruta: o.fb.as_deref(),
+            camino: o.pantalla.unwrap_or_else(|| equipo.camino_de_pantalla()),
+            formato: o.formato.as_deref(),
+            solo_mirar: o.info,
+        };
+        match Pantalla::abrir(&pedido) {
             Ok(p) => {
                 pantalla = Some(p);
                 break;
@@ -538,6 +575,9 @@ pub fn principal(mut o: Opciones) -> i32 {
         PuenteLinux::nuevo().luz(0.8);
         registrar("barras de colores en pantalla");
         std::thread::sleep(Duration::from_secs_f64(o.segundos.unwrap_or(5.0)));
+        if o.inicio {
+            inicio::terminar(inicio::Final::Reiniciar);
+        }
         return 0;
     }
 

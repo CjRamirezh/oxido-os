@@ -302,6 +302,134 @@ fn opciones_de_la_linea_de_ordenes() {
     assert!(Opciones::de_argumentos(&a("--no-existe")).is_err());
     assert!(Opciones::de_argumentos(&a("--datos")).is_err(), "falta el valor");
     assert_eq!(Opciones::de_argumentos(&a("--tamano 1920x1200 --png x.png")).unwrap().tamano, Some((1920, 1200)));
+    // El camino de pantalla y el formato de píxel se pueden pedir a mano.
+    use crate::perfil::CaminoDePantalla;
+    assert_eq!(Opciones::de_argumentos(&a("--info")).unwrap().pantalla, None, "por defecto manda el perfil del equipo");
+    let o = Opciones::de_argumentos(&a("--pantalla kms --fb /dev/dri/card1 --formato xbgr8888")).unwrap();
+    assert_eq!((o.pantalla, o.fb.as_deref(), o.formato.as_deref()), (Some(CaminoDePantalla::Kms), Some("/dev/dri/card1"), Some("xbgr8888")));
+    assert_eq!(Opciones::de_argumentos(&a("--pantalla framebuffer")).unwrap().pantalla, Some(CaminoDePantalla::Framebuffer));
+    assert!(Opciones::de_argumentos(&a("--pantalla wayland")).is_err());
+    assert!(Opciones::de_argumentos(&a("--formato RGB565")).is_err());
+}
+
+// ---------- La pantalla por DRM/KMS ----------
+
+#[test]
+fn con_dos_imagenes_alternadas_la_pantalla_siempre_queda_completa() {
+    use crate::directo::pantalla::DosImagenes;
+    // Un panel de 40 filas: cada fila guarda en qué fotograma se pintó por última vez.
+    const ALTO: usize = 40;
+    let mut imagenes = [[u32::MAX; ALTO]; 2];
+    let mut dibujado = [0u32; ALTO];
+    let mut dos = DosImagenes::nuevo(1);
+    let mut semilla = 12345u32;
+    let mut azar = move |n: u32| {
+        semilla = semilla.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (semilla >> 8) % n
+    };
+    for fotograma in 1..=600u32 {
+        // Cambia un tramo de filas al azar; de vez en cuando cambia todo.
+        let dano = match azar(10) {
+            0 => None,
+            _ => {
+                let a = azar(ALTO as u32) as usize;
+                Some((a, (a + 1 + azar(8) as usize).min(ALTO)))
+            }
+        };
+        let (a, b) = dano.unwrap_or((0, ALTO));
+        dibujado[a..b].fill(fotograma);
+        // De vez en cuando, un giro o un despertar: hay que repintar las dos imágenes.
+        if azar(25) == 0 {
+            imagenes = [[u32::MAX; ALTO]; 2];
+            dos.repintar_todo();
+        }
+        let (c0, c1) = dos.filas_por_copiar(dano).unwrap_or((0, ALTO));
+        imagenes[dos.atras][c0..c1].copy_from_slice(&dibujado[c0..c1]);
+        // La imagen de atrás es la que pasa a pantalla: tiene que ser igual a lo dibujado.
+        assert_eq!(imagenes[dos.atras], dibujado, "fotograma {fotograma}: quedaron filas viejas en pantalla");
+        dos.alternar();
+    }
+}
+
+#[test]
+fn kms_elige_la_pantalla_propia_del_equipo_su_resolucion_y_su_controlador() {
+    use crate::directo::kms::{elegir_conector, elegir_crtc, elegir_modo, nombre_de_conector, Codificador, Modo, CONECTADO, SIN_SABER};
+    const DESCONECTADO: u32 = 2;
+    let (hdmi, edp, dsi, escritura) = (11, 14, 16, 18);
+    // Cada salida: (tipo, estado, cuántas resoluciones ofrece).
+    // Con un monitor enchufado y el panel propio, gana el panel propio.
+    assert_eq!(elegir_conector(&[(hdmi, CONECTADO, 5), (edp, CONECTADO, 2)]), Some(1));
+    // Si el panel no está, el monitor.
+    assert_eq!(elegir_conector(&[(edp, DESCONECTADO, 0), (hdmi, CONECTADO, 5)]), Some(1));
+    // Un panel que no sabe decir si está conectado sirve cuando nadie más lo está…
+    assert_eq!(elegir_conector(&[(hdmi, DESCONECTADO, 0), (dsi, SIN_SABER, 1)]), Some(1));
+    // …pero no le gana a uno que sí dice estarlo.
+    assert_eq!(elegir_conector(&[(dsi, SIN_SABER, 1), (hdmi, CONECTADO, 5)]), Some(1));
+    // Sin resoluciones no hay nada que mostrar; y la salida «de escritura» no es una pantalla.
+    assert_eq!(elegir_conector(&[(hdmi, CONECTADO, 0), (escritura, CONECTADO, 3)]), None);
+    assert_eq!(elegir_conector(&[]), None);
+
+    // La resolución: la que el panel marca como propia (bit 8); si no marca, la primera.
+    let m = |w: u16, h: u16, tipo: u32| Modo { hdisplay: w, vdisplay: h, tipo, ..Default::default() };
+    assert_eq!(elegir_modo(&[m(1920, 1080, 0), m(1280, 800, 8), m(640, 480, 0)]).map(|m| m.hdisplay), Some(1280));
+    assert_eq!(elegir_modo(&[m(1920, 1080, 0), m(640, 480, 0)]).map(|m| m.hdisplay), Some(1920));
+    assert!(elegir_modo(&[]).is_none());
+
+    // El controlador de salida: el que la salida ya usa; si no, el primero que pueda alimentarla
+    // (cada bit de `possible_crtcs` es una posición en la lista de controladores).
+    let cod = |crtc_id: u32, possible_crtcs: u32| Codificador { crtc_id, possible_crtcs, ..Default::default() };
+    assert_eq!(elegir_crtc(&[40, 50, 60], Some(&cod(50, 0b111)), &[cod(0, 0b001)]), Some(50));
+    assert_eq!(elegir_crtc(&[40, 50, 60], None, &[cod(0, 0b110)]), Some(50));
+    assert_eq!(elegir_crtc(&[40, 50, 60], Some(&cod(0, 0b100)), &[cod(0, 0b100)]), Some(60));
+    assert_eq!(elegir_crtc(&[40, 50, 60], Some(&cod(99, 0)), &[cod(0, 0b001)]), Some(40), "un controlador que no está en la lista no cuenta");
+    assert_eq!(elegir_crtc(&[40], None, &[cod(0, 0b010)]), None);
+
+    assert_eq!(nombre_de_conector(edp, 1), "eDP-1");
+    assert_eq!(nombre_de_conector(hdmi, 2), "HDMI-A-2");
+    assert_eq!(nombre_de_conector(dsi, 1), "DSI-1");
+    assert_eq!(nombre_de_conector(99, 1), "Unknown-1");
+}
+
+#[test]
+fn cada_formato_de_pantalla_recibe_los_colores_en_su_lugar() {
+    use crate::directo::kms::{formatos_en_orden, FORMATOS};
+    use crate::directo::pantalla::pixel_de_pantalla;
+    // Un píxel de lo dibujado: rojo 0x11, verde 0x22, azul 0x33.
+    let dibujado = u32::from_le_bytes([0x11, 0x22, 0x33, 0x00]);
+    for f in FORMATOS {
+        let en_memoria = pixel_de_pantalla(dibujado, f.rojo, f.verde, f.azul, f.opaco).to_le_bytes();
+        // Los nombres del kernel se leen del bit más alto al más bajo: «XRGB» en memoria es azul, verde, rojo, relleno.
+        let esperado = if f.nombre.ends_with("RGB8888") { [0x33, 0x22, 0x11, 0xFF] } else { [0x11, 0x22, 0x33, 0xFF] };
+        assert_eq!(en_memoria, esperado, "{}", f.nombre);
+    }
+    // El framebuffer clásico de la SM-T510 y el camino de Samsung usan el orden directo.
+    assert_eq!(pixel_de_pantalla(dibujado, 0, 8, 16, 0xFF00_0000).to_le_bytes(), [0x11, 0x22, 0x33, 0xFF]);
+
+    // El orden en que se prueban: el de siempre, o con el pedido a mano adelante.
+    let nombres = |pedido| formatos_en_orden(pedido).unwrap().iter().map(|f| f.nombre).collect::<Vec<_>>();
+    assert_eq!(nombres(None), ["XRGB8888", "XBGR8888", "ARGB8888", "ABGR8888"]);
+    assert_eq!(nombres(Some("abgr8888")), ["ABGR8888", "XRGB8888", "XBGR8888", "ARGB8888"]);
+    assert!(formatos_en_orden(Some("RGB565")).is_err());
+}
+
+#[test]
+fn reconoce_el_aviso_de_que_la_imagen_ya_esta_en_pantalla() {
+    use crate::directo::kms::hay_aviso_de_volteo;
+    // Cada aviso del kernel: tipo, largo total y sus datos.
+    let aviso = |tipo: u32, largo: u32| {
+        let mut v = vec![0u8; largo as usize];
+        v[..4].copy_from_slice(&tipo.to_ne_bytes());
+        v[4..8].copy_from_slice(&largo.to_ne_bytes());
+        v
+    };
+    let (refresco, volteo) = (1, 2);
+    assert!(hay_aviso_de_volteo(&aviso(volteo, 32)));
+    assert!(!hay_aviso_de_volteo(&aviso(refresco, 32)));
+    assert!(hay_aviso_de_volteo(&[aviso(refresco, 32), aviso(volteo, 32)].concat()), "puede venir detrás de otro aviso");
+    assert!(!hay_aviso_de_volteo(&[]));
+    assert!(!hay_aviso_de_volteo(&aviso(volteo, 32)[..6]), "un aviso cortado no cuenta");
+    // Un largo imposible no deja al programa dando vueltas.
+    assert!(!hay_aviso_de_volteo(&[aviso(refresco, 8), vec![0u8; 16]].concat()));
 }
 
 #[test]

@@ -7,7 +7,13 @@
 #   scripts/emulador.sh correr           lo arranca en una ventana (cerrar la ventana = apagar)
 #   scripts/emulador.sh prueba [seg]     lo arranca sin ventana, saca una captura y lo apaga
 #
-# Opciones (variables): TAMANO=1280x800  DENSIDAD=1  EXTRA="oxido.abrir=pdf"
+# Opciones (variables): TAMANO=1280x800  DENSIDAD=1  EXTRA="oxido.abrir=notas"
+#   TARJETA=vga|virtio|simple    la tarjeta de pantalla del emulador (por defecto vga). «simple»
+#                                es la pantalla que deja puesta el arranque, sin controlador propio
+#   PANTALLA=auto|kms|framebuffer   por cuál camino llega Óxido OS a la pantalla (por defecto auto)
+#   BARRAS=1                     mostrar solo las barras de colores (para revisar el orden de colores)
+#   TOQUES="x,y;encendido;captura;…"   en «prueba»: toques (fracciones de la pantalla), botón de
+#                                encendido y capturas intermedias, uno por segundo
 # QEMU y el kernel se bajaron a ~/Android/qemu (sin instalar nada en el sistema).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -28,10 +34,12 @@ DISCO_DATOS=dist/emulador-datos.img
 
 preparar() {
   ARQ=x86_64 scripts/directo.sh compilar
-  # La pantalla (bochs) y el puntero (virtio) del emulador son módulos del kernel:
-  # van dentro del disco de inicio y Óxido OS los carga al arrancar.
+  # Las pantallas (bochs para la tarjeta VGA, virtio-gpu) y el puntero (virtio) del emulador
+  # son módulos del kernel: van dentro del disco de inicio y Óxido OS los carga al arrancar.
   python3 scripts/imagen.py --disco dist/oxido-directo-x86_64 "$DISCO_INICIO" \
+    "$MODULOS/drivers/virtio/virtio_dma_buf.ko.zst=modulos/05-virtio_dma_buf.ko.zst" \
     "$MODULOS/drivers/gpu/drm/tiny/bochs.ko.zst=modulos/10-bochs.ko.zst" \
+    "$MODULOS/drivers/gpu/drm/virtio/virtio-gpu.ko.zst=modulos/11-virtio-gpu.ko.zst" \
     "$MODULOS/drivers/virtio/virtio_input.ko.zst=modulos/20-virtio_input.ko.zst"
   disco_de_datos
 }
@@ -47,11 +55,23 @@ disco_de_datos() {
 lanzar() {
   [ -f "$DISCO_INICIO" ] || preparar
   disco_de_datos
+  local VIDEO=() KERNEL_EXTRA=""
+  case "${TARJETA:-vga}" in
+    vga) VIDEO=(-device "VGA,xres=$ANCHO,yres=$ALTO,edid=on") ;;
+    virtio) VIDEO=(-device "virtio-gpu-pci,xres=$ANCHO,yres=$ALTO") ;;
+    simple)
+      # Sin controlador propio: el arranque deja puesto un modo de 1024×768 (vga=0x344) y el
+      # kernel lo ofrece tal cual. Así queda un PC cualquiera antes de cargar su controlador.
+      VIDEO=(-device VGA); KERNEL_EXTRA="vga=0x344 module_blacklist=bochs" ;;
+    *) echo "TARJETA desconocida: $TARJETA (usa vga, virtio o simple)" >&2; exit 64 ;;
+  esac
+  [ -z "${PANTALLA:-}" ] || KERNEL_EXTRA="$KERNEL_EXTRA oxido.pantalla=$PANTALLA"
+  [ -z "${BARRAS:-}" ] || KERNEL_EXTRA="$KERNEL_EXTRA oxido.barras=$BARRAS"
   "$QEMU" -L "$Q/raiz/usr/share/qemu" -L "$Q/raiz/usr/share/seabios" \
     -enable-kvm -cpu host -m 2048 -smp 4 -no-reboot -nic none \
     -kernel "$KERNEL" -initrd "$DISCO_INICIO" \
-    -append "console=ttyS0 loglevel=5 oxido.densidad=$DENSIDAD ${EXTRA:-}" \
-    -device VGA,xres="$ANCHO",yres="$ALTO",edid=on -device virtio-tablet-pci \
+    -append "console=ttyS0 loglevel=5 printk.devkmsg=on oxido.densidad=$DENSIDAD $KERNEL_EXTRA ${EXTRA:-}" \
+    -vga none "${VIDEO[@]}" -device virtio-tablet-pci \
     -drive "file=$DISCO_DATOS,format=raw,if=virtio" \
     "$@"
 }

@@ -163,10 +163,28 @@ pub struct Arranque {
 pub enum CaminoDePantalla {
     /// El de Samsung Exynos: memoria ION entregada al controlador DECON.
     Decon,
-    /// El framebuffer clásico de Linux.
+    /// El framebuffer clásico de Linux (`/dev/fb0`).
     Framebuffer,
-    /// Mirar qué controlador maneja la pantalla y decidir.
+    /// DRM/KMS, el de los kernels actuales (`/dev/dri/card0`).
+    Kms,
+    /// Mirar qué ofrece el kernel y decidir: DECON si lo maneja ese controlador; si no,
+    /// DRM/KMS; si no, el framebuffer clásico.
     Auto,
+}
+
+impl CaminoDePantalla {
+    /// Los nombres con que se escribe en un perfil o en una opción.
+    pub const NOMBRES: [&'static str; 4] = ["auto", "kms", "framebuffer", "decon"];
+
+    pub fn desde(texto: &str) -> Option<CaminoDePantalla> {
+        Some(match texto {
+            "auto" => CaminoDePantalla::Auto,
+            "kms" | "drm" => CaminoDePantalla::Kms,
+            "framebuffer" | "fb" => CaminoDePantalla::Framebuffer,
+            "decon" => CaminoDePantalla::Decon,
+            _ => return None,
+        })
+    }
 }
 
 /// Un número con coma decimal, como se escribe en español: 10,1.
@@ -181,8 +199,8 @@ impl Perfil {
         if p.id.is_empty() || p.id.contains(char::is_whitespace) {
             return Err("el id debe ser un nombre corto sin espacios".into());
         }
-        if !matches!(p.sin_android.pantalla.as_str(), "decon" | "framebuffer" | "auto") {
-            return Err(format!("sin_android.pantalla debe ser decon, framebuffer o auto (dice «{}»)", p.sin_android.pantalla));
+        if !CaminoDePantalla::NOMBRES.contains(&p.sin_android.pantalla.as_str()) {
+            return Err(format!("sin_android.pantalla debe ser {} (dice «{}»)", CaminoDePantalla::NOMBRES.join(", "), p.sin_android.pantalla));
         }
         if p.pantalla.densidad != 0.0 && !(0.5..=4.0).contains(&p.pantalla.densidad) {
             return Err("pantalla.densidad debe estar entre 0,5 y 4 (o ser 0 para elegirla según el panel)".into());
@@ -420,11 +438,7 @@ impl Perfil {
     }
 
     pub fn camino_de_pantalla(&self) -> CaminoDePantalla {
-        match self.sin_android.pantalla.as_str() {
-            "decon" => CaminoDePantalla::Decon,
-            "framebuffer" => CaminoDePantalla::Framebuffer,
-            _ => CaminoDePantalla::Auto,
-        }
+        CaminoDePantalla::desde(&self.sin_android.pantalla).unwrap_or(CaminoDePantalla::Auto)
     }
 
     /// Si el perfil no dice cómo es el panel (un equipo sin perfil), anota lo que resultó ser.
