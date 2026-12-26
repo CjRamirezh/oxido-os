@@ -50,7 +50,8 @@ reconoce el equipo solo, con las señas de `deteccion`; se le puede imponer uno 
 | `deteccion.modelos`, `deteccion.nombres_clave` | Con cuáles nombres exactos se presenta el equipo (Android: `ro.product.vendor.model`; kernel: `androidboot.em.model`). |
 | `deteccion.contiene` | Trozos que aparecen en el nombre que da el kernel (`/proc/device-tree/model`, o el nombre de producto en un PC). |
 | `sin_android.pantalla` | Camino de pantalla sin Android: `kms` (DRM/KMS, el de los kernels actuales), `framebuffer` (el clásico de Linux), `decon` (Samsung Exynos) o `auto` (decidir según lo que ofrezca el kernel). |
-| `sin_android.particion_datos` | Nombre de la partición donde Óxido OS guarda sus datos al arrancar solo. |
+| `sin_android.particion_datos` | Nombre de la partición donde Óxido OS guarda sus datos al arrancar solo: los ajustes y las carpetas de la persona (Documentos, Música). Tiene que estar en ext4; `scripts/sistema.sh datos formatear` la deja así. Conviene la grande del equipo (`userdata`). |
+| `sin_android.particion_datos_de_reserva` | Otra partición, para cuando la anterior no se puede montar (por ejemplo, porque todavía tiene el formato que le dejó Android). Sin ella, en ese caso el sistema arranca pero no recuerda nada. |
 | `sin_android.tactil_de_pruebas` | Dispositivo táctil al que los scripts de prueba inyectan toques. |
 | `sin_android.usb_archivos` | Lo mismo para cuando el equipo ofrece sus documentos por USB, con o sin el puerto de diagnóstico (`04e8:6860`). Si falta, van los genéricos `18d1:4ee1` (solo documentos) y `18d1:4ee2` (documentos y puerto). |
 | `sin_android.usb` | Números de fabricante y producto con que el equipo se presenta por USB en el puerto de diagnóstico (`04e8:685d`). Conviene usar los que ya usa su recuperación: el PC ya les da permiso. Si falta, van los genéricos `18d1:4ee7`. |

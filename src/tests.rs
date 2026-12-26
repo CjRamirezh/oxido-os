@@ -952,12 +952,12 @@ fn la_pregunta_por_los_documentos_se_contesta_tocando() {
         let mut h = tablet(PORTRAIT);
         h.state_mut().archivos_usb.pregunta = true;
         h.run_steps(3);
-        let _ = h.get_by_label("¿Mostrarle tus documentos a este computador?");
+        let _ = h.get_by_label("¿Mostrarle tus archivos a este computador?");
         tap(&mut h, boton);
         assert_eq!(h.state().archivos_usb.respuesta, Some(esperado), "al tocar «{boton}»");
         assert!(!h.state().archivos_usb.pregunta);
         h.run_steps(2);
-        assert!(h.query_by_label("¿Mostrarle tus documentos a este computador?").is_none(), "la pregunta se va al contestar");
+        assert!(h.query_by_label("¿Mostrarle tus archivos a este computador?").is_none(), "la pregunta se va al contestar");
     }
 }
 
@@ -968,7 +968,7 @@ fn bloqueada_no_pregunta_por_los_documentos() {
     app.archivos_usb.pregunta = true;
     let mut h = tablet_with(app, PORTRAIT);
     h.run_steps(3);
-    assert!(h.query_by_label("¿Mostrarle tus documentos a este computador?").is_none());
+    assert!(h.query_by_label("¿Mostrarle tus archivos a este computador?").is_none());
     // El puerto de diagnóstico sí pregunta con la tablet bloqueada (es otra puerta).
     h.state_mut().puerto.pregunta = true;
     h.run_steps(2);
@@ -987,7 +987,7 @@ fn ajustes_deja_elegir_a_quien_se_le_muestran_los_documentos() {
     h.run_steps(3);
     tap(&mut h, "Ajustes");
     h.run_steps(3);
-    let _ = h.get_by_label("Documentos por USB");
+    let _ = h.get_by_label("Archivos por USB");
     assert_eq!(h.state().archivos_usb.permiso, PermisoUsb::Cerrado, "viene cerrado");
     let _ = h.get_by_label("La tablet no ofrece sus archivos por el cable.");
     tap(&mut h, "Compartir siempre");

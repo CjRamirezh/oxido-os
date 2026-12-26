@@ -75,7 +75,9 @@ fn la_sm_t510_se_describe_como_siempre() {
     assert_eq!(p.puntos(), (1280.0, 800.0));
     assert_eq!(p.densidad(), 1.5);
     assert_eq!(p.camino_de_pantalla(), CaminoDePantalla::Decon);
-    assert_eq!(p.sin_android.particion_datos, "cache");
+    // Los datos van en la partición grande; si no se puede montar, en la chica.
+    assert_eq!(p.sin_android.particiones_de_datos(), ["userdata", "cache"]);
+    assert_eq!(perfil::SinAndroid { particion_datos_de_reserva: String::new(), ..p.sin_android.clone() }.particiones_de_datos(), ["userdata"]);
     // Por USB se presenta con los números que ya usa su recuperación: unos para el puerto de
     // diagnóstico solo y otros cuando ofrece sus documentos (con o sin el puerto).
     assert_eq!(p.sin_android.numeros_usb(), (0x04e8, 0x685d));

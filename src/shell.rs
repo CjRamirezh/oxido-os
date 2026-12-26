@@ -5,13 +5,13 @@ use std::path::PathBuf;
 
 /// Árbol de archivos en memoria. `None` = carpeta, `Some(texto)` = archivo.
 ///
-/// Una de sus carpetas puede estar de verdad en el disco (`real`): la de documentos, que es la
-/// misma que usan las apps y la que se le muestra a un computador por USB. Lo que se haga
-/// dentro de ella se hace sobre archivos de verdad.
+/// Algunas de sus carpetas están de verdad en el disco (`reales`): Documentos y Música, que son
+/// las mismas que usan las apps y las que se le muestran a un computador por USB. Lo que se
+/// haga dentro de ellas se hace sobre archivos de verdad.
 pub struct Vfs {
     pub nodes: BTreeMap<String, Option<String>>,
-    /// Dónde va en el árbol la carpeta real y dónde está en el disco.
-    pub real: Option<(String, PathBuf)>,
+    /// Dónde va en el árbol cada carpeta real y dónde está en el disco.
+    pub reales: Vec<(String, PathBuf)>,
 }
 
 /// El archivo de texto más grande que se abre para leer o editar.
@@ -19,7 +19,7 @@ const TEXTO_MAX: u64 = 1024 * 1024;
 
 impl Vfs {
     pub fn vacio() -> Self {
-        Vfs { nodes: BTreeMap::new(), real: None }
+        Vfs { nodes: BTreeMap::new(), reales: Vec::new() }
     }
 
     pub fn new() -> Self {
@@ -124,7 +124,8 @@ impl Vfs {
         let _ = std::fs::create_dir_all(&carpeta);
         let prefijo = format!("{en}/");
         let adentro: Vec<(String, Option<String>)> = self.nodes.iter().filter(|(k, _)| k.starts_with(&prefijo)).map(|(k, v)| (k.clone(), v.clone())).collect();
-        self.real = Some((en.to_string(), carpeta));
+        self.reales.retain(|(base, _)| base != en);
+        self.reales.push((en.to_string(), carpeta));
         for (ruta, contenido) in adentro {
             self.nodes.remove(&ruta);
             let Some(destino) = self.en_disco(&ruta) else { continue };
@@ -145,10 +146,12 @@ impl Vfs {
         self.nodes.insert(en.to_string(), None);
     }
 
-    /// Si esta ruta del árbol cae dentro de la carpeta real, dónde está en el disco.
+    /// Si esta ruta del árbol cae dentro de una carpeta real, dónde está en el disco.
     pub fn en_disco(&self, p: &str) -> Option<PathBuf> {
-        let (base, carpeta) = self.real.as_ref()?;
-        let resto = if p == base { "" } else { p.strip_prefix(base.as_str())?.strip_prefix('/')? };
+        let (resto, carpeta) = self.reales.iter().find_map(|(base, carpeta)| {
+            let resto = if p == base { "" } else { p.strip_prefix(base.as_str())?.strip_prefix('/')? };
+            Some((resto, carpeta))
+        })?;
         let mut ruta = carpeta.clone();
         for parte in resto.split('/').filter(|s| !s.is_empty()) {
             if parte == "." || parte == ".." || parte.contains('\0') {
@@ -248,7 +251,7 @@ impl Vfs {
     }
 
     pub fn remove(&mut self, p: &str) -> Result<(), String> {
-        let es_la_real = self.real.as_ref().is_some_and(|(base, _)| base == p);
+        let es_la_real = self.reales.iter().any(|(base, _)| base == p);
         if p == "/" || p == "/sistema" || p == "/home" || p == "/home/usuario" || es_la_real {
             return Err(format!("{p}: protegido por el sistema"));
         }

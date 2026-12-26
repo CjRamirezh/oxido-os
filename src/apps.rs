@@ -143,9 +143,9 @@ impl OsApp {
                 if self.archivos_usb.disponible {
                     use crate::plataforma::PermisoUsb;
                     card(ui, pal, |ui| {
-                        ui.label(RichText::new("Documentos por USB").size(16.0).color(pal.text));
+                        ui.label(RichText::new("Archivos por USB").size(16.0).color(pal.text));
                         ui.label(
-                            RichText::new("La tablet aparece en el administrador de archivos de un computador conectado por el cable, para copiarle y sacarle documentos. El computador ve la carpeta Documentos y nada más.")
+                            RichText::new("La tablet aparece en el administrador de archivos de un computador conectado por el cable, para copiarle y sacarle documentos y música. El computador ve las carpetas Documentos y Música, y nada más.")
                                 .size(13.0)
                                 .color(pal.sub),
                         );
@@ -161,10 +161,10 @@ impl OsApp {
                         });
                         let estado = match (self.archivos_usb.permiso, self.archivos_usb.conectado) {
                             _ if self.archivos_usb.falla => "No se pudieron ofrecer por el cable: el kernel de este equipo no lo aceptó. Quedó anotado en el registro.",
-                            (_, true) => "Hay un computador viendo tus documentos ahora.",
+                            (_, true) => "Hay un computador viendo tus archivos ahora.",
                             (PermisoUsb::Cerrado, _) => "La tablet no ofrece sus archivos por el cable.",
                             (PermisoUsb::Preguntar, _) => "Cada computador que se conecte tendrá que ser aceptado aquí, con la tablet desbloqueada.",
-                            (PermisoUsb::Siempre, _) => "Cualquier computador que se enchufe con la tablet desbloqueada ve tus documentos.",
+                            (PermisoUsb::Siempre, _) => "Cualquier computador que se enchufe con la tablet desbloqueada ve tus archivos.",
                         };
                         ui.label(RichText::new(estado).size(13.0).color(if self.archivos_usb.conectado { pal.accent } else { pal.sub }));
                     });

@@ -98,29 +98,37 @@ pub fn montar_lo_basico() {
 
 /// Monta el disco de datos y deja el sistema listo. Devuelve la carpeta donde guardar.
 ///
-/// El disco es la partición con ese nombre: la que diga el perfil del equipo (en la SM-T510,
-/// `cache`, que Android casi no usa). Si no se puede montar, se sigue con memoria: el sistema
-/// funciona pero no recuerda nada.
-pub fn montar_datos(nombre_de_particion: &str) -> PathBuf {
+/// El disco es la partición que diga el perfil del equipo (en la SM-T510, `userdata`, la
+/// grande) o, si esa no se puede montar, la de reserva (`cache`). Si ninguna, se sigue con
+/// memoria: el sistema funciona pero no recuerda nada.
+pub fn montar_datos(particiones: &[&str]) -> PathBuf {
     const NOSUID: libc::c_ulong = libc::MS_NOSUID;
-    // El disco de datos puede tardar un momento en aparecer: el kernel detecta el almacenamiento en paralelo.
     let mut datos = None;
-    for intento in 0..50 {
-        if let Some(dev) = particion(nombre_de_particion) {
-            let dev = dev.to_string_lossy().into_owned();
-            match montar(&dev, DATOS, "ext4", libc::MS_NOATIME | NOSUID | libc::MS_NODEV, "") {
-                Ok(()) => {
-                    registrar(&format!("disco de datos: {dev} montado en {DATOS}"));
-                    datos = Some(PathBuf::from(DATOS).join("oxido"));
+    'buscar: for (i, nombre) in particiones.iter().enumerate() {
+        // El disco puede tardar un momento en aparecer: el kernel detecta el almacenamiento en
+        // paralelo. (Para cuando se prueba la de reserva, ya apareció todo lo que iba a aparecer.)
+        let intentos = if i == 0 { 50 } else { 1 };
+        for intento in 0..intentos {
+            if let Some(dev) = particion(nombre) {
+                let dev = dev.to_string_lossy().into_owned();
+                match montar(&dev, DATOS, "ext4", libc::MS_NOATIME | NOSUID | libc::MS_NODEV, "") {
+                    Ok(()) => {
+                        registrar(&format!("disco de datos: {dev} ({nombre}) montado en {DATOS}"));
+                        datos = Some(PathBuf::from(DATOS).join("oxido"));
+                        break 'buscar;
+                    }
+                    Err(e) => registrar(&format!("no se pudo montar el disco de datos {dev} ({nombre}): {e}")),
                 }
-                Err(e) => registrar(&format!("no se pudo montar el disco de datos {dev}: {e}")),
+                break;
             }
-            break;
+            if intento + 1 == intentos {
+                registrar(&format!("no apareció la partición de datos ({nombre})"));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        if intento == 49 {
-            registrar(&format!("no apareció la partición de datos ({nombre_de_particion})"));
+        if i + 1 < particiones.len() {
+            registrar(&format!("se prueba con la partición de reserva ({})", particiones[i + 1]));
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
     }
     let datos = datos.unwrap_or_else(|| {
         registrar("sin disco de datos: el sistema no recordará los cambios");

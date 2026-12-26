@@ -114,8 +114,8 @@ Files (inside Óxido OS's data folder)
   checksum <file>         size and CRC-32, to check a copy
 
 The device
-  share [closed|ask|always]   who gets to see the documents over USB, from a computer's
-                          file manager (with no word: how it is now)
+  share [closed|ask|always]   who gets to see the files (Documents and Music) over USB, from
+                          a computer's file manager (with no word: how it is now)
   reboot [recovery]       also: adb reboot  ·  adb reboot recovery
   poweroff
   update <bytes> <crc32> [version]   replaces the system program with the one sent
@@ -152,8 +152,9 @@ Archivos (dentro de la carpeta de datos de Óxido OS)
   suma <archivo>          tamaño y suma CRC-32, para comprobar una copia
 
 El equipo
-  compartir [cerrado|preguntar|siempre]   a quién se le muestran los documentos por USB, en el
-                              administrador de archivos de un computador (sin palabra: cómo está)
+  compartir [cerrado|preguntar|siempre]   a quién se le muestran los archivos (Documentos y
+                              Música) por USB, en el administrador de archivos de un computador
+                              (sin palabra: cómo está)
   reiniciar [recuperacion]    también: adb reboot  ·  adb reboot recovery
   apagar
   actualizar <bytes> <crc32> [versión]   reemplaza el programa del sistema por el que se le manda
@@ -226,15 +227,44 @@ pub fn es_del_sistema(orden: &str) -> bool {
 
 /// La suma CRC-32 de siempre (la de zip, PNG y `zlib.crc32` de Python).
 pub fn crc32(datos: &[u8]) -> u32 {
-    let mut tabla = [0u32; 256];
-    for (i, t) in tabla.iter_mut().enumerate() {
-        let mut c = i as u32;
-        for _ in 0..8 {
-            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+    !crc32_seguir(!0, datos)
+}
+
+/// La suma, de a trozos: se parte con `!0`, se pasa cada trozo y al final se invierte.
+fn crc32_seguir(suma: u32, datos: &[u8]) -> u32 {
+    static TABLA: std::sync::OnceLock<[u32; 256]> = std::sync::OnceLock::new();
+    let tabla = TABLA.get_or_init(|| {
+        let mut tabla = [0u32; 256];
+        for (i, t) in tabla.iter_mut().enumerate() {
+            let mut c = i as u32;
+            for _ in 0..8 {
+                c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            }
+            *t = c;
         }
-        *t = c;
+        tabla
+    });
+    datos.iter().fold(suma, |c, b| tabla[((c ^ *b as u32) & 255) as usize] ^ (c >> 8))
+}
+
+/// El tamaño y la suma de un archivo, leyéndolo por trozos: un archivo de varios gigabytes no
+/// cabe en la memoria del equipo.
+pub fn suma_de_archivo(ruta: &Path) -> std::io::Result<(u64, u32)> {
+    use std::io::Read;
+    let mut archivo = std::fs::File::open(ruta)?;
+    let mut trozo = vec![0u8; 1024 * 1024];
+    let (mut largo, mut suma) = (0u64, !0u32);
+    loop {
+        match archivo.read(&mut trozo) {
+            Ok(0) => return Ok((largo, !suma)),
+            Ok(n) => {
+                largo += n as u64;
+                suma = crc32_seguir(suma, &trozo[..n]);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
     }
-    !datos.iter().fold(!0u32, |c, b| tabla[((c ^ *b as u32) & 255) as usize] ^ (c >> 8))
 }
 
 /// Lleva una ruta pedida por el PC adentro de la carpeta de datos. `None` si intenta salirse.
@@ -358,8 +388,21 @@ pub fn sin_el_sistema(orden: &str, entrada: Vec<u8>, datos: &Path, idioma: Idiom
         }
         "suma" => {
             let Some(ruta) = ruta_segura(datos, argumento).filter(|_| !argumento.is_empty()) else { return Respuesta::mal(format!("{}: {fuera}", idioma.t("suma <archivo>", "checksum <file>"))) };
-            match std::fs::read(&ruta) {
-                Ok(bytes) => Respuesta::bien(format!("{} bytes · crc32 {:08x}\n", bytes.len(), crc32(&bytes))),
+            // Sumar tarda, y mientras tanto este hilo no atiende al computador: `adb` da por
+            // perdida la conexión si pasan 5 segundos sin que le reciban lo que manda. Hasta
+            // este tamaño alcanza de sobra; más allá, mejor decirlo que cortar la conexión.
+            const TOPE: u64 = 256 * 1024 * 1024;
+            match std::fs::metadata(&ruta) {
+                Ok(m) if m.is_file() && m.len() > TOPE => {
+                    return Respuesta::mal(match idioma {
+                        Idioma::Es => format!("{argumento}: mide {} MiB, demasiado para sumarlo por el puerto (el tope son {} MiB). Tráelo y compáralo en el computador.\n", m.len() / 1048576, TOPE / 1048576),
+                        Idioma::En => format!("{argumento}: it is {} MiB, too large to checksum over the port (the limit is {} MiB). Pull it and compare on the computer.\n", m.len() / 1048576, TOPE / 1048576),
+                    })
+                }
+                _ => {}
+            }
+            match suma_de_archivo(&ruta) {
+                Ok((largo, suma)) => Respuesta::bien(format!("{largo} bytes · crc32 {suma:08x}\n")),
                 Err(e) => Respuesta::mal(format!("{argumento}: {e}")),
             }
         }

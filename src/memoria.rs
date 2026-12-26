@@ -201,10 +201,10 @@ impl OsApp {
                     fs.nodes.insert(ruta, contenido);
                 }
             }
-            // La carpeta de documentos sigue siendo la del disco.
-            let real = self.fs.real.take();
+            // Las carpetas reales (Documentos, Música) siguen siendo las del disco.
+            let reales = std::mem::take(&mut self.fs.reales);
             self.fs = fs;
-            if let Some((en, carpeta)) = real {
+            for (en, carpeta) in reales {
                 self.fs.montar(&en, carpeta);
             }
         }

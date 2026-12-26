@@ -18,8 +18,8 @@ Música, Gestor de apps y, si está su código, PDFCraft) son las mismas en los 
 
 Sin Android, además, la tablet se conecta a un computador por el cable USB de dos maneras, las
 dos hechas aquí y las dos cerradas mientras la persona no las abra: aparece en el administrador
-de archivos para **copiarle documentos**, y ofrece un **puerto de diagnóstico** para verla y
-manejarla con `adb`.
+de archivos para **copiarle documentos y música**, y ofrece un **puerto de diagnóstico** para
+verla y manejarla con `adb`.
 
 | | |
 |---|---|
@@ -33,10 +33,14 @@ los píxeles en la tablet sin Android; `scripts/capturas.sh` las rehace cuando c
 
 Comprobado en la tablet real (SM-T510; el 25-12-2026 con LineageOS 21 de 32 bits, el 26 ya sin Android):
 
-- **Los documentos por USB** (26-12-2026): la tablet aparece en el administrador de archivos de
-  un PC con Linux y se le copian, sacan, renombran, mueven y borran archivos y carpetas; los
-  tres permisos (no compartir, preguntar, compartir siempre) y que bloqueada no muestre nada.
-  Ver «Los documentos por USB».
+- **Los archivos por USB** (26-12-2026): la tablet aparece en el administrador de archivos de
+  un PC con Linux, con sus carpetas Documentos y Música, y se le copian, sacan, renombran,
+  mueven y borran archivos y carpetas; un archivo de 4,5 GB de ida y vuelta, idéntico; los tres
+  permisos (no compartir, preguntar, compartir siempre) y que bloqueada no muestre nada. Ver
+  «Los archivos por USB».
+- **Los datos en la partición grande** (26-12-2026): `userdata` (25 GB) formateada desde TWRP
+  con `scripts/sistema.sh datos formatear`, con lo que había en la chica traído y comprobado
+  archivo por archivo. El arranque la monta y recuerda todo.
 - **El puerto de diagnóstico por USB** (26-12-2026): con Óxido OS como sistema, `adb` ve la
   tablet y la maneja con las órdenes propias de Óxido OS; incluye actualizar el programa del
   sistema sin pasar por la recuperación. La orden `recuperacion` de la Terminal también quedó
@@ -84,7 +88,7 @@ No comprobado:
   `adb reboot recovery` (está hecho y probado en el emulador, no en la tablet).
 - Del puerto de diagnóstico en la tablet: el modo «Preguntar cada vez» (en el emulador sí) y
   cerrar el puerto desde Ajustes.
-- De los documentos por USB: computadores con Windows o con macOS, y el administrador de
+- De los archivos por USB: computadores con Windows o con macOS, y el administrador de
   archivos de KDE; arrastrar en la ventana misma (se probó el motor que usan los de GNOME,
   Cinnamon y XFCE, por línea de órdenes); desenchufar el cable a mitad de una copia; y elegir
   el permiso tocando en Ajustes (se eligió por el puerto de diagnóstico; la pregunta en
@@ -303,8 +307,23 @@ inicio de la imagen de recuperación ya los llevaba; `scripts/sistema.sh` ahora 
 emulador (`RAIZ=disco scripts/emulador.sh prueba`) arranca en esas mismas condiciones para que
 no vuelva a pasar inadvertido.
 
-En la tablet de referencia quedó así desde el 26-12-2026: `system` con Óxido OS, la recuperación
-con TWRP, la partición de arranque sin cambios, y Android respaldado en el PC.
+**Los datos** (los ajustes y las carpetas Documentos y Música) van en otra partición, la que
+nombra el perfil. Conviene la grande del equipo, que viene con el formato y los datos de
+Android; se deja lista una vez, también desde TWRP:
+
+```sh
+scripts/sistema.sh datos              # qué hay en la partición de datos del perfil (solo lee)
+scripts/sistema.sh datos formatear    # la BORRA y la deja en ext4 (pide confirmación)
+scripts/sistema.sh datos traer cache  # copia lo que Óxido OS tenía en otra partición
+```
+
+Si esa partición no se puede montar (no se formateó todavía), Óxido OS usa la de reserva del
+perfil y sigue recordando sus ajustes; ahí cabe poco.
+
+En la tablet de referencia quedó así desde el 26-12-2026: `system` con Óxido OS, sus datos en
+`userdata` (25 GB, con `cache` de reserva), la recuperación con TWRP, la partición de arranque
+sin cambios, y Android respaldado en el PC (su sistema; los datos de Android se borraron al
+formatear `userdata`).
 
 ## El puerto de diagnóstico: manejar el equipo por USB
 
@@ -326,7 +345,9 @@ intérprete de Unix: entiende sus propias órdenes y nada más.
 | Reiniciar | `adb reboot` · `adb reboot recovery` |
 
 `adb shell ayuda` las lista todas, y `scripts/usb.sh` envuelve las más usadas y verifica las
-copias. Los puntos de `tocar` y `deslizar` son píxeles de la captura. Cada orden devuelve su
+copias (`suma` llega hasta archivos de 256 MiB: sumar uno más grande tarda más de los 5
+segundos que `adb` espera sin que lo atiendan). Los puntos de `tocar` y `deslizar` son píxeles
+de la captura. Cada orden devuelve su
 código de salida (0 = resultó), así que sirven en scripts.
 
 **Cada orden tiene nombre en español y en inglés**, y contesta en el idioma en que se pidió:
@@ -369,19 +390,20 @@ PUERTO=1 scripts/emulador.sh correr
 adb connect 127.0.0.1:5557 && SERIE=127.0.0.1:5557 scripts/usb.sh estado
 ```
 
-## Los documentos por USB: la tablet en el administrador de archivos
+## Los archivos por USB: la tablet en el administrador de archivos
 
 Con el cable puesto, la tablet aparece en el administrador de archivos del computador, como
-aparece un teléfono, y se le copian y sacan documentos arrastrando o con copiar y pegar. No hace
-falta ningún programa en el computador ni saber de `adb`.
+aparece un teléfono, y se le copian y sacan documentos y música arrastrando o con copiar y
+pegar. No hace falta ningún programa en el computador ni saber de `adb`.
 
-**Qué ve el computador:** la carpeta Documentos de la tablet, y nada más. Ni el sistema, ni sus
-ajustes, ni las otras carpetas. Es la misma carpeta que muestra la app Archivos (Tablet › home ›
-usuario › Documentos) y la que usa PDFCraft: lo que llega por el cable aparece ahí, con un aviso
-en pantalla («Llegó «contrato.pdf» a Documentos»), y lo que se guarda ahí se puede sacar.
+**Qué ve el computador:** dos carpetas de la tablet, Documentos y Música, y nada más. Ni el
+sistema, ni sus ajustes. Son las mismas que muestra la app Archivos (Tablet › home › usuario) y
+las que usan PDFCraft y Música: lo que llega por el cable aparece ahí, con un aviso en pantalla
+(«Llegó «contrato.pdf» a Documentos»), y lo que se guarda ahí se puede sacar. Una canción
+copiada a Música aparece en la app Música.
 
 **Es otra puerta, distinta del puerto de diagnóstico, y también viene cerrada.** Se abre en
-Ajustes › Conexiones › Documentos por USB:
+Ajustes › Conexiones › Archivos por USB:
 
 - **No compartir**: la tablet no ofrece sus archivos por el cable.
 - **Preguntar cada vez**: al conectarse un computador, la tablet pregunta en pantalla si se le
@@ -389,10 +411,10 @@ Ajustes › Conexiones › Documentos por USB:
 - **Compartir siempre**: cualquier computador que se enchufe los ve.
 
 En los dos últimos la tablet tiene que estar **desbloqueada** en el momento en que el computador
-entra: enchufar una tablet bloqueada muestra un dispositivo vacío, y los documentos aparecen al
-desbloquearla. Una vez adentro, el computador sigue viéndolos aunque la pantalla se bloquee (si
+entra: enchufar una tablet bloqueada muestra un dispositivo vacío, y las carpetas aparecen al
+desbloquearla. Una vez adentro, el computador sigue viéndolas aunque la pantalla se bloquee (si
 no, una copia larga se cortaría); mientras tanto la barra de estado dice «USB: un computador
-viendo tus documentos». Desde el puerto de diagnóstico es `adb shell compartir preguntar`, y
+viendo tus archivos». Desde el puerto de diagnóstico es `adb shell compartir preguntar`, y
 desde la recuperación, `scripts/sistema.sh documentos preguntar`.
 
 Por qué así y no como un pendrive: un pendrive le entrega el disco entero al computador, que ve
@@ -404,7 +426,7 @@ función de pendrive (lo dice `scripts/kernel.py`).
 Lo que se cuida, y está en las pruebas (`src/tests_archivos_usb.rs`, contra un computador de
 mentira que imita cómo viajan los paquetes USB):
 
-- **Nada sale de la carpeta compartida.** Los nombres que manda el computador se aceptan solo
+- **Nada sale de las carpetas compartidas.** Los nombres que manda el computador se aceptan solo
   si son un nombre suelto (sin `/` ni `..`), y nunca se sigue un enlace simbólico.
 - **Un archivo a medio llegar no aparece.** Se recibe en una carpeta aparte y se pone en su
   lugar cuando llegó entero. Si se corta el cable o se cancela la copia, no queda nada.
@@ -418,14 +440,16 @@ mentira que imita cómo viajan los paquetes USB):
 Comprobado en la tablet real el 26-12-2026, desde un PC con Linux, con el motor de archivos que
 usan los administradores de GNOME, Cinnamon y XFCE (gvfs), manejado por línea de órdenes: la
 tablet aparece sola como «Oxido OS · SM T510»;
-bloqueada no muestra nada y al desbloquearla aparece Documentos; archivos de 0 bytes a 40 MB de
-ida y de vuelta con suma verificada, incluidos los tamaños que calzan justo en paquetes de USB
-(40 MB en 1,5 segundos, unos 25 MB por segundo); carpetas dentro de carpetas, nombres con
+bloqueada no muestra nada y al desbloquearla aparecen Documentos y Música; archivos de 0 bytes
+a 40 MB de ida y de vuelta con suma verificada, incluidos los tamaños que calzan justo en
+paquetes de USB (40 MB en 1,5 segundos, unos 25 MB por segundo); uno de 4,5 GB, también
+idéntico en los dos sentidos (unos 20 MB por segundo sostenidos, lo que escribe el disco de la
+tablet, sin que la memoria del sistema cambie); carpetas dentro de carpetas, nombres con
 tildes, espacios y otros alfabetos; renombrar, mover, reemplazar, borrar; guardar directo en la
 tablet y leer sin copiar; cancelar una copia a la mitad en los dos sentidos; un archivo que no
 cabe (se rechaza antes de empezar); los tres permisos, y la pregunta contestada con «Permitir»
-y con «No permitir». En la tablet: el aviso de llegada, la app Archivos mostrando lo copiado y
-un PDF abierto en PDFCraft desde ahí.
+y con «No permitir». En la tablet: el aviso de llegada, la app Archivos mostrando lo copiado,
+un PDF abierto en PDFCraft desde ahí y una canción copiada a Música apareciendo en la app.
 
 Lo que costó, y conviene saber:
 
@@ -438,14 +462,13 @@ Lo que costó, y conviene saber:
 - **Un envío que calza justo en paquetes completos se cierra con un paquete vacío**, y el
   computador no escucha la respuesta mientras no se lo reciban. Contestar sin leerlo deja a los
   dos esperándose un minuto.
+- **El largo que anuncia un archivo de 4 GB o más no es de fiar.** No cabe en los 32 bits que
+  tiene para decirlo, y el computador con Linux lo manda recortado: 4,5 GB se anunciaban como
+  205 MB. Creerle era quedarse con el comienzo del archivo y botar el resto. Lo que vale es
+  dónde termina de verdad el envío.
 
 Lo que le falta:
 
-- **Espacio.** Hoy caben unos 100 MB: los datos de Óxido OS viven en la partición chica que el
-  perfil de la SM-T510 le asigna (`cache`, 150 MB). La grande de la tablet (25 GB) sigue con el
-  formato que le dejó Android; usarla es cambiar `sin_android.particion_datos` y formatearla.
-- **Solo Documentos.** La carpeta de Música está al lado y se podría ofrecer igual (el código
-  admite varias carpetas; cada una sería un «almacenamiento» para el computador).
 - **Lo que cambia en la tablet mientras el computador mira** (un archivo borrado desde la app
   Archivos) no se le avisa: lo ve al volver a entrar.
 - **Las fechas.** Se conservan si el computador las manda; el de Linux no las manda, y el
@@ -487,7 +510,7 @@ src/directo/        sin Android: pantalla (pantalla.rs elige entre DRM/KMS —km
                     framebuffer clásico e ION + DECON de Samsung), táctil (evdev), bucle
                     principal, inicio.rs (ser el /init del sistema), usb.rs (el equipo como
                     dispositivo USB), puerto/ (el puerto de diagnóstico: el protocolo de adb)
-                    y archivos_usb/ (los documentos por USB: el protocolo MTP)
+                    y archivos_usb/ (los archivos por USB: el protocolo MTP)
 android/            el manifiesto y la única clase Java (oculta las barras, responde a Rust)
 equipos/            un archivo por equipo (los leen el programa y los scripts)
 PORTAR.md           la guía para llevarlo a otro equipo

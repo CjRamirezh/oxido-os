@@ -17,6 +17,14 @@
 #   scripts/sistema.sh documentos <cerrado|preguntar|siempre>
 #                                    lo mismo para los documentos por USB (la tablet en el
 #                                    administrador de archivos de un computador)
+#   scripts/sistema.sh datos         qué hay en la partición de datos de Óxido OS (solo lee)
+#   scripts/sistema.sh datos formatear
+#                                    BORRA la partición de datos del perfil y la deja en ext4, lista
+#                                    para Óxido OS (pide confirmación). Hace falta una vez, cuando
+#                                    la partición todavía tiene el formato que le dejó Android
+#   scripts/sistema.sh datos traer <partición>
+#                                    copia a la partición de datos lo que Óxido OS guardó en otra
+#                                    (sus ajustes, Documentos, Música); no borra el origen
 #   scripts/sistema.sh restaurar     devuelve la partición desde el respaldo (pide confirmación)
 #
 # Qué partición es sale del perfil del equipo (arranque.raiz); otro equipo: EQUIPO=mi-equipo.
@@ -183,6 +191,63 @@ case "${1:-}" in
     en "mkdir -p $MD && mount -t ext4 $DATOS $MD && mkdir -p $MD/oxido && echo $2 > $MD/oxido/archivos-usb && sync && umount $MD" \
       || { echo "No se pudo dejar el pedido en el disco de datos." >&2; exit 1; }
     echo "En el próximo arranque de Óxido OS los documentos por USB quedan: $2"
+    ;;
+  datos)
+    comprobar
+    NOMBRE_DATOS="$(perfil sin_android.particion_datos)"
+    # Suelta la partición de datos si la recuperación la tiene montada en alguna parte.
+    soltar_datos() {
+      en "umount $MD 2>/dev/null; for d in \$(grep \"^\$(readlink -f $DATOS) \" /proc/mounts | cut -d' ' -f2); do umount \$d; done; ! grep -q \"^\$(readlink -f $DATOS) \" /proc/mounts" \
+        || { echo "No se pudo desmontar «$NOMBRE_DATOS»: algo la está usando." >&2; exit 1; }
+    }
+    en "[ -b \$(readlink -f $DATOS) ]" || { echo "El equipo no tiene la partición «$NOMBRE_DATOS»." >&2; exit 1; }
+    case "${2:-}" in
+      "")
+        tam="$(en "blockdev --getsize64 $DATOS" | tr -d '\r')"
+        echo "Partición de datos del perfil: «$NOMBRE_DATOS», $((tam / 1048576)) MiB."
+        soltar_datos
+        if en "mkdir -p $MD && mount -t ext4 -o ro $DATOS $MD" 2>/dev/null; then
+          if en "[ -d $MD/oxido ]"; then
+            echo "Está en ext4 y tiene los datos de Óxido OS:"
+            en "ls $MD/oxido | sed 's/^/  /'; df -h $MD | tail -1 | awk '{print \"Usado: \" \$3 \" de \" \$2}'"
+          else
+            echo "Está en ext4, sin datos de Óxido OS todavía."
+          fi
+          en "umount $MD"
+        else
+          echo "No se puede montar como ext4 (tiene otro formato, o está cifrada): scripts/sistema.sh datos formatear"
+        fi
+        ;;
+      formatear)
+        tam="$(en "blockdev --getsize64 $DATOS" | tr -d '\r')"
+        echo "Esto BORRA la partición «$NOMBRE_DATOS» del equipo ($((tam / 1048576)) MiB) y la deja vacía, en ext4."
+        echo "Si ahí están los datos de Android (fotos, apps), se pierden. No se puede deshacer."
+        confirmar "¿Borrar «$NOMBRE_DATOS»?"
+        soltar_datos
+        # El sistema de archivos lo crea la propia recuperación: así es uno que su kernel entiende.
+        en "mke2fs -q -F -t ext4 -L oxido-datos $DATOS" || { echo "La recuperación no pudo dar formato a «$NOMBRE_DATOS»." >&2; exit 1; }
+        en "mkdir -p $MD && mount -t ext4 $DATOS $MD && mkdir -p $MD/oxido && sync && umount $MD" || { echo "Quedó con formato, pero no se pudo montar." >&2; exit 1; }
+        echo "Lista: «$NOMBRE_DATOS» está en ext4 y vacía."
+        ;;
+      traer)
+        ORIGEN="${3:-}"
+        [ -n "$ORIGEN" ] && [ "$ORIGEN" != "$NOMBRE_DATOS" ] || { echo "datos traer <partición de donde copiar> (distinta de «$NOMBRE_DATOS»)" >&2; exit 64; }
+        MO=/mnt/oxido-origen
+        en "[ -b \$(readlink -f /dev/block/by-name/$ORIGEN) ]" || { echo "El equipo no tiene la partición «$ORIGEN»." >&2; exit 1; }
+        soltar_datos
+        en "mkdir -p $MD $MO && mount -t ext4 $DATOS $MD" || { echo "No se pudo montar «$NOMBRE_DATOS»: scripts/sistema.sh datos formatear" >&2; exit 1; }
+        en "umount $MO 2>/dev/null; mount -t ext4 -o ro /dev/block/by-name/$ORIGEN $MO 2>/dev/null || mount -t ext4 /dev/block/by-name/$ORIGEN $MO" || { en "umount $MD"; echo "No se pudo montar «$ORIGEN»." >&2; exit 1; }
+        en "[ -d $MO/oxido ]" || { en "umount $MO; umount $MD"; echo "En «$ORIGEN» no hay datos de Óxido OS." >&2; exit 1; }
+        en "mkdir -p $MD/oxido && cp -a $MO/oxido/. $MD/oxido/ && sync" || { en "umount $MO; umount $MD"; echo "La copia falló." >&2; exit 1; }
+        # Se comprueba archivo por archivo que lo copiado es igual a lo de origen.
+        iguales="$(en "cd $MO/oxido && find . -type f | sort | while read f; do [ \"\$(sha256sum < \"\$f\")\" = \"\$(sha256sum < \"$MD/oxido/\$f\" 2>/dev/null)\" ] || echo \"distinto: \$f\"; done" | tr -d '\r')"
+        cuantos="$(en "cd $MO/oxido && find . -type f | wc -l" | tr -d '\r')"
+        en "umount $MO; umount $MD"
+        [ -z "$iguales" ] || { echo "$iguales" >&2; echo "La copia no quedó igual al origen." >&2; exit 1; }
+        echo "Copiados y comprobados $cuantos archivos de «$ORIGEN» a «$NOMBRE_DATOS». El origen quedó como estaba."
+        ;;
+      *) echo "datos [formatear | traer <partición>]" >&2; exit 64 ;;
+    esac
     ;;
   restaurar)
     comprobar

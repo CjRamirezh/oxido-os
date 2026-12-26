@@ -127,6 +127,10 @@ pub struct SinAndroid {
     pub pantalla: String,
     /// Nombre de la partición donde se guardan los datos al arrancar sin Android.
     pub particion_datos: String,
+    /// Otra partición, para cuando la anterior no se puede montar (no está, o todavía tiene el
+    /// formato que le dejó Android): el sistema arranca igual y recuerda sus ajustes.
+    #[serde(default)]
+    pub particion_datos_de_reserva: String,
     /// Dispositivo al que los scripts de prueba inyectan toques (el programa no lo usa).
     #[serde(default)]
     pub tactil_de_pruebas: String,
@@ -147,6 +151,11 @@ fn par_usb(texto: &str) -> Option<(u16, u16)> {
 }
 
 impl SinAndroid {
+    /// Las particiones donde se buscan los datos, en orden de preferencia.
+    pub fn particiones_de_datos(&self) -> Vec<&str> {
+        [self.particion_datos.as_str(), self.particion_datos_de_reserva.as_str()].into_iter().filter(|p| !p.is_empty()).collect()
+    }
+
     /// Los números de fabricante y producto para el puerto de diagnóstico.
     pub fn numeros_usb(&self) -> (u16, u16) {
         par_usb(&self.usb).unwrap_or((0x18d1, 0x4ee7))

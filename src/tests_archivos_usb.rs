@@ -514,6 +514,29 @@ fn recibe_un_archivo_sin_que_le_digan_cuanto_mide() {
 }
 
 #[test]
+fn recibe_entero_un_archivo_cuyo_largo_viene_recortado() {
+    // Lo que hace un computador con Linux cuando el archivo mide 4 GB o más: lo anuncia como
+    // «no sé cuánto mide» y, en la cabecera de los datos, pone el largo recortado a 32 bits.
+    // Pasó en la tablet con un archivo de 4,5 GB: se anunciaba como de 205 MB. Aquí, lo mismo
+    // en chico: 300 000 bytes que dicen ser 100.
+    let mut m = Mesa::con_sesion("recortado");
+    for (i, real) in [300_000usize, 65_524, 131_072 - 12, 1_000].into_iter().enumerate() {
+        let contenido = bytes_de_prueba(real);
+        let nombre = format!("pelicula-{i}.mkv");
+        let r = m.pide_con(mtp::OP_ANUNCIAR_OBJETO, &[m.almacen(), RAIZ], &anuncio(&nombre, u32::MAX, false, ""));
+        assert_eq!(r.codigo, mtp::BIEN);
+        m.orden(mtp::OP_MANDAR_OBJETO, &[]);
+        let mut c = contenedor(2, mtp::OP_MANDAR_OBJETO, m.transaccion, &contenido);
+        c[0..4].copy_from_slice(&(12u32 + 100).to_le_bytes());
+        m.cable.manda(&c);
+        m.atender();
+        assert_eq!(m.contestado().codigo, mtp::BIEN);
+        assert_eq!(std::fs::read(m.raiz.join(&nombre)).unwrap(), contenido, "{real} bytes que decían ser 100");
+        assert_eq!(m.pide(mtp::OP_CUANTOS_OBJETOS, &[RAIZ, 0, RAIZ]).numeros, [i as u32 + 1]);
+    }
+}
+
+#[test]
 fn crea_carpetas_y_recibe_adentro() {
     let mut m = Mesa::con_sesion("carpetas");
     let r = m.pide_con(mtp::OP_ANUNCIAR_OBJETO, &[m.almacen(), RAIZ], &anuncio("Facturas", 0, true, ""));
@@ -674,6 +697,68 @@ fn deja_cambiar_un_archivo_en_su_lugar() {
     assert_eq!(m.pide(mtp::OP_TERMINAR_EDICION, &[manija]).codigo, mtp::BIEN);
     assert_eq!(std::fs::read(m.raiz.join("lista.txt")).unwrap(), b"PAN\n");
     assert_eq!(m.pide(mtp::OP_TERMINAR_EDICION, &[manija]).codigo, mtp::ERROR_GENERAL);
+}
+
+// ---------- Dos carpetas: Documentos y Música ----------
+
+/// Una mesa con dos carpetas compartidas, como la tablet.
+fn mesa_con_musica(nombre: &str) -> (Mesa, PathBuf) {
+    let mut m = Mesa::nueva(nombre);
+    let musica = m.carpeta.join("Música");
+    std::fs::create_dir_all(&musica).unwrap();
+    let senas = mtp::Senas { fabricante: "Óxido OS".into(), modelo: "SM-T510".into(), version: "0.2".into(), serie: "oxido-prueba".into() };
+    m.servidor = Servidor::nuevo(senas, vec![("Documentos".into(), m.raiz.clone()), ("Música".into(), musica.clone())], m.carpeta.join("recibiendo"));
+    assert_eq!(m.pide(mtp::OP_ABRIR_SESION, &[1]).codigo, mtp::BIEN);
+    (m, musica)
+}
+
+#[test]
+fn cada_carpeta_compartida_es_un_almacenamiento_aparte() {
+    let (mut m, musica) = mesa_con_musica("dos-carpetas");
+    std::fs::write(m.raiz.join("carta.txt"), "hola").unwrap();
+    std::fs::write(musica.join("canción.wav"), bytes_de_prueba(2000)).unwrap();
+    // El computador ve dos almacenamientos, cada uno con su nombre.
+    let r = m.pide(mtp::OP_ALMACENES, &[]);
+    let ids: Vec<u32> = (0..u32_en(&r.datos, 0) as usize).map(|i| u32_en(&r.datos, 4 + 4 * i)).collect();
+    assert_eq!(ids.len(), 2);
+    let nombre_de_almacen = |m: &mut Mesa, id: u32| {
+        let r = m.pide(mtp::OP_DATOS_DEL_ALMACEN, &[id]);
+        leer_texto(&r.datos, &mut 26)
+    };
+    assert_eq!((nombre_de_almacen(&mut m, ids[0]), nombre_de_almacen(&mut m, ids[1])), ("Documentos".to_string(), "Música".to_string()));
+    // Lo de cada uno, por separado; y pidiendo «todos», lo de los dos.
+    let listar = |m: &mut Mesa, almacen: u32| {
+        let r = m.pide(mtp::OP_MANIJAS, &[almacen, 0, RAIZ]);
+        (0..u32_en(&r.datos, 0) as usize).map(|i| u32_en(&r.datos, 4 + 4 * i)).collect::<Vec<u32>>()
+    };
+    let (en_documentos, en_musica) = (listar(&mut m, ids[0]), listar(&mut m, ids[1]));
+    assert_eq!((en_documentos.len(), en_musica.len()), (1, 1));
+    assert_eq!((m.nombre_de(en_documentos[0]).0, m.nombre_de(en_musica[0]).0), ("carta.txt".to_string(), "canción.wav".to_string()));
+    assert_eq!(listar(&mut m, RAIZ).len(), 2);
+    // Una canción que llega va a la carpeta de música, y así se avisa.
+    let r = m.pide_con(mtp::OP_ANUNCIAR_OBJETO, &[ids[1], RAIZ], &anuncio("nueva.mp3", 5, false, ""));
+    assert_eq!((r.codigo, r.numeros[0]), (mtp::BIEN, ids[1]));
+    assert_eq!(m.pide_con(mtp::OP_MANDAR_OBJETO, &[], b"ID3..").codigo, mtp::BIEN);
+    assert_eq!(std::fs::read(musica.join("nueva.mp3")).unwrap(), b"ID3..");
+    assert!(!m.raiz.join("nueva.mp3").exists());
+    assert_eq!(m.sistema.cambios, [Cambio::Llego { carpeta: "Música".into(), nombre: "nueva.mp3".into() }]);
+    // Pasar algo de una carpeta compartida a la otra no se hace moviendo: el computador copia
+    // y borra. Y una carpeta de un almacenamiento no sirve de destino en el otro.
+    assert_eq!(m.pide(mtp::OP_MOVER_OBJETO, &[en_documentos[0], ids[1], 0]).codigo, mtp::OPERACION_NO_DISPONIBLE);
+    assert!(m.raiz.join("carta.txt").exists());
+    let r = m.pide_con(mtp::OP_ANUNCIAR_OBJETO, &[ids[0], RAIZ], &anuncio("Cartas", 0, true, ""));
+    let cartas = r.numeros[2];
+    let r = m.pide_con(mtp::OP_ANUNCIAR_OBJETO, &[ids[1], cartas], &anuncio("x.mp3", 1, false, ""));
+    assert_eq!(r.codigo, mtp::PADRE_INVALIDO);
+}
+
+#[test]
+fn el_aviso_de_llegada_dice_cuantos_y_adonde() {
+    use crate::directo::aviso_de_llegada;
+    let par = |c: &str, n: &str| (c.to_string(), n.to_string());
+    assert_eq!(aviso_de_llegada(&[par("Documentos", "contrato.pdf")]), "Llegó «contrato.pdf» a Documentos");
+    assert_eq!(aviso_de_llegada(&[par("Música", "a.mp3"), par("Música", "b.mp3"), par("Música", "c.mp3")]), "Llegaron 3 archivos a Música");
+    assert_eq!(aviso_de_llegada(&[par("Música", "a.mp3"), par("Documentos", "b.pdf")]), "Llegaron 2 archivos");
 }
 
 // ---------- Lo que se cuida ----------
@@ -894,6 +979,14 @@ fn la_carpeta_documentos_de_archivos_es_la_del_disco() {
     // Lo demás del árbol sigue en memoria.
     fs.write("/home/usuario/apunte.txt", "en memoria").unwrap();
     assert!(fs.nodes.contains_key("/home/usuario/apunte.txt"));
+    // Puede haber más de una carpeta real: Música va al lado, con lo suyo.
+    std::fs::create_dir_all(datos.join("Música")).unwrap();
+    std::fs::write(datos.join("Música/tema.wav"), [1u8, 2, 3]).unwrap();
+    fs.montar("/home/usuario/Música", datos.join("Música"));
+    assert_eq!(fs.size("/home/usuario/Música/tema.wav"), Some(3));
+    assert!(fs.children("/home/usuario").iter().any(|(ruta, es_carpeta)| ruta == "/home/usuario/Música" && *es_carpeta));
+    assert!(fs.remove("/home/usuario/Música").is_err());
+    assert!(fs.exists("/home/usuario/Documentos/ideas.txt"), "la otra carpeta real sigue en su lugar");
     // Volver a montar no pisa lo que la persona cambió.
     fs.write("/home/usuario/Documentos/ideas.txt", "cambiado").unwrap();
     let mut otra_vez = Vfs::new();

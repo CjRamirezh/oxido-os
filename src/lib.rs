@@ -301,7 +301,7 @@ pub struct OsApp {
     pub pedidos: Vec<String>,
     /// El puerto de diagnóstico por USB: su permiso y lo que está pasando con él.
     pub puerto: plataforma::PuertoUsb,
-    /// Los documentos por USB (la tablet en el administrador de archivos de un computador).
+    /// Los archivos por USB: Documentos y Música, en el administrador de archivos de un computador.
     pub archivos_usb: plataforma::PuertoUsb,
     pub charging: bool,
     pub battery: f32,
@@ -332,18 +332,18 @@ impl OsApp {
         let mut os = Self::de_fabrica(shot_path, data);
         // Lo que la persona dejó la última vez (ajustes, notas, dibujo, archivos).
         os.recordar();
-        // La carpeta Documentos del árbol de archivos es la del disco: la misma que usan las
-        // apps y la que se le muestra a un computador por USB.
-        let documentos = os.carpeta_documentos();
+        // Las carpetas Documentos y Música del árbol de archivos son las del disco: las mismas
+        // que usan las apps y las que se le muestran a un computador por USB.
+        let (documentos, musica) = (os.carpeta_documentos(), os.carpeta_musica());
         // (Las marcas internas que versiones anteriores dejaban dentro de las carpetas de la
         // persona se sacan de ahí desde ya.)
-        if documentos.is_dir() {
-            marca_de_ejemplos(&documentos);
-        }
-        if os.data_dir.join("Música").is_dir() {
-            marca_de_ejemplos(&os.data_dir.join("Música"));
+        for carpeta in [&documentos, &musica] {
+            if carpeta.is_dir() {
+                marca_de_ejemplos(carpeta);
+            }
         }
         os.fs.montar("/home/usuario/Documentos", documentos);
+        os.fs.montar("/home/usuario/Música", musica);
         os
     }
 
@@ -460,11 +460,17 @@ impl OsApp {
         self.toast = Some((msg.into(), t));
     }
 
-    /// Algo cambió en la carpeta Documentos sin pasar por las apps (un computador copió o
-    /// borró archivos por USB): lo que las apps tengan leído de ella ya no vale.
-    pub fn documentos_cambiaron(&mut self) {
+    /// Algo cambió en Documentos o en Música sin pasar por las apps (un computador copió o
+    /// borró archivos por USB): lo que las apps tengan leído de esas carpetas ya no vale.
+    pub fn archivos_cambiaron(&mut self) {
         #[cfg(feature = "pdfcraft")]
         self.pdf.volver_a_mirar();
+        self.music.volver_a_mirar();
+    }
+
+    /// La carpeta donde la app Música guarda las canciones.
+    pub fn carpeta_musica(&self) -> std::path::PathBuf {
+        self.data_dir.join("Música")
     }
 
     /// Un botón físico de volumen: sube o baja un paso y lo avisa en pantalla.
@@ -934,7 +940,7 @@ impl OsApp {
             self.kb.target = None;
         }
         // Un PC pide pasar por el puerto de diagnóstico: se pregunta por encima de todo,
-        // también de la pantalla de bloqueo. Para ver los documentos se pregunta solo con el
+        // también de la pantalla de bloqueo. Para ver los archivos se pregunta solo con el
         // equipo desbloqueado.
         if self.puerto.pregunta {
             self.ui_pregunta_usb(&ctx, full, pal, false);
@@ -965,8 +971,8 @@ impl OsApp {
     fn ui_pregunta_usb(&mut self, ctx: &egui::Context, full: Rect, pal: Palette, documentos: bool) {
         let (titulo, explicacion) = if documentos {
             (
-                "¿Mostrarle tus documentos a este computador?",
-                "Un computador conectado por el cable USB pide ver los archivos de la tablet. Podrá ver, copiar, cambiar y borrar lo que hay en Documentos, y nada más, hasta que se desconecte.",
+                "¿Mostrarle tus archivos a este computador?",
+                "Un computador conectado por el cable USB pide ver los archivos de la tablet. Podrá ver, copiar, cambiar y borrar lo que hay en Documentos y en Música, y nada más, hasta que se desconecte.",
             )
         } else {
             (
@@ -1009,9 +1015,9 @@ impl OsApp {
     /// Lo que se le dice a la persona, en la barra de arriba, sobre el cable USB.
     fn letrero_usb(&self) -> Option<&'static str> {
         match (self.puerto.conectado, self.archivos_usb.conectado) {
-            (true, true) => Some("USB: un computador conectado y viendo tus documentos"),
+            (true, true) => Some("USB: un computador conectado y viendo tus archivos"),
             (true, false) => Some("USB: un computador conectado"),
-            (false, true) => Some("USB: un computador viendo tus documentos"),
+            (false, true) => Some("USB: un computador viendo tus archivos"),
             (false, false) => None,
         }
     }

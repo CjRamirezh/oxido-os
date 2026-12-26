@@ -27,7 +27,8 @@
   },
   "sin_android": {
     "pantalla": "decon",
-    "particion_datos": "cache",
+    "particion_datos": "userdata",
+    "particion_datos_de_reserva": "cache",
     "tactil_de_pruebas": "/dev/input/event1",
     "usb": "04e8:685d",
     "usb_archivos": "04e8:6860"

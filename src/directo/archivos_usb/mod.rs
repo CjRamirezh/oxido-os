@@ -2,8 +2,8 @@
 //! archivos del computador y se le pueden copiar y sacar documentos, como a un teléfono.
 //!
 //! Es otra puerta, distinta del puerto de diagnóstico, y también viene cerrada. Lo que deja
-//! pasar es poco: el computador ve las carpetas de la persona que se le indiquen (hoy,
-//! Documentos) y nada del sistema. Y la abre la persona:
+//! pasar es poco: el computador ve las carpetas de la persona que se le indiquen (Documentos
+//! y Música) y nada del sistema. Y la abre la persona:
 //!
 //! - **Cerrado**: el equipo no ofrece sus archivos por el cable.
 //! - **Preguntar**: cada vez que se conecta un computador, hay que aceptarlo en la pantalla.
@@ -186,7 +186,7 @@ impl Compartido {
         if self.concedido.swap(true, Ordering::Relaxed) {
             return;
         }
-        registrar("archivos por USB: un computador puede ver los documentos");
+        registrar("archivos por USB: un computador puede ver los archivos");
         // Si ya había mirado y no vio nada, se le avisa que ahora sí hay.
         if self.vio_vacio.swap(false, Ordering::Relaxed) {
             let transaccion = self.transaccion.load(Ordering::Relaxed);

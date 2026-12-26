@@ -321,6 +321,14 @@ fn los_archivos_no_se_salen_de_la_carpeta_de_datos() {
     assert_eq!(String::from_utf8(sin_el_sistema("suma Documentos/nota.txt", vec![], &datos, Idioma::Es).salida).unwrap(), format!("4 bytes · crc32 {:08x}\n", crc32(b"hola")));
     assert_eq!(sin_el_sistema("borrar Documentos/nota.txt", vec![], &datos, Idioma::Es).codigo, 0);
     assert!(!datos.join("Documentos/nota.txt").exists());
+    // Un archivo demasiado grande no se suma por el puerto: tardaría más de lo que `adb`
+    // espera, y se cortaría la conexión. Se dice, en vez de intentarlo. (El archivo de la
+    // prueba dice medir 300 MiB sin ocuparlos.)
+    std::fs::File::create(datos.join("Documentos/pelicula.mkv")).unwrap().set_len(300 * 1024 * 1024).unwrap();
+    let r = sin_el_sistema("suma Documentos/pelicula.mkv", vec![], &datos, Idioma::Es);
+    assert_eq!(r.codigo, 1);
+    assert!(String::from_utf8_lossy(&r.errores).contains("mide 300 MiB"), "{}", String::from_utf8_lossy(&r.errores));
+    let _ = std::fs::remove_file(datos.join("Documentos/pelicula.mkv"));
     // Lo que intenta salirse se rechaza sin tocar nada.
     for orden in ["leer ../../etc/passwd", "escribir ../fuera.txt", "borrar ../fuera.txt", "archivos .."] {
         assert_eq!(sin_el_sistema(orden, b"x".to_vec(), &datos, Idioma::Es).codigo, 1, "{orden}");
@@ -423,7 +431,15 @@ fn las_ordenes_de_medicion() {
     let texto = String::from_utf8(pedir("medir 2").salida).unwrap();
     assert!(texto.starts_with("2 fotogramas de 1200×1920 · ") && texto.contains("ms por fotograma (decidir"), "{texto}");
     assert_eq!(interpretar("bench 5"), ("medir 5".to_string(), Idioma::En));
-    // A quién se le muestran los documentos por USB: la orden y sus palabras, en los dos idiomas.
+    // La suma de un archivo se calcula por trozos (un archivo grande no cabe en la memoria) y
+    // da lo mismo que la suma de siempre.
+    let grande: Vec<u8> = (0..2_500_000u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
+    let ruta = std::env::temp_dir().join(format!("oxido-suma-{}", std::process::id()));
+    std::fs::write(&ruta, &grande).unwrap();
+    assert_eq!(crate::directo::puerto::ordenes::suma_de_archivo(&ruta).unwrap(), (2_500_000, crate::directo::puerto::ordenes::crc32(&grande)));
+    let _ = std::fs::remove_file(&ruta);
+    assert_eq!(crate::directo::puerto::ordenes::crc32(b"123456789"), 0xcbf4_3926);
+    // A quién se le muestran los archivos por USB: la orden y sus palabras, en los dos idiomas.
     assert_eq!(interpretar("share always"), ("compartir siempre".to_string(), Idioma::En));
     assert_eq!(interpretar("share ask"), ("compartir preguntar".to_string(), Idioma::En));
     assert_eq!(interpretar("share closed"), ("compartir cerrado".to_string(), Idioma::En));

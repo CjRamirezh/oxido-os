@@ -155,11 +155,16 @@ reconocer el equipo solo con lo que dice el kernel y encontrar su disco de datos
 arranque.
 
 El **disco de datos** es la partición que nombra `sin_android.particion_datos`. Tiene que existir
-y estar en ext4: Óxido OS no da formato a nada, crea ahí una carpeta `oxido/` y deja también su
-registro (`registro.txt`). Si no la encuentra, anota «sin disco de datos» y funciona en memoria,
-sin recordar nada entre encendidos. En la SM-T510 es `cache`, que Android casi no usa. Para un
-equipo sin esa partición no hay una recomendación probada; la de datos de usuario suele estar
-cifrada y en otro formato.
+y estar en ext4: Óxido OS no da formato a nada, crea ahí una carpeta `oxido/` (sus ajustes y las
+carpetas Documentos y Música) y deja también su registro (`registro.txt`). Si no la puede
+montar, prueba con `sin_android.particion_datos_de_reserva`; si tampoco, anota «sin disco de
+datos» y funciona en memoria, sin recordar nada entre encendidos.
+
+Para empezar sirve una partición chica que Android casi no usa y ya está en ext4 (`cache`, en la
+SM-T510: 150 MB). Para quedarse, la de datos de usuario, que es la grande: viene con los datos
+de Android y a veces cifrada, así que hay que darle formato una vez, desde la recuperación, con
+`scripts/sistema.sh datos formatear` (borra lo que tenga). La SM-T510 quedó así: `userdata`
+para los datos y `cache` de reserva.
 
 El mismo arranque se puede ver en el PC, sin equipo: `scripts/emulador.sh correr` enciende un
 kernel Linux corriente cuyo único programa es Óxido OS.
@@ -350,14 +355,15 @@ mismo que las opciones del mismo nombre de `oxido-directo --ayuda` (`oxido.barra
 | Los botones responden y el dedo no | El táctil quedó en bajo consumo, o usa otro protocolo | Ver qué dice `info` del panel táctil |
 | «otro programa tiene el mando de la pantalla» | Un compositor sigue vivo | Detenerlo antes |
 | Android sigue dibujando encima | `stop` no lo detuvo | `scripts/detener-android.sh` |
-| «sin disco de datos» y no recuerda nada | No encontró la partición, o no es ext4 | `sin_android.particion_datos` |
+| «sin disco de datos» y no recuerda nada | No encontró la partición, o no es ext4 | `sin_android.particion_datos`; `scripts/sistema.sh datos` dice cómo está |
+| Caben muy pocos archivos | Los datos están en la partición de reserva, la chica | `scripts/sistema.sh datos formatear` deja lista la grande |
 | Tras `adb reboot recovery`, se reinicia sin parar | Quedó la orden guardada y la imagen no arranca | El modo de rescate; después, entrar con las teclas |
 | «uncompression error» en el registro del kernel | El disco de inicio pasó el tope del cargador | Achicarlo (`PDFCRAFT=0`) |
 | «Attempted to kill init… exitcode=0x00007f00» apenas monta la raíz | Faltan `/dev/null` y `/dev/console` en la raíz instalada | `scripts/sistema.sh actualizar` los crea |
 | Desde el PC parece apagado | Sin Android no hay adb, y el puerto de diagnóstico está cerrado | Mirar la pantalla; abrir el puerto en Ajustes › Conexiones |
 | `adb devices` lo muestra «unauthorized» | El puerto está en «Preguntar cada vez» | Aceptar en la pantalla del equipo |
 | En el administrador de archivos aparece, pero vacío | Está bloqueado, o espera que acepten en su pantalla | Desbloquearlo; aceptar la pregunta |
-| «Documentos por USB» dice que el kernel no lo aceptó | Al kernel le falta FunctionFS, o no admite dos interfaces a la vez | `scripts/kernel.py revisar`; el motivo queda en `adb shell registro` |
+| «Archivos por USB» dice que el kernel no lo aceptó | Al kernel le falta FunctionFS, o no admite dos interfaces a la vez | `scripts/kernel.py revisar`; el motivo queda en `adb shell registro` |
 | El equipo se reinicia solo al copiar o cancelar por el cable | Un defecto del kernel en su parte USB (en la SM-T510 hubo uno) | Dejar un archivo `depurar-archivos-usb` en la carpeta de datos, repetir y leer `archivos-usb.log`: muestra lo último que hizo antes de caer |
 
 ## Lo que falta

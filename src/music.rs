@@ -161,6 +161,12 @@ impl MusicState {
         self.scanned = true;
     }
 
+    /// La carpeta cambió por fuera (un computador copió o borró canciones por USB): la próxima
+    /// vez que se muestre la lista, se vuelve a leer.
+    pub fn volver_a_mirar(&mut self) {
+        self.scanned = false;
+    }
+
     pub fn ensure_scanned(&mut self) {
         if !self.scanned {
             self.scan();

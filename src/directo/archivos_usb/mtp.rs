@@ -718,21 +718,22 @@ impl Servidor {
             self.pendiente = Some(buf[..n].to_vec());
             return Err(codigo(ENVIO_INCOMPLETO));
         }
+        // El largo que anuncia la cabecera sirve para pedir bien el último tramo, pero no manda:
+        // lo que manda es dónde termina el envío. Con un archivo de 4 GB o más, el largo no
+        // cabe en sus 32 bits y hay computadores que, en vez de decir «no sé», lo mandan
+        // recortado (4,5 GB se anuncian como 205 MB). Creerle sería quedarse con el comienzo
+        // del archivo y botar el resto. Android tampoco le cree.
         let largo = u32_en(buf, 0);
-        let total = (largo != TODOS).then(|| (largo as u64).saturating_sub(12));
+        let anunciado = (largo != TODOS).then(|| (largo as u64).saturating_sub(12));
         let mut fallo: Option<io::Error> = None;
         let mut recibido = 0u64;
         let mut entregar = |trozo: &[u8], recibido: &mut u64| {
-            let util = match total {
-                Some(tt) => trozo.len().min((tt - *recibido) as usize),
-                None => trozo.len(),
-            };
-            if fallo.is_none() && util > 0 {
-                if let Err(e) = destino(&trozo[..util]) {
+            if fallo.is_none() && !trozo.is_empty() {
+                if let Err(e) = destino(trozo) {
                     fallo = Some(e);
                 }
             }
-            *recibido += util as u64;
+            *recibido += trozo.len() as u64;
         };
         entregar(&buf[12..n], &mut recibido);
         // Los datos terminan como termina todo envío por USB: con un paquete que no viene
@@ -742,14 +743,14 @@ impl Servidor {
         //
         // Una cabecera sola (12 bytes) no cuenta como final: hay computadores que la mandan
         // aparte y los datos después, en otro envío.
-        let solo_cabecera = n == 12 && total != Some(0);
+        let solo_cabecera = n == 12 && anunciado != Some(0);
         let mut corto = n < paquete && !solo_cabecera;
         while !corto {
-            // Se pide siempre un poco más de lo que falta, para que la lectura termine con el
-            // paquete corto (o vacío) y no antes.
-            let pedir = match total {
-                Some(tt) => redondear(tt.saturating_sub(recibido) + 1, paquete).min(buf.len() as u64) as usize,
-                None => buf.len(),
+            // Se pide siempre un poco más de lo que falta según lo anunciado, para que la
+            // lectura termine con el paquete corto (o vacío) y no antes.
+            let pedir = match anunciado.map(|a| a.saturating_sub(recibido)) {
+                Some(falta) if falta > 0 => redondear(falta + 1, paquete).min(buf.len() as u64) as usize,
+                _ => buf.len(),
             };
             let n = t.leer(&mut buf[..pedir]).map_err(de_tuberia)?;
             if t.cancelado() {
@@ -759,7 +760,7 @@ impl Servidor {
             entregar(&buf[..n], &mut recibido);
             corto = n < pedir;
         }
-        if total.is_some_and(|tt| recibido < tt) {
+        if anunciado.is_some_and(|a| recibido < a) {
             return Err(codigo(ENVIO_INCOMPLETO));
         }
         match fallo {

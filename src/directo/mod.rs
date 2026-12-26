@@ -517,6 +517,21 @@ pub fn png_en_memoria(lienzo: &Lienzo) -> Result<Vec<u8>, String> {
     Ok(png)
 }
 
+/// Lo que se le dice a la persona cuando terminan de llegar archivos desde un computador.
+pub fn aviso_de_llegada(llegados: &[(String, String)]) -> String {
+    match llegados {
+        [(carpeta, nombre)] => format!("Llegó «{nombre}» a {carpeta}"),
+        varios => {
+            let primera = &varios[0].0;
+            if varios.iter().all(|(c, _)| c == primera) {
+                format!("Llegaron {} archivos a {primera}", varios.len())
+            } else {
+                format!("Llegaron {} archivos", varios.len())
+            }
+        }
+    }
+}
+
 /// El nombre de un permiso en el idioma en que se preguntó.
 fn permiso_en(permiso: crate::plataforma::PermisoUsb, idioma: puerto::ordenes::Idioma) -> &'static str {
     use crate::plataforma::PermisoUsb;
@@ -528,7 +543,7 @@ fn permiso_en(permiso: crate::plataforma::PermisoUsb, idioma: puerto::ordenes::I
     }
 }
 
-/// Cómo están los documentos por USB, en una línea.
+/// Cómo están los archivos por USB (Documentos y Música), en una línea.
 fn documentos_por_usb(puerta: &crate::plataforma::PuertoUsb, idioma: puerto::ordenes::Idioma) -> String {
     if !puerta.disponible {
         return idioma.t("no disponible aquí", "not available here").to_string();
@@ -599,7 +614,7 @@ pub fn orden_del_sistema(
                      memoria: {usada} de {total} MiB\n\
                      encendido: {encendido}\n\
                      puerto de diagnóstico: {}\n\
-                     documentos por USB: {}\n",
+                     archivos por USB: {}\n",
                     equipo.linea_modelo(),
                     equipo.id,
                     os.equipo.origen(),
@@ -618,7 +633,7 @@ pub fn orden_del_sistema(
                      memory: {usada} of {total} MiB\n\
                      uptime: {encendido}\n\
                      diagnostic port: {}\n\
-                     documents over USB: {}\n",
+                     files over USB: {}\n",
                     equipo.linea_modelo(),
                     equipo.id,
                     os.equipo.origen(),
@@ -629,7 +644,7 @@ pub fn orden_del_sistema(
                 ),
             })
         }
-        // A quién se le muestran los documentos por USB. Sin palabra, cuenta cómo está.
+        // A quién se le muestran los archivos por USB. Sin palabra, cuenta cómo está.
         "compartir" => {
             if !os.archivos_usb.disponible {
                 return Respuesta::mal(idioma.t("aquí no se pueden ofrecer archivos por USB\n", "files cannot be offered over USB here\n"));
@@ -640,7 +655,7 @@ pub fn orden_del_sistema(
                     None => return Respuesta::mal(idioma.t("uso: compartir [cerrado|preguntar|siempre]\n", "usage: share [closed|ask|always]\n")),
                 }
             }
-            Respuesta::bien(format!("{}: {}\n", idioma.t("documentos por USB", "documents over USB"), documentos_por_usb(&os.archivos_usb, idioma)))
+            Respuesta::bien(format!("{}: {}\n", idioma.t("archivos por USB", "files over USB"), documentos_por_usb(&os.archivos_usb, idioma)))
         }
         "captura" => match png_en_memoria(&motor.lienzo) {
             Ok(png) => Respuesta::bien(png),
@@ -782,7 +797,7 @@ pub fn principal(mut o: Opciones) -> i32 {
     let mut volver_a_recuperacion = false;
     if o.inicio {
         // El disco de datos es la partición que diga el perfil del equipo.
-        o.datos = inicio::montar_datos(&equipo.sin_android.particion_datos);
+        o.datos = inicio::montar_datos(&equipo.sin_android.particiones_de_datos());
         if inicio::somos_init() && o.datos.starts_with(inicio::DATOS) {
             inicio::recordar_datos(&o.datos);
             let instalado = inicio::raiz_en_disco();
@@ -976,11 +991,13 @@ pub fn principal(mut o: Opciones) -> i32 {
             version: "0.2".to_string(),
             serie: identidad_usb.serie.clone(),
         };
-        let carpetas = vec![("Documentos".to_string(), os.carpeta_documentos())];
+        // Cada carpeta compartida es, para el computador, un «almacenamiento» con su nombre.
+        let carpetas = vec![("Documentos".to_string(), os.carpeta_documentos()), ("Música".to_string(), os.carpeta_musica())];
         archivos_usb::ArchivosUsb::abrir(identidad_usb.clone(), senas, carpetas, o.datos.join("recibiendo"), os.archivos_usb.permiso)
     });
-    // Lo que va llegando desde el computador, para avisarlo de una vez cuando termine la tanda.
-    let mut llegados: Vec<String> = Vec::new();
+    // Lo que va llegando desde el computador (carpeta y nombre), para avisarlo de una vez
+    // cuando termine la tanda.
+    let mut llegados: Vec<(String, String)> = Vec::new();
     let mut ultima_llegada = Instant::now();
     let mut dedo_remoto = DedoRemoto::default();
     let mut primer_fotograma_anotado = false;
@@ -1178,22 +1195,18 @@ pub fn principal(mut o: Opciones) -> i32 {
             // Lo que el computador cambió: se vuelve a mirar la carpeta y se avisa lo que llegó.
             let novedades = a.novedades();
             if !novedades.is_empty() {
-                os.documentos_cambiaron();
+                os.archivos_cambiaron();
                 for novedad in novedades {
-                    if let archivos_usb::mtp::Cambio::Llego { nombre, .. } = novedad {
-                        if !llegados.contains(&nombre) {
-                            llegados.push(nombre);
+                    if let archivos_usb::mtp::Cambio::Llego { carpeta, nombre } = novedad {
+                        if !llegados.iter().any(|(c, n)| *c == carpeta && *n == nombre) {
+                            llegados.push((carpeta, nombre));
                         }
                         ultima_llegada = Instant::now();
                     }
                 }
             }
             if !llegados.is_empty() && ultima_llegada.elapsed() > Duration::from_millis(1200) {
-                let texto = match llegados.as_slice() {
-                    [uno] => format!("Llegó «{uno}» a Documentos"),
-                    varios => format!("Llegaron {} archivos a Documentos", varios.len()),
-                };
-                os.avisar_a(texto, ahora);
+                os.avisar_a(aviso_de_llegada(&llegados), ahora);
                 llegados.clear();
             }
         }
