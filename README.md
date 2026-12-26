@@ -107,7 +107,8 @@ Qué esperar en un equipo que no sea la SM-T510:
 Sin Android y arrancando solo, cada equipo es un caso: fuera de la SM-T510 nada de eso está
 probado. El orden que sirvió aquí, de menor a mayor riesgo: `scripts/directo.sh info` (solo
 mira), `--prueba-pantalla` (barras de colores), el ensayo como primer programa, y recién
-entonces escribir una imagen.
+entonces escribir una imagen. **[PORTAR.md](PORTAR.md) es la guía paso a paso**: qué hacer en
+cada uno, qué cambia de un equipo a otro, y qué hacer cuando algo no resulta.
 
 ### Los tres caminos de pantalla sin Android
 
@@ -234,6 +235,7 @@ src/directo/        sin Android: pantalla (pantalla.rs elige entre DRM/KMS —km
                     principal e inicio.rs (ser el /init del sistema)
 android/            el manifiesto y la única clase Java (oculta las barras, responde a Rust)
 equipos/            un archivo por equipo (los leen el programa y los scripts)
+PORTAR.md           la guía para llevarlo a otro equipo
 scripts/            compilar, empaquetar, probar en la tablet, emulador e imagen
 con-pdfcraft/       el segundo manifiesto: las mismas fuentes, más PDFCraft
 ```

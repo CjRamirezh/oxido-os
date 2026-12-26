@@ -11,6 +11,16 @@ Un equipo **sin perfil funciona igual**: Óxido OS usa `generico.json` y lo comp
 informen el kernel o Android (nombre, procesador, memoria, tamaño del panel). El perfil hace falta
 para lo que no se puede adivinar, sobre todo el arranque sin Android.
 
+## Equipos probados
+
+Lo que se vio funcionar en el equipo real, no lo que debería funcionar.
+
+| Equipo | Perfil | App de Android | Sin Android, sin reiniciar | Arranque solo | Notas |
+|---|---|---|---|---|---|
+| Samsung Galaxy Tab A 10.1 (2019), SM-T510 | `sm-t510` | Sí | Sí | Sí, desde la partición de recuperación | Pantalla por ION + DECON. Sin Android no hay sonido ni manejo del Wi-Fi. |
+
+El camino completo para un equipo nuevo está en [PORTAR.md](../PORTAR.md).
+
 ## Agregar un equipo
 
 1. Copia `sm-t510.json` con el nombre corto del equipo (`mi-equipo.json`) y cambia sus datos.

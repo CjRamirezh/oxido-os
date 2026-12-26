@@ -1,0 +1,312 @@
+# Llevar Óxido OS a otro equipo
+
+Esta guía cuenta el camino que sirvió con la tablet de referencia (Samsung SM-T510) y dice qué
+cambiaría en otro equipo. **Solo ese equipo se ha hecho completo.** Lo que aquí no está marcado
+como comprobado es lo que el código ofrece y lo que se aprendió en el camino, no una promesa.
+
+El orden va de menor a mayor riesgo, y cada paso responde una pregunta antes de pasar al
+siguiente. No hace falta llegar al final: cada paso deja algo que ya sirve.
+
+| Paso | Qué responde | Qué se arriesga | Qué hace falta |
+|---|---|---|---|
+| 1. Perfil y simulador | ¿Cómo se ve en un panel como el mío? | Nada | El PC |
+| 2. App de Android | ¿Corre en mi equipo? | Nada: se desinstala | Android 8 o posterior y depuración USB |
+| 3. Sin Android, sin reiniciar | ¿Llega al panel y al táctil hablando solo con el kernel? | Poco: un reinicio lo deshace | Root |
+| 4. Ensayo como primer programa | ¿Se las arregla sin nada más corriendo? | Poco | Root |
+| 5. Arranque solo | ¿Enciende directo en Óxido OS? | El equipo puede quedar sin arrancar hasta rescatarlo | Cargador de arranque desbloqueado, respaldo y una forma de rescate |
+
+Para un PC o una placa sin Android, ver [Un PC o una placa](#un-pc-o-una-placa).
+
+## Antes de empezar
+
+En el PC hace falta lo que dice el README en «Requisitos». Del equipo conviene anotar:
+
+```sh
+adb shell getprop ro.product.vendor.model     # el modelo, como lo nombra el fabricante
+adb shell getprop ro.product.vendor.device    # su nombre clave
+adb shell getprop ro.product.cpu.abi          # arquitectura del sistema Android
+adb shell uname -m                            # arquitectura del kernel (puede ser distinta)
+adb shell wm size; adb shell wm density       # panel y densidad que usa Android
+adb shell ls /dev/block/by-name               # nombres de sus particiones (pide root en algunos)
+```
+
+En la SM-T510 el sistema Android es de 32 bits y el kernel de 64: la app se compila para 32 y
+el programa que corre sin Android, para 64.
+
+## 1. El perfil del equipo
+
+Lo propio de cada equipo va en un archivo, `equipos/<id>.json`. Cada campo está explicado en
+[equipos/README.md](equipos/README.md).
+
+1. Copia `equipos/sm-t510.json` con el nombre corto del equipo y cambia sus datos.
+2. Deja `"pantalla": "auto"` en `sin_android` y **quita el bloque `arranque`**: sin él, los
+   scripts se niegan a escribir en el equipo. Se agrega recién en el paso 5.
+3. Suma el archivo a la lista `ARCHIVOS` de `src/perfil.rs` (una línea).
+4. `scripts/pruebas.sh`: una prueba revisa que todos los perfiles estén bien escritos.
+5. `cargo run -- --equipo <id>` abre el simulador con el panel y los datos de ese equipo.
+
+Dos campos que conviene pensar:
+
+- **`pantalla.densidad`** decide de qué tamaño se dibuja todo. Un buen punto de partida es la
+  densidad de Android dividida por 160 (240 → 1,5). Con 0, Óxido OS la elige para que el lado
+  corto del panel quede en unos 800 puntos.
+- **`deteccion`** son las señas con que el programa reconoce el equipo, para no tener que
+  decírselo. Como app las saca de Android (`ro.product.vendor.model`, `ro.product.vendor.device`,
+  `ro.product.model`, `ro.product.device`). Sin Android, del kernel: `androidboot.em.model=` o
+  `androidboot.product.model=` en su línea de órdenes, `/proc/device-tree/model` y, en un PC,
+  el nombre del producto. Si no reconoce el equipo, funciona igual como «equipo sin perfil».
+
+## 2. Como app de Android
+
+```sh
+EQUIPO=<id> scripts/android.sh instalar
+scripts/tablet.sh registro        # debe decir «equipo: … (perfil «<id>»)»
+```
+
+Es el mismo sistema, dibujado con el chip gráfico. La arquitectura sale de `android.abi` en el
+perfil. Para dejarlo como pantalla de inicio:
+`adb shell cmd package set-home-activity cl.oxido.os/.OxidoActivity`. Se deshace eligiendo otra
+app de inicio en los ajustes de Android, o con `adb uninstall cl.oxido.os`.
+
+En la SM-T510 dibuja por Vulkan. No se ha probado en un equipo sin Vulkan.
+
+## 3. Sin Android, sin reiniciar
+
+Aquí Óxido OS deja de usar Android: un solo programa que dibuja cada píxel y lee el panel táctil
+directo del kernel. Hace falta root. Los scripts suponen que `adb root` funciona (una ROM de
+desarrollo); con root por `su` habría que adaptarlos.
+
+```sh
+EQUIPO=<id> scripts/directo.sh compilar    # un programa estático de 64 bits
+scripts/directo.sh subir
+scripts/directo.sh info                    # solo mira: no detiene Android ni cambia nada
+```
+
+El programa no depende de ninguna biblioteca de Android, así que corre sobre cualquier kernel
+Linux de esa arquitectura. Hoy se compila para ARM de 64 bits y, con `ARQ=x86_64`, para PC; un
+equipo con kernel de 32 bits no está cubierto. Con `PDFCRAFT=0` adelante sale el sistema base,
+mucho más chico.
+
+`info` dice lo que importa antes de arriesgar nada:
+
+- **Por qué camino llega al panel** («camino: DRM/KMS», «framebuffer» o «ION + DECON (Samsung)»)
+  y de qué tamaño lo ve. Los tres caminos están descritos en el README. Si dice «no se pudo
+  abrir la pantalla», ese kernel no ofrece ninguno de los tres y hasta aquí se llega.
+- **Qué entradas ve**: el panel táctil con su rango, y los botones.
+- **Qué equipo cree que es** («perfil «<id>»» o «generico»).
+
+Después, las barras de colores, que ya detienen Android:
+
+```sh
+scripts/directo.sh correr 10 --prueba-pantalla
+```
+
+Deben verse, de izquierda a derecha: blanco, amarillo, celeste, verde, magenta, rojo, azul y
+negro; y arriba, una franja que va de negro (a la izquierda) a rojo. Android vuelve solo al
+terminar. Con las barras bien, el sistema completo:
+
+```sh
+scripts/directo.sh correr 120       # dos minutos; Android vuelve solo
+scripts/directo.sh foto foto.png    # lo que Óxido OS está dibujando (no lo que muestra el panel)
+scripts/directo.sh registro         # lo que fue anotando
+scripts/directo.sh salir            # terminar antes
+```
+
+En el equipo se sale manteniendo Volumen + y Volumen − dos segundos, o con «Volver a Android» en
+el panel rápido.
+
+Lo que se aprendió aquí y puede repetirse en otro equipo:
+
+- **La orden `stop` puede no detener Android.** En la ROM de la SM-T510 los procesos seguían
+  vivos, dibujando y recibiendo los toques. `scripts/detener-android.sh` los termina de verdad.
+- **Por DRM/KMS, quien tenga el mando de la pantalla la retiene.** Si el registro dice «otro
+  programa tiene el mando de la pantalla», queda vivo algún servicio de pantalla de Android (el
+  compositor de su capa de hardware) y hay que detenerlo también. No está hecho ni probado: la
+  SM-T510 no usa ese camino.
+- **Al detener Android con la pantalla dormida, el táctil queda en bajo consumo y la luz de
+  fondo en cero.** Óxido OS enciende el táctil si el kernel ofrece su interruptor
+  (`/sys/class/input/…/device/enabled`) y la luz por la primera entrada de
+  `/sys/class/backlight`. Un equipo que los ofrezca en otro lugar necesita código nuevo.
+- **El panel táctil** se lee con el protocolo multitáctil B de Linux (el de casi todos los
+  paneles actuales) o como puntero absoluto simple. El protocolo A, más antiguo, no está.
+- **La batería** se busca como `battery`, `BAT0` o `BAT1` en `/sys/class/power_supply`.
+
+## 4. Ensayo como primer programa
+
+```sh
+scripts/directo.sh ensayo-inicio 40
+scripts/directo.sh registro
+```
+
+El programa queda encerrado en una carpeta vacía, con su propia vista de los montajes, igual que
+cuando el kernel lo arranca como primer programa: tiene que montar `/dev`, `/proc` y `/sys`,
+reconocer el equipo solo con lo que dice el kernel y encontrar su disco de datos. No toca el
+arranque.
+
+El **disco de datos** es la partición que nombra `sin_android.particion_datos`. Tiene que existir
+y estar en ext4: Óxido OS no da formato a nada, crea ahí una carpeta `oxido/` y deja también su
+registro (`registro.txt`). Si no la encuentra, anota «sin disco de datos» y funciona en memoria,
+sin recordar nada entre encendidos. En la SM-T510 es `cache`, que Android casi no usa. Para un
+equipo sin esa partición no hay una recomendación probada; la de datos de usuario suele estar
+cifrada y en otro formato.
+
+El mismo arranque se puede ver en el PC, sin equipo: `scripts/emulador.sh correr` enciende un
+kernel Linux corriente cuyo único programa es Óxido OS.
+
+## 5. Arranque solo
+
+Este paso escribe en el equipo. Antes:
+
+1. **Un respaldo de las particiones de arranque, en el PC, con sus sumas.** Los nombres cambian
+   de un equipo a otro; en la SM-T510 fueron estos:
+
+   ```sh
+   adb root
+   mkdir -p respaldo
+   for p in boot recovery dtb dtbo vbmeta; do
+     adb exec-out "dd if=/dev/block/by-name/$p bs=1M" > respaldo/$p.img
+   done
+   sha256sum respaldo/*.img > respaldo/SHA256SUMS
+   ```
+
+2. **Una forma de rescate que no dependa del sistema instalado**, y saber entrar a ella con las
+   teclas. En un Samsung es el modo descarga (con Heimdall u Odin); en casi todos los demás,
+   fastboot. Lo prudente es usarla una vez antes —reescribir con ella la misma recuperación
+   original— para saber que funciona.
+
+### Cómo se arma la imagen
+
+`scripts/imagen.py` toma el respaldo de la partición de recuperación del propio equipo, conserva
+su kernel y cambia el disco de inicio por uno que lleva un solo archivo: Óxido OS con el nombre
+`/init`. De ahí salen las condiciones:
+
+- **El formato de la imagen.** Hoy solo se arman imágenes de arranque de Android con cabecera
+  versión 1. Los equipos más nuevos usan las versiones 3 y 4, con el arranque repartido en varias
+  particiones: eso no está hecho. El script lo dice al leer el respaldo.
+- **Qué partición.** Tiene que ser una cuyo disco de inicio el kernel use de verdad. En la SM-T510
+  el arranque normal lo ignora (`adb shell cat /proc/cmdline` muestra `skip_initramfs`), así que
+  la imagen va en la de recuperación. Eso además deja intacto el arranque normal: encender como
+  siempre abre Android. Muchos equipos nuevos no tienen partición de recuperación.
+- **El kernel debe traer dentro los controladores** de pantalla y táctil, y saber descomprimir
+  xz (`CONFIG_RD_XZ`): así va comprimido el disco de inicio. La imagen para un equipo no lleva
+  módulos del kernel; cargarlos está hecho solo para el emulador, en orden alfabético y sin
+  resolver dependencias.
+- **El tamaño del disco de inicio tiene un tope que pone el cargador de arranque.** En la SM-T510
+  son unos 16 MB: con 19 llegó cortado, el kernel anotó «uncompression error» y se cayó al
+  segundo. La regla que se usa es no pasar del tamaño del disco de inicio de la recuperación
+  original; va en `arranque.disco_de_inicio_max` y el script se niega a superarlo. El sistema
+  base comprimido pesa unos 2 MB.
+- **El arranque verificado.** Con el cargador desbloqueado, la SM-T510 no revisa la partición de
+  recuperación. Otros equipos sí revisan sus particiones y hay que averiguar cómo se desactiva
+  en cada uno. No se ha probado.
+
+Con eso, el bloque `arranque` del perfil (`particion`, `cabecera`, `disco_de_inicio_max`,
+`entrar`) y:
+
+```sh
+EQUIPO=<id> scripts/imagen.sh construir    # arma dist/oxido-recuperacion.img; no escribe nada
+EQUIPO=<id> scripts/imagen.sh estado       # qué hay hoy en esa partición (solo lee)
+EQUIPO=<id> scripts/imagen.sh instalar     # ESCRIBE (pide confirmación)
+EQUIPO=<id> scripts/imagen.sh restaurar    # devuelve la original desde el respaldo
+```
+
+`instalar` revisa antes que el equipo conectado sea el del perfil, que el respaldo sea igual a lo
+que hay en el equipo y que la imagen quepa; después lee lo escrito y lo compara. `rescatar` usa
+Heimdall, así que sirve solo para Samsung.
+
+Si la recuperación del equipo da acceso por adb (TWRP lo da), ahí se puede repetir el ensayo del
+paso 4 antes de escribir: es un sistema donde Android nunca corrió. En la SM-T510 mostró las
+barras y corrió el ensayo completo, pausando antes el programa de la recuperación.
+
+Si el cargador de arranque del equipo acepta `fastboot boot <imagen>`, esa orden arranca la
+imagen sin escribirla: sería la forma más segura de probarla. No se ha probado aquí (Samsung no
+tiene fastboot).
+
+### El primer arranque
+
+- **Entra con las teclas, no con `adb reboot recovery`.** Esa orden deja guardado en la partición
+  `misc` que hay que arrancar en recuperación. Óxido OS la borra al partir, pero si la imagen no
+  llega a arrancar, el equipo queda reiniciándose sin parar. Entrando con las teclas no queda
+  nada guardado: si falla, el siguiente encendido va a Android.
+- **Sin Android no hay adb.** Desde el PC, un equipo corriendo Óxido OS se ve igual que uno
+  apagado. Hay que mirar la pantalla.
+- **Para volver**: «Reiniciar en Android» o «Apagar tablet» en el panel rápido, o Volumen + y
+  Volumen − dos segundos.
+- **Qué pasó en un arranque fallido** queda en el registro del kernel anterior: `/proc/last_kmsg`
+  en kernels antiguos como el de la SM-T510; en los más nuevos suele estar en `/sys/fs/pstore`.
+  Se lee desde Android o desde la recuperación. Si Óxido OS alcanzó a montar su disco, también
+  está su `registro.txt`.
+
+## Un PC o una placa
+
+Nada de esto se ha hecho en un equipo real: lo que hay es el emulador, que arranca un kernel
+Linux corriente con Óxido OS como único programa, por DRM/KMS.
+
+- **Mirar sin cambiar nada** sí está comprobado en un PC real:
+
+  ```sh
+  ARQ=x86_64 scripts/directo.sh compilar
+  dist/oxido-directo-x86_64 --info        # tarjetas, salidas y resoluciones que ve
+  ```
+
+- **Dibujar** necesita que nadie más tenga la pantalla: con un escritorio abierto, Óxido OS avisa
+  y no dibuja (comprobado). Desde una consola de texto, como root, debería poder; no se ha
+  probado. Si se intenta, conviene partir por `--prueba-pantalla --segundos 10`: sin botones de
+  volumen, lo que asegura la salida es `--segundos`.
+- **Hace falta una pantalla táctil.** Óxido OS lee paneles táctiles y punteros de posición
+  absoluta (como el del emulador); no lee ratones ni teclados físicos.
+- **Arrancar solo**: la receta es la del emulador. `scripts/emulador.sh preparar` arma un disco
+  de inicio con el programa como `/init` (y, en `/modulos`, los controladores que el kernel no
+  traiga dentro), y el kernel lo recibe junto con su línea de órdenes. Un cargador de arranque
+  que le entregue lo mismo a un kernel real debería bastar; nadie lo ha hecho todavía.
+- **El disco de datos** es una partición ext4 que se llame `cache` (el nombre de la partición
+  en la tabla GPT), como la del emulador.
+
+Cuando se puede escribir la línea de órdenes del kernel, estas opciones ajustan el arranque:
+`oxido.pantalla=`, `oxido.fb=`, `oxido.formato=`, `oxido.giro=`, `oxido.densidad=`,
+`oxido.equipo=`, `oxido.zona=`, `oxido.abrir=`, `oxido.segundos=` y `oxido.barras=1`. Hacen lo
+mismo que las opciones del mismo nombre de `oxido-directo --ayuda` (`oxido.barras=1` es
+`--prueba-pantalla`).
+
+## Cuando algo no resulta
+
+| Lo que se ve | Causa probable | Qué hacer |
+|---|---|---|
+| Las barras no se ven: pantalla negra | La luz de fondo quedó en cero al detener Android | La prueba la enciende si está en `/sys/class/backlight`; si no, hay que encontrar dónde la ofrece ese kernel |
+| El rojo y el azul están cambiados | El formato de píxel | Por DRM/KMS, `--formato XBGR8888` |
+| La imagen sale de lado o cabeza abajo | El panel está montado girado | `--giro 90`, `180` o `270` (queda recordado) |
+| Todo muy chico o muy grande | La densidad | `pantalla.densidad` en el perfil, o `--densidad` |
+| Los botones responden y el dedo no | El táctil quedó en bajo consumo, o usa otro protocolo | Ver qué dice `info` del panel táctil |
+| «otro programa tiene el mando de la pantalla» | Un compositor sigue vivo | Detenerlo antes |
+| Android sigue dibujando encima | `stop` no lo detuvo | `scripts/detener-android.sh` |
+| «sin disco de datos» y no recuerda nada | No encontró la partición, o no es ext4 | `sin_android.particion_datos` |
+| Tras `adb reboot recovery`, se reinicia sin parar | Quedó la orden guardada y la imagen no arranca | El modo de rescate; después, entrar con las teclas |
+| «uncompression error» en el registro del kernel | El disco de inicio pasó el tope del cargador | Achicarlo (`PDFCRAFT=0`) |
+| Desde el PC parece apagado | Sin Android no hay adb | Mirar la pantalla |
+
+## Lo que falta
+
+- Sin Android no hay sonido ni manejo del Wi-Fi.
+- Imágenes de arranque con cabecera distinta de la versión 1, y equipos con el arranque
+  repartido en varias particiones.
+- Kernels cuyos controladores de pantalla o táctil son módulos con dependencias.
+- El programa sin Android para kernels de 32 bits.
+- Por DRM/KMS: leer cómo está montado el panel, y formatos que no sean de 32 bits por píxel.
+- Batería, luz de fondo e interruptor del táctil cuando el kernel los ofrece en otro lugar.
+- El protocolo táctil A, y ratones y teclados físicos.
+- Si un equipo trae un vigilante de hardware que reinicia cuando nadie le responde: Óxido OS no
+  le responde. La SM-T510 no lo necesita.
+- La interfaz está solo en español, y la zona horaria por defecto es la de Chile continental
+  (`--zona`, que queda recordada).
+
+## Compartir el porte
+
+Un porte es, como mínimo, el perfil del equipo y decir hasta qué paso se llegó:
+
+1. `equipos/<id>.json` y su línea en `ARCHIVOS`.
+2. Una fila en la tabla «Equipos probados» de [equipos/README.md](equipos/README.md), con lo
+   que se vio en el equipo real y lo que no.
+3. Si hizo falta código nuevo (otro camino de pantalla, otra forma de encender el táctil), que
+   quede detrás del perfil: lo que funciona en los equipos ya probados no debe cambiar.
+
+Los registros que se peguen no deben llevar números de serie ni otros datos de la persona.
