@@ -315,7 +315,7 @@ pub fn recordar_datos(datos: &Path) {
 /// Reemplaza el programa del sistema (`/init`) por uno nuevo, cuando Óxido OS es el sistema
 /// instalado del equipo. La raíz está montada de solo lectura: se abre para escribir solo lo
 /// que dura el cambio. El programa que está corriendo queda como `/init.anterior`.
-pub fn reemplazar_programa(programa: &[u8]) -> std::io::Result<()> {
+pub fn reemplazar_programa(programa: &[u8], etiqueta: &str) -> std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     let raiz = CString::new("/")?;
     let remontar = |banderas: libc::c_ulong| -> std::io::Result<()> {
@@ -334,6 +334,10 @@ pub fn reemplazar_programa(programa: &[u8]) -> std::io::Result<()> {
         std::fs::hard_link("/init", "/init.anterior")?;
         // El cambio de nombre es de una vez: o queda el viejo o queda el nuevo, nunca a medias.
         std::fs::rename("/init.nuevo", "/init")?;
+        // Qué versión quedó (lo lee `scripts/sistema.sh estado` desde la recuperación).
+        if !etiqueta.is_empty() {
+            std::fs::write("/oxido-version", format!("{etiqueta}\n"))?;
+        }
         std::fs::File::open("/")?.sync_all()
     })();
     unsafe { libc::sync() };

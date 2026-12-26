@@ -43,6 +43,8 @@ pub struct Pedido {
     pub texto: String,
     /// Lo que el PC mandó con la orden (para `permiso`, su llave pública).
     pub entrada: Vec<u8>,
+    /// En qué idioma se pidió: en ese se contesta.
+    pub idioma: ordenes::Idioma,
     /// Dónde dejar la respuesta. `None` = nadie la espera.
     pub respuesta: Option<Sender<Respuesta>>,
 }
@@ -227,13 +229,13 @@ impl Hilo {
     }
 
     /// Le pide algo al sistema y espera su respuesta.
-    fn al_sistema(&self, texto: &str, entrada: Vec<u8>, espera: Duration) -> Respuesta {
+    fn al_sistema(&self, texto: &str, entrada: Vec<u8>, idioma: ordenes::Idioma, espera: Duration) -> Respuesta {
         let (tx, rx) = channel();
-        if self.tx.send(Pedido { texto: texto.to_string(), entrada, respuesta: Some(tx) }).is_err() {
-            return Respuesta::mal("el sistema ya no atiende");
+        if self.tx.send(Pedido { texto: texto.to_string(), entrada, idioma, respuesta: Some(tx) }).is_err() {
+            return Respuesta::mal(idioma.t("el sistema ya no atiende", "the system is no longer answering"));
         }
         self.avisar();
-        rx.recv_timeout(espera).unwrap_or_else(|_| Respuesta::mal("el sistema no contestó a tiempo"))
+        rx.recv_timeout(espera).unwrap_or_else(|_| Respuesta::mal(idioma.t("el sistema no contestó a tiempo", "the system did not answer in time")))
     }
 
     fn avisar(&self) {
@@ -261,7 +263,7 @@ impl Atencion for Portero<'_> {
             // Se le pregunta a la persona, pero recién cuando el PC se identifica.
             PermisoUsb::Preguntar => match llave {
                 None => false,
-                Some(llave) => self.hilo.al_sistema("permiso", llave.to_vec(), Duration::from_secs(60)).codigo == 0,
+                Some(llave) => self.hilo.al_sistema("permiso", llave.to_vec(), ordenes::Idioma::Es, Duration::from_secs(60)).codigo == 0,
             },
         };
         if pasa {
@@ -272,25 +274,28 @@ impl Atencion for Portero<'_> {
     }
 
     fn lee_entrada(&self, orden: &str) -> bool {
-        ordenes::lee_entrada(&ordenes::sin_comillas(orden))
+        ordenes::lee_entrada(&ordenes::interpretar(orden).0)
     }
 
     fn ejecutar(&mut self, orden: &str, entrada: Vec<u8>) -> Respuesta {
-        let orden = &ordenes::sin_comillas(orden);
-        if ordenes::es_del_sistema(orden) {
-            self.hilo.al_sistema(orden, entrada, Duration::from_secs(10))
+        // La orden puede venir en español o en inglés: por dentro se trabaja en español y
+        // se contesta en el idioma en que se pidió.
+        let (orden, idioma) = ordenes::interpretar(orden);
+        if ordenes::es_del_sistema(&orden) {
+            self.hilo.al_sistema(&orden, entrada, idioma, Duration::from_secs(10))
         } else {
-            ordenes::sin_el_sistema(orden, entrada, &self.hilo.datos)
+            ordenes::sin_el_sistema(&orden, entrada, &self.hilo.datos, idioma)
         }
     }
 
     fn reiniciar(&mut self, destino: &str) -> Respuesta {
-        ordenes::sin_el_sistema(&format!("reiniciar {destino}"), Vec::new(), &self.hilo.datos)
+        // `adb reboot` es una orden de adb, en inglés.
+        ordenes::sin_el_sistema(&format!("reiniciar {destino}"), Vec::new(), &self.hilo.datos, ordenes::Idioma::En)
     }
 
     fn despues(&mut self, que: &str) {
         // Reiniciar o apagar lo hace el bucle del sistema, que primero guarda todo.
-        let _ = self.hilo.tx.send(Pedido { texto: que.to_string(), entrada: Vec::new(), respuesta: None });
+        let _ = self.hilo.tx.send(Pedido { texto: que.to_string(), entrada: Vec::new(), idioma: ordenes::Idioma::Es, respuesta: None });
         self.hilo.avisar();
     }
 }

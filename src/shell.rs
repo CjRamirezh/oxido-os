@@ -246,9 +246,39 @@ impl Terminal {
         let args: Vec<&str> = words.collect();
         let out = &mut self.lines;
         match cmd {
-            "ayuda" | "help" => {
+            // Cada comando tiene nombre en español y en inglés; «help» los muestra en inglés.
+            "help" => {
                 for l in [
-                    "Comandos disponibles:",
+                    "Available commands (each one also has a Spanish name: 'ayuda'):",
+                    "  ls [path]        list a folder",
+                    "  cd <path>        change folder",
+                    "  pwd              show the current folder",
+                    "  cat <file>       show a file",
+                    "  echo txt > file  write text to a file",
+                    "  mkdir <name>     make a folder",
+                    "  touch <name>     make an empty file",
+                    "  rm <path>        delete a file or folder",
+                    "  uname            kernel version",
+                    "  info             about this tablet",
+                    "  free             memory in use",
+                    "  ps               open apps",
+                    "  date             date and time",
+                    "  open <app>       open an app (notes, paint, files, ...)",
+                    "  apps             installed apps",
+                    "  install <app>    install an app",
+                    "  uninstall <app>  remove an app",
+                    "  lock             lock the screen",
+                    "  reboot           restart the system",
+                    "  recovery         reboot the device into its recovery (for maintenance)",
+                    "  clear            clear the screen",
+                    "  history          commands typed so far",
+                ] {
+                    out.push(l.into());
+                }
+            }
+            "ayuda" => {
+                for l in [
+                    "Comandos disponibles (cada uno tiene también nombre en inglés: 'help'):",
                     "  ls [ruta]        lista una carpeta",
                     "  cd <ruta>        cambia de carpeta",
                     "  pwd              muestra la carpeta actual",
@@ -270,6 +300,7 @@ impl Terminal {
                     "  reiniciar        reinicia el sistema",
                     "  recuperacion     reinicia el equipo en su recuperación (para darle mantenimiento)",
                     "  limpiar          limpia la pantalla",
+                    "  historial        los comandos escritos hasta ahora",
                 ] {
                     out.push(l.into());
                 }
@@ -404,16 +435,16 @@ impl Terminal {
                 None => out.push("desinstalar: indica una app".into()),
                 Some(a) => return TermAction::Uninstall(args.join(" ").if_empty(a)),
             },
-            "bloquear" => return TermAction::Lock,
+            "bloquear" | "lock" => return TermAction::Lock,
             "reiniciar" | "reboot" => return TermAction::Reboot,
             "recuperacion" | "recovery" => return TermAction::Recovery,
             "limpiar" | "clear" => out.clear(),
-            "historial" => {
+            "historial" | "history" => {
                 for (i, h) in self.history.iter().enumerate() {
                     out.push(format!("  {:>3}  {}", i + 1, h));
                 }
             }
-            other => out.push(format!("{other}: comando no encontrado (escribe 'ayuda')")),
+            other => out.push(format!("{other}: comando no encontrado (escribe 'ayuda' o 'help')")),
         }
         TermAction::None
     }

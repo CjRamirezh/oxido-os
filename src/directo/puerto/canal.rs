@@ -257,11 +257,23 @@ impl Canal for CanalUsb {
         // Cada envío del PC se lee con el largo exacto que anunció: en este kernel, pedir
         // menos que lo que viene lo bota. Los envíos largos se leen por trozos.
         let mut leido = 0;
+        let mut vacios = 0;
         while leido < destino.len() {
             let hasta = (leido + TROZO).min(destino.len());
             match self.del_pc.read(&mut destino[leido..hasta]) {
-                Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "el PC cortó")),
-                Ok(n) => leido += n,
+                // Un envío vacío no es un corte: `adb` manda uno detrás de cada envío cuyo
+                // largo es múltiplo exacto del paquete (512 bytes), para marcar su fin. No trae
+                // nada: se sigue leyendo. (Si no para de llegar vacío, algo anda mal.)
+                Ok(0) => {
+                    vacios += 1;
+                    if vacios > 1000 {
+                        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "el PC solo manda envíos vacíos"));
+                    }
+                }
+                Ok(n) => {
+                    leido += n;
+                    vacios = 0;
+                }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(e) => return Err(e),
             }

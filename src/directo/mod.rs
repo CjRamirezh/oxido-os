@@ -516,23 +516,35 @@ pub fn png_en_memoria(lienzo: &Lienzo) -> Result<Vec<u8>, String> {
 }
 
 /// Una orden del puerto de diagnóstico que necesita al sistema: mirar cómo está, ver su
-/// pantalla o manejarlo. Los puntos van en píxeles de la captura.
+/// pantalla o manejarlo. Los puntos van en píxeles de la captura. La orden llega con su nombre
+/// en español; `idioma` dice en cuál contestar.
 #[allow(clippy::too_many_arguments)]
-pub fn orden_del_sistema(orden: &str, os: &mut OsApp, motor: &Motor, dedo: &mut DedoRemoto, eventos: &mut Vec<Event>, dormida: bool, giro: Giro, ahora: f64) -> puerto::adb::Respuesta {
+pub fn orden_del_sistema(
+    orden: &str,
+    idioma: puerto::ordenes::Idioma,
+    os: &mut OsApp,
+    motor: &Motor,
+    dedo: &mut DedoRemoto,
+    eventos: &mut Vec<Event>,
+    dormida: bool,
+    giro: Giro,
+    ahora: f64,
+) -> puerto::adb::Respuesta {
     use puerto::adb::Respuesta;
+    use puerto::ordenes::Idioma;
     let argumento = puerto::ordenes::resto(orden);
     let numeros: Vec<f32> = argumento.split_whitespace().filter_map(|t| t.parse().ok()).collect();
     let (ancho, alto) = (motor.lienzo.ancho as f32, motor.lienzo.alto as f32);
     // De píxeles de la captura a puntos del sistema.
     let punto = |x: f32, y: f32| pos2(x.clamp(0.0, ancho - 1.0) / motor.densidad, y.clamp(0.0, alto - 1.0) / motor.densidad);
-    let hecho = |texto: &str| Respuesta::bien(format!("{texto}\n"));
+    let hecho = |es: &str, en: &str| Respuesta::bien(format!("{}\n", idioma.t(es, en)));
     match puerto::ordenes::verbo(orden) {
         "estado" => {
             let equipo = crate::perfil::actual();
             let fase = match os.phase {
-                Phase::Boot(_) => "arrancando",
-                Phase::Lock => "bloqueado",
-                Phase::Desktop => "en uso",
+                Phase::Boot(_) => idioma.t("arrancando", "booting"),
+                Phase::Lock => idioma.t("bloqueado", "locked"),
+                Phase::Desktop => idioma.t("en uso", "in use"),
             };
             let abiertas: Vec<&str> = os.open.iter().map(|a| a.name()).collect();
             let grados = match giro {
@@ -541,95 +553,120 @@ pub fn orden_del_sistema(orden: &str, os: &mut OsApp, motor: &Motor, dedo: &mut 
                 Giro::Invertido => 180,
                 Giro::Izquierda => 270,
             };
-            Respuesta::bien(format!(
-                "sistema: Óxido OS 0.2 · {} (perfil «{}») · {}\n\
-                 fase: {fase}\n\
-                 app en pantalla: {}\n\
-                 apps abiertas: {}\n\
-                 pantalla: {}×{} píxeles · giro {grados}° · densidad {} · {}\n\
-                 batería: {:.0} %{}\n\
-                 memoria: {} de {} MiB\n\
-                 encendido: {}\n\
-                 puerto de diagnóstico: {}\n",
-                equipo.linea_modelo(),
-                equipo.id,
-                os.equipo.origen(),
-                os.current.map(|a| a.name()).unwrap_or("ninguna (escritorio)"),
-                if abiertas.is_empty() { "ninguna".to_string() } else { abiertas.join(", ") },
-                motor.lienzo.ancho,
-                motor.lienzo.alto,
-                motor.densidad,
-                if dormida { "dormida" } else { "despierta" },
-                os.battery,
-                if os.charging { " (cargando)" } else { "" },
-                os.mem_used(),
-                os.mem_total(),
-                crate::shell::fmt_uptime(ahora - os.boot_time),
-                os.puerto.permiso.nombre(),
-            ))
+            let en_pantalla = os.current.map(|a| a.name()).unwrap_or(idioma.t("ninguna (escritorio)", "none (desktop)"));
+            let abiertas = if abiertas.is_empty() { idioma.t("ninguna", "none").to_string() } else { abiertas.join(", ") };
+            let encendido = crate::shell::fmt_uptime(ahora - os.boot_time);
+            let (w, h, densidad) = (motor.lienzo.ancho, motor.lienzo.alto, motor.densidad);
+            let (bateria, usada, total) = (os.battery, os.mem_used(), os.mem_total());
+            Respuesta::bien(match idioma {
+                Idioma::Es => format!(
+                    "sistema: Óxido OS 0.2 · {} (perfil «{}») · {}\n\
+                     fase: {fase}\n\
+                     app en pantalla: {en_pantalla}\n\
+                     apps abiertas: {abiertas}\n\
+                     pantalla: {w}×{h} píxeles · giro {grados}° · densidad {densidad} · {}\n\
+                     batería: {bateria:.0} %{}\n\
+                     memoria: {usada} de {total} MiB\n\
+                     encendido: {encendido}\n\
+                     puerto de diagnóstico: {}\n",
+                    equipo.linea_modelo(),
+                    equipo.id,
+                    os.equipo.origen(),
+                    if dormida { "dormida" } else { "despierta" },
+                    if os.charging { " (cargando)" } else { "" },
+                    os.puerto.permiso.nombre(),
+                ),
+                Idioma::En => format!(
+                    "system: Óxido OS 0.2 · {} (profile «{}») · {}\n\
+                     phase: {fase}\n\
+                     app on screen: {en_pantalla}\n\
+                     open apps: {abiertas}\n\
+                     screen: {w}×{h} pixels · rotation {grados}° · density {densidad} · {}\n\
+                     battery: {bateria:.0} %{}\n\
+                     memory: {usada} of {total} MiB\n\
+                     uptime: {encendido}\n\
+                     diagnostic port: {}\n",
+                    equipo.linea_modelo(),
+                    equipo.id,
+                    os.equipo.origen(),
+                    if dormida { "asleep" } else { "awake" },
+                    if os.charging { " (charging)" } else { "" },
+                    match os.puerto.permiso {
+                        crate::plataforma::PermisoUsb::Cerrado => "closed",
+                        crate::plataforma::PermisoUsb::Preguntar => "ask",
+                        crate::plataforma::PermisoUsb::Siempre => "always",
+                    },
+                ),
+            })
         }
         "captura" => match png_en_memoria(&motor.lienzo) {
             Ok(png) => Respuesta::bien(png),
-            Err(e) => Respuesta::mal(format!("no se pudo armar la captura: {e}")),
+            Err(e) => Respuesta::mal(format!("{}: {e}", idioma.t("no se pudo armar la captura", "could not build the screenshot"))),
         },
-        _ if dormida => Respuesta::mal("la pantalla está dormida: primero «despertar»"),
+        _ if dormida => Respuesta::mal(idioma.t("la pantalla está dormida: primero «despertar»", "the screen is asleep: «wake» it first")),
         "tocar" if numeros.len() == 2 => {
             dedo.tocar(punto(numeros[0], numeros[1]));
-            hecho("toque")
+            hecho("toque", "tapped")
         }
         "deslizar" if numeros.len() >= 4 => {
             let ms = numeros.get(4).map(|m| m.clamp(50.0, 5000.0) as u64).unwrap_or(300);
             dedo.deslizar(punto(numeros[0], numeros[1]), punto(numeros[2], numeros[3]), ms);
-            hecho("deslizado")
+            hecho("deslizado", "swiped")
         }
-        "tocar" | "deslizar" => Respuesta::mal("tocar x y · deslizar x1 y1 x2 y2 [ms] (en píxeles de la captura)"),
+        "tocar" | "deslizar" => Respuesta::mal(idioma.t(
+            "tocar x y · deslizar x1 y1 x2 y2 [ms] (en píxeles de la captura)",
+            "tap x y · swipe x1 y1 x2 y2 [ms] (in pixels of the screenshot)",
+        )),
         "texto" if !argumento.is_empty() => {
             eventos.push(Event::Text(argumento.to_string()));
-            hecho("escrito")
+            hecho("escrito", "typed")
         }
         "intro" => {
             for pressed in [true, false] {
                 eventos.push(Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Default::default() });
             }
-            hecho("intro")
+            hecho("intro", "enter")
         }
         "tecla" => match argumento {
             "subir" | "bajar" => {
                 os.boton_de_volumen(argumento == "subir", ahora);
-                hecho("volumen")
+                hecho("volumen", "volume")
             }
-            _ => Respuesta::mal("tecla encendido|subir|bajar"),
+            _ => Respuesta::mal(idioma.t("tecla encendido|subir|bajar", "key power|volup|voldown")),
         },
         "abrir" => match AppId::from_name(argumento) {
             Some(app) => {
                 os.phase = Phase::Desktop;
                 os.open_app(app);
-                hecho(&format!("abierta: {}", app.name()))
+                Respuesta::bien(format!("{}: {}\n", idioma.t("abierta", "opened"), app.name()))
             }
-            None => Respuesta::mal(format!("no existe la app «{argumento}»")),
+            None => Respuesta::mal(match idioma {
+                Idioma::Es => format!("no existe la app «{argumento}»"),
+                Idioma::En => format!("there is no app «{argumento}»"),
+            }),
         },
         "inicio" => {
             os.phase = Phase::Desktop;
             os.ir_al_escritorio();
-            hecho("escritorio")
+            hecho("escritorio", "desktop")
         }
         "atras" => {
             os.atras();
-            hecho("atrás")
+            hecho("atrás", "back")
         }
         "bloquear" => {
             os.phase = Phase::Lock;
-            hecho("bloqueado")
+            hecho("bloqueado", "locked")
         }
         "desbloquear" => {
             os.phase = Phase::Desktop;
-            hecho("desbloqueado")
+            hecho("desbloqueado", "unlocked")
         }
         "dormir" | "girar" => {
             os.pedidos.push(puerto::ordenes::verbo(orden).to_string());
-            hecho("hecho")
+            hecho("hecho", "done")
         }
-        otra => Respuesta::mal(format!("orden desconocida: {otra}")),
+        otra => Respuesta::mal(format!("{}: {otra}", idioma.t("orden desconocida", "unknown command"))),
     }
 }
 
@@ -1021,7 +1058,7 @@ pub fn principal(mut o: Opciones) -> i32 {
                             dormida = false;
                             despertar = true;
                         }
-                        puerto::adb::Respuesta::bien("despierta\n")
+                        puerto::adb::Respuesta::bien(pedido.idioma.t("despierta\n", "awake\n"))
                     }
                     "tecla" if puerto::ordenes::resto(texto) == "encendido" => {
                         dormida = !dormida;
@@ -1030,9 +1067,9 @@ pub fn principal(mut o: Opciones) -> i32 {
                         } else {
                             despertar = true;
                         }
-                        puerto::adb::Respuesta::bien(if dormida { "pantalla apagada\n" } else { "pantalla encendida\n" })
+                        puerto::adb::Respuesta::bien(if dormida { pedido.idioma.t("pantalla apagada\n", "screen off\n") } else { pedido.idioma.t("pantalla encendida\n", "screen on\n") })
                     }
-                    _ => orden_del_sistema(texto, &mut os, &motor, &mut dedo_remoto, &mut eventos, dormida, giro, ahora),
+                    _ => orden_del_sistema(texto, pedido.idioma, &mut os, &motor, &mut dedo_remoto, &mut eventos, dormida, giro, ahora),
                 };
                 if let Some(tx) = pedido.respuesta {
                     let _ = tx.send(respuesta);

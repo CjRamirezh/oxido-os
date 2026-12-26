@@ -10,6 +10,106 @@ use super::adb::Respuesta;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
+/// En qué idioma se pidió una orden: en ese se contesta.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Idioma {
+    #[default]
+    Es,
+    En,
+}
+
+impl Idioma {
+    /// El texto que corresponde a este idioma.
+    pub fn t<'a>(self, es: &'a str, en: &'a str) -> &'a str {
+        match self {
+            Idioma::Es => es,
+            Idioma::En => en,
+        }
+    }
+}
+
+/// Cada orden tiene su nombre en español y, al lado, sus nombres en inglés. Por dentro se
+/// trabaja siempre con el nombre en español.
+const NOMBRES: &[(&str, &[&str])] = &[
+    ("estado", &["status"]),
+    ("registro", &["log"]),
+    ("memoria", &["memory"]),
+    ("captura", &["screenshot", "capture"]),
+    ("tocar", &["tap"]),
+    ("deslizar", &["swipe"]),
+    ("texto", &["text", "type"]),
+    ("intro", &["enter"]),
+    ("tecla", &["key"]),
+    ("abrir", &["open"]),
+    ("inicio", &["home"]),
+    ("atras", &["back"]),
+    ("bloquear", &["lock"]),
+    ("desbloquear", &["unlock"]),
+    ("dormir", &["sleep"]),
+    ("despertar", &["wake"]),
+    ("girar", &["rotate"]),
+    ("archivos", &["files"]),
+    ("leer", &["read"]),
+    ("escribir", &["write"]),
+    ("borrar", &["delete"]),
+    ("suma", &["checksum"]),
+    ("reiniciar", &["reboot", "restart"]),
+    ("apagar", &["poweroff", "shutdown"]),
+    ("actualizar", &["update"]),
+    ("ayuda", &["help"]),
+];
+
+/// Deja una orden lista para atenderla: sin las comillas que agrega `adb` y con su nombre en
+/// español, venga en el idioma que venga. Devuelve también en qué idioma se pidió.
+pub fn interpretar(orden: &str) -> (String, Idioma) {
+    let limpia = sin_comillas(orden);
+    let pedido = verbo(&limpia);
+    let Some((propio, _)) = NOMBRES.iter().find(|(_, ingles)| ingles.contains(&pedido)) else {
+        return (limpia, Idioma::Es);
+    };
+    // Las pocas palabras que van después de la orden y también tienen idioma.
+    let argumento = match (*propio, resto(&limpia)) {
+        ("tecla", "power") => "encendido",
+        ("tecla", "volup" | "volume-up" | "up") => "subir",
+        ("tecla", "voldown" | "volume-down" | "down") => "bajar",
+        (_, otro) => otro,
+    };
+    (format!("{propio} {argumento}").trim_end().to_string(), Idioma::En)
+}
+
+pub const HELP: &str = "Óxido OS · diagnostic port. Use it with adb:  adb shell <command>
+
+Look
+  status                  what the system is doing (screen, app, battery, memory)
+  log [n]                 the last n lines the system wrote down (200)
+  kernel [n]              the last n lines of the kernel log (200)
+  memory                  the device's memory, as the kernel reports it
+  screenshot              the screen, as a PNG:  adb exec-out screenshot > shot.png
+
+Drive (x and y are pixels of the screenshot)
+  tap x y                 a tap
+  swipe x1 y1 x2 y2 [ms]  drag a finger (300 ms)
+  text <anything>         type it into the field that has the cursor
+  enter                   the Enter key
+  key power|volup|voldown a physical button
+  open <app>              open an app (notes, terminal, settings…)
+  home · back             the buttons of the bottom bar
+  lock · unlock · sleep · wake · rotate
+
+Files (inside Óxido OS's data folder)
+  files [folder]          what is there
+  read <file>             its contents:  adb exec-out read registro.txt > registro.txt
+  write <file>            saves it:  adb shell -T write Documentos/a.txt < a.txt
+  delete <file>
+  checksum <file>         size and CRC-32, to check a copy
+
+The device
+  reboot [recovery]       also: adb reboot  ·  adb reboot recovery
+  poweroff
+  update <bytes> <crc32> [version]   replaces the system program with the one sent
+  help                    (every command also has a Spanish name:  adb shell ayuda)
+";
+
 pub const AYUDA: &str = "Óxido OS · puerto de diagnóstico. Se usa con adb:  adb shell <orden>
 
 Ver
@@ -39,8 +139,8 @@ Archivos (dentro de la carpeta de datos de Óxido OS)
 El equipo
   reiniciar [recuperacion]    también: adb reboot  ·  adb reboot recovery
   apagar
-  actualizar <bytes> <crc32>  reemplaza el programa del sistema por el que se le manda
-  ayuda
+  actualizar <bytes> <crc32> [versión]   reemplaza el programa del sistema por el que se le manda
+  ayuda                       (cada orden tiene también nombre en inglés:  adb shell help)
 ";
 
 /// Deja una orden como la escribió la persona: `adb` a veces envuelve cada palabra entre
@@ -169,14 +269,16 @@ fn registro_del_kernel() -> Result<String, String> {
 }
 
 /// Atiende una orden que no necesita al sistema. `datos` es la carpeta de datos de Óxido OS.
-pub fn sin_el_sistema(orden: &str, entrada: Vec<u8>, datos: &Path) -> Respuesta {
+/// La orden llega con su nombre en español (ver `interpretar`); `idioma` dice cómo contestar.
+pub fn sin_el_sistema(orden: &str, entrada: Vec<u8>, datos: &Path, idioma: Idioma) -> Respuesta {
     let argumento = resto(orden);
+    let fuera = idioma.t("tiene que estar dentro de la carpeta de datos", "it has to be inside the data folder");
     match verbo(orden) {
-        "" => Respuesta::bien("Óxido OS no tiene intérprete de órdenes de Unix. Prueba:  adb shell ayuda\n"),
-        "ayuda" | "help" => Respuesta::bien(AYUDA),
+        "" => Respuesta::bien("Óxido OS no tiene intérprete de órdenes de Unix. Prueba:  adb shell ayuda\nÓxido OS has no Unix shell. Try:  adb shell help\n"),
+        "ayuda" => Respuesta::bien(idioma.t(AYUDA, HELP)),
         "registro" => match std::fs::read_to_string(datos.join("registro.txt")) {
             Ok(t) => Respuesta::bien(ultimas_lineas(&t, cuantas(orden))),
-            Err(e) => Respuesta::mal(format!("no hay registro en el disco de datos: {e}")),
+            Err(e) => Respuesta::mal(format!("{}: {e}", idioma.t("no hay registro en el disco de datos", "there is no log on the data disk"))),
         },
         "kernel" | "dmesg" => match registro_del_kernel() {
             Ok(t) => Respuesta::bien(ultimas_lineas(&t, cuantas(orden))),
@@ -187,7 +289,7 @@ pub fn sin_el_sistema(orden: &str, entrada: Vec<u8>, datos: &Path) -> Respuesta 
             Err(e) => Respuesta::mal(format!("/proc/meminfo: {e}")),
         },
         "archivos" | "ls" => {
-            let Some(ruta) = ruta_segura(datos, argumento) else { return Respuesta::mal("esa ruta se sale de la carpeta de datos") };
+            let Some(ruta) = ruta_segura(datos, argumento) else { return Respuesta::mal(format!("{argumento}: {fuera}")) };
             match std::fs::read_dir(&ruta) {
                 Ok(dir) => {
                     let mut filas: Vec<String> = dir
@@ -208,30 +310,30 @@ pub fn sin_el_sistema(orden: &str, entrada: Vec<u8>, datos: &Path) -> Respuesta 
             }
         }
         "leer" | "cat" => {
-            let Some(ruta) = ruta_segura(datos, argumento).filter(|_| !argumento.is_empty()) else { return Respuesta::mal("leer <archivo>: tiene que estar dentro de la carpeta de datos") };
+            let Some(ruta) = ruta_segura(datos, argumento).filter(|_| !argumento.is_empty()) else { return Respuesta::mal(format!("{}: {fuera}", idioma.t("leer <archivo>", "read <file>"))) };
             match std::fs::read(&ruta) {
                 Ok(bytes) => Respuesta::bien(bytes),
                 Err(e) => Respuesta::mal(format!("{argumento}: {e}")),
             }
         }
         "suma" => {
-            let Some(ruta) = ruta_segura(datos, argumento).filter(|_| !argumento.is_empty()) else { return Respuesta::mal("suma <archivo> (dentro de la carpeta de datos)") };
+            let Some(ruta) = ruta_segura(datos, argumento).filter(|_| !argumento.is_empty()) else { return Respuesta::mal(format!("{}: {fuera}", idioma.t("suma <archivo>", "checksum <file>"))) };
             match std::fs::read(&ruta) {
                 Ok(bytes) => Respuesta::bien(format!("{} bytes · crc32 {:08x}\n", bytes.len(), crc32(&bytes))),
                 Err(e) => Respuesta::mal(format!("{argumento}: {e}")),
             }
         }
         "escribir" => {
-            let Some(ruta) = ruta_segura(datos, argumento).filter(|_| !argumento.is_empty()) else { return Respuesta::mal("escribir <archivo> (dentro de la carpeta de datos)") };
+            let Some(ruta) = ruta_segura(datos, argumento).filter(|_| !argumento.is_empty()) else { return Respuesta::mal(format!("{}: {fuera}", idioma.t("escribir <archivo>", "write <file>"))) };
             match guardar_entero(&ruta, &entrada) {
                 Ok(()) => Respuesta::bien(format!("{argumento}: {} bytes · crc32 {:08x}\n", entrada.len(), crc32(&entrada))),
                 Err(e) => Respuesta::mal(format!("{argumento}: {e}")),
             }
         }
         "borrar" => {
-            let Some(ruta) = ruta_segura(datos, argumento).filter(|_| !argumento.is_empty()) else { return Respuesta::mal("borrar <archivo> (dentro de la carpeta de datos)") };
+            let Some(ruta) = ruta_segura(datos, argumento).filter(|_| !argumento.is_empty()) else { return Respuesta::mal(format!("{}: {fuera}", idioma.t("borrar <archivo>", "delete <file>"))) };
             match std::fs::remove_file(&ruta) {
-                Ok(()) => Respuesta::bien(format!("{argumento}: borrado\n")),
+                Ok(()) => Respuesta::bien(format!("{argumento}: {}\n", idioma.t("borrado", "deleted"))),
                 Err(e) => Respuesta::mal(format!("{argumento}: {e}")),
             }
         }
@@ -247,13 +349,16 @@ pub fn sin_el_sistema(orden: &str, entrada: Vec<u8>, datos: &Path) -> Respuesta 
             Respuesta::bien(format!("{valor}\n"))
         }
         "reiniciar" => match argumento {
-            "" => Respuesta { salida: "reiniciando…\n".into(), despues: Some("reiniciar".into()), ..Default::default() },
-            "recuperacion" | "recovery" => Respuesta { salida: "reiniciando en la recuperación…\n".into(), despues: Some("recuperacion".into()), ..Default::default() },
-            otro => Respuesta::mal(format!("no sé reiniciar hacia «{otro}» (solo: reiniciar, reiniciar recuperacion)")),
+            "" => Respuesta { salida: idioma.t("reiniciando…\n", "rebooting…\n").into(), despues: Some("reiniciar".into()), ..Default::default() },
+            "recuperacion" | "recovery" => Respuesta { salida: idioma.t("reiniciando en la recuperación…\n", "rebooting into recovery…\n").into(), despues: Some("recuperacion".into()), ..Default::default() },
+            otro => Respuesta::mal(match idioma {
+                Idioma::Es => format!("no sé reiniciar hacia «{otro}» (solo: reiniciar, reiniciar recuperacion)"),
+                Idioma::En => format!("cannot reboot into «{otro}» (only: reboot, reboot recovery)"),
+            }),
         },
-        "apagar" => Respuesta { salida: "apagando…\n".into(), despues: Some("apagar".into()), ..Default::default() },
-        "actualizar" => actualizar(argumento, &entrada),
-        otra => Respuesta::mal(format!("orden desconocida: {otra}. Las que hay:  adb shell ayuda")),
+        "apagar" => Respuesta { salida: idioma.t("apagando…\n", "powering off…\n").into(), despues: Some("apagar".into()), ..Default::default() },
+        "actualizar" => actualizar(argumento, &entrada, idioma),
+        otra => Respuesta::mal(format!("orden desconocida: {otra}. Las que hay:  adb shell ayuda\nunknown command: {otra}. The ones there are:  adb shell help")),
     }
 }
 
@@ -278,28 +383,39 @@ fn guardar_entero(ruta: &Path, datos: &[u8]) -> std::io::Result<()> {
 /// Reemplaza el programa del sistema (`/init`) por el que mandó el PC. Solo cuando Óxido OS es
 /// el sistema instalado del equipo. El anterior queda como `/init.anterior`.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn actualizar(argumento: &str, programa: &[u8]) -> Respuesta {
+fn actualizar(argumento: &str, programa: &[u8], idioma: Idioma) -> Respuesta {
     use crate::directo::inicio;
     let mut partes = argumento.split_whitespace();
     let (Some(bytes), Some(suma)) = (partes.next().and_then(|t| t.parse::<usize>().ok()), partes.next().and_then(|t| u32::from_str_radix(t.trim_start_matches("0x"), 16).ok())) else {
-        return Respuesta::mal("actualizar <bytes> <crc32>, con el programa por la entrada (scripts/usb.sh actualizar lo hace)");
+        return Respuesta::mal(idioma.t(
+            "actualizar <bytes> <crc32>, con el programa por la entrada (scripts/usb.sh actualizar lo hace)",
+            "update <bytes> <crc32>, with the program on standard input (scripts/usb.sh update does it)",
+        ));
     };
     if !(inicio::somos_init() && inicio::raiz_en_disco()) {
-        return Respuesta::mal("actualizar solo sirve cuando Óxido OS es el sistema instalado del equipo");
+        return Respuesta::mal(idioma.t("actualizar solo sirve cuando Óxido OS es el sistema instalado del equipo", "update only works when Óxido OS is the device's installed system"));
     }
     if programa.len() != bytes || crc32(programa) != suma {
-        return Respuesta::mal(format!("el programa llegó distinto ({} bytes, crc32 {:08x}): no se cambió nada", programa.len(), crc32(programa)));
+        return Respuesta::mal(match idioma {
+            Idioma::Es => format!("el programa llegó distinto ({} bytes, crc32 {:08x}): no se cambió nada", programa.len(), crc32(programa)),
+            Idioma::En => format!("the program arrived different ({} bytes, crc32 {:08x}): nothing was changed", programa.len(), crc32(programa)),
+        });
     }
     if programa.len() < 1 << 20 || !programa.starts_with(b"\x7fELF") {
-        return Respuesta::mal("eso no parece un programa: no se cambió nada");
+        return Respuesta::mal(idioma.t("eso no parece un programa: no se cambió nada", "that does not look like a program: nothing was changed"));
     }
-    match inicio::reemplazar_programa(programa) {
-        Ok(()) => Respuesta::bien(format!("programa nuevo instalado ({} bytes). Vale desde el próximo arranque:  adb reboot\n", programa.len())),
-        Err(e) => Respuesta::mal(format!("no se pudo instalar el programa nuevo: {e}")),
+    // Lo que venga después de los dos números es el nombre de la versión.
+    let etiqueta = partes.collect::<Vec<_>>().join(" ");
+    match inicio::reemplazar_programa(programa, &etiqueta) {
+        Ok(()) => Respuesta::bien(match idioma {
+            Idioma::Es => format!("programa nuevo instalado ({} bytes). Vale desde el próximo arranque:  adb reboot\n", programa.len()),
+            Idioma::En => format!("new program installed ({} bytes). It takes effect on the next boot:  adb reboot\n", programa.len()),
+        }),
+        Err(e) => Respuesta::mal(format!("{}: {e}", idioma.t("no se pudo instalar el programa nuevo", "could not install the new program"))),
     }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn actualizar(_argumento: &str, _programa: &[u8]) -> Respuesta {
-    Respuesta::mal("actualizar solo sirve en el equipo")
+fn actualizar(_argumento: &str, _programa: &[u8], idioma: Idioma) -> Respuesta {
+    Respuesta::mal(idioma.t("actualizar solo sirve en el equipo", "update only works on the device"))
 }

@@ -303,7 +303,7 @@ fn las_comillas_que_pone_adb_se_quitan() {
 
 #[test]
 fn los_archivos_no_se_salen_de_la_carpeta_de_datos() {
-    use crate::directo::puerto::ordenes::{crc32, ruta_segura, sin_el_sistema};
+    use crate::directo::puerto::ordenes::{crc32, ruta_segura, sin_el_sistema, Idioma};
     let datos = std::env::temp_dir().join(format!("oxido-puerto-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&datos);
     std::fs::create_dir_all(&datos).unwrap();
@@ -313,17 +313,17 @@ fn los_archivos_no_se_salen_de_la_carpeta_de_datos() {
     assert_eq!(ruta_segura(&datos, "Documentos/../../fuera.txt"), None);
 
     // Escribir, listar, leer, sumar y borrar.
-    let r = sin_el_sistema("escribir Documentos/nota.txt", b"hola".to_vec(), &datos);
+    let r = sin_el_sistema("escribir Documentos/nota.txt", b"hola".to_vec(), &datos, Idioma::Es);
     assert_eq!(r.codigo, 0, "{}", String::from_utf8_lossy(&r.errores));
     assert_eq!(std::fs::read(datos.join("Documentos/nota.txt")).unwrap(), b"hola");
-    assert_eq!(String::from_utf8(sin_el_sistema("archivos Documentos", vec![], &datos).salida).unwrap(), "nota.txt  4 bytes\n");
-    assert_eq!(sin_el_sistema("leer Documentos/nota.txt", vec![], &datos).salida, b"hola");
-    assert_eq!(String::from_utf8(sin_el_sistema("suma Documentos/nota.txt", vec![], &datos).salida).unwrap(), format!("4 bytes · crc32 {:08x}\n", crc32(b"hola")));
-    assert_eq!(sin_el_sistema("borrar Documentos/nota.txt", vec![], &datos).codigo, 0);
+    assert_eq!(String::from_utf8(sin_el_sistema("archivos Documentos", vec![], &datos, Idioma::Es).salida).unwrap(), "nota.txt  4 bytes\n");
+    assert_eq!(sin_el_sistema("leer Documentos/nota.txt", vec![], &datos, Idioma::Es).salida, b"hola");
+    assert_eq!(String::from_utf8(sin_el_sistema("suma Documentos/nota.txt", vec![], &datos, Idioma::Es).salida).unwrap(), format!("4 bytes · crc32 {:08x}\n", crc32(b"hola")));
+    assert_eq!(sin_el_sistema("borrar Documentos/nota.txt", vec![], &datos, Idioma::Es).codigo, 0);
     assert!(!datos.join("Documentos/nota.txt").exists());
     // Lo que intenta salirse se rechaza sin tocar nada.
     for orden in ["leer ../../etc/passwd", "escribir ../fuera.txt", "borrar ../fuera.txt", "archivos .."] {
-        assert_eq!(sin_el_sistema(orden, b"x".to_vec(), &datos).codigo, 1, "{orden}");
+        assert_eq!(sin_el_sistema(orden, b"x".to_vec(), &datos, Idioma::Es).codigo, 1, "{orden}");
     }
     assert!(!datos.parent().unwrap().join("fuera.txt").exists());
     // La suma es la CRC-32 de siempre (la de zip y de `zlib.crc32`).
@@ -334,21 +334,66 @@ fn los_archivos_no_se_salen_de_la_carpeta_de_datos() {
 
 #[test]
 fn ordenes_desconocidas_y_reinicios() {
-    use crate::directo::puerto::ordenes::{es_del_sistema, lee_entrada, sin_el_sistema};
+    use crate::directo::puerto::ordenes::{es_del_sistema, lee_entrada, sin_el_sistema, Idioma};
     let datos = std::env::temp_dir();
-    let r = sin_el_sistema("rm -rf /", vec![], &datos);
+    let r = sin_el_sistema("rm -rf /", vec![], &datos, Idioma::Es);
     assert_eq!(r.codigo, 1);
     assert!(String::from_utf8_lossy(&r.errores).contains("orden desconocida: rm"));
-    assert_eq!(sin_el_sistema("ayuda", vec![], &datos).codigo, 0);
+    assert_eq!(sin_el_sistema("ayuda", vec![], &datos, Idioma::Es).codigo, 0);
     // Reiniciar no ocurre al contestar: queda pedido para después de cerrar el canal.
-    assert_eq!(sin_el_sistema("reiniciar", vec![], &datos).despues.as_deref(), Some("reiniciar"));
-    assert_eq!(sin_el_sistema("reiniciar recovery", vec![], &datos).despues.as_deref(), Some("recuperacion"));
-    assert_eq!(sin_el_sistema("apagar", vec![], &datos).despues.as_deref(), Some("apagar"));
-    let r = sin_el_sistema("reiniciar bootloader", vec![], &datos);
+    assert_eq!(sin_el_sistema("reiniciar", vec![], &datos, Idioma::Es).despues.as_deref(), Some("reiniciar"));
+    assert_eq!(sin_el_sistema("reiniciar recovery", vec![], &datos, Idioma::Es).despues.as_deref(), Some("recuperacion"));
+    assert_eq!(sin_el_sistema("apagar", vec![], &datos, Idioma::Es).despues.as_deref(), Some("apagar"));
+    let r = sin_el_sistema("reiniciar bootloader", vec![], &datos, Idioma::Es);
     assert!(r.codigo == 1 && r.despues.is_none());
     // Fuera del equipo instalado, «actualizar» no cambia nada.
-    assert_eq!(sin_el_sistema("actualizar 4 00000000", b"hola".to_vec(), &datos).codigo, 1);
+    assert_eq!(sin_el_sistema("actualizar 4 00000000", b"hola".to_vec(), &datos, Idioma::Es).codigo, 1);
     // Quién atiende cada cosa.
     assert!(es_del_sistema("tocar 1 2") && es_del_sistema("captura") && !es_del_sistema("registro") && !es_del_sistema("actualizar 1 2"));
     assert!(lee_entrada("escribir a.txt") && lee_entrada("actualizar 1 2") && !lee_entrada("leer a.txt"));
+}
+
+#[test]
+fn cada_orden_tiene_nombre_en_espanol_y_en_ingles() {
+    use crate::directo::puerto::ordenes::{interpretar, sin_el_sistema, Idioma, AYUDA, HELP};
+    // En inglés se entiende igual: por dentro queda con su nombre en español, y se anota el idioma.
+    for (pedida, queda) in [
+        ("status", "estado"),
+        ("screenshot", "captura"),
+        ("tap 600 960", "tocar 600 960"),
+        ("swipe 1 2 3 4 200", "deslizar 1 2 3 4 200"),
+        ("text hello world", "texto hello world"),
+        ("open notes", "abrir notes"),
+        ("key power", "tecla encendido"),
+        ("key volup", "tecla subir"),
+        ("key voldown", "tecla bajar"),
+        ("read 'Documentos/a-b.txt'", "leer Documentos/a-b.txt"),
+        ("reboot recovery", "reiniciar recovery"),
+        ("poweroff", "apagar"),
+        ("help", "ayuda"),
+    ] {
+        assert_eq!(interpretar(pedida), (queda.to_string(), Idioma::En), "{pedida}");
+    }
+    // En español queda como está; y lo que se llama igual en los dos idiomas cuenta como español.
+    for pedida in ["estado", "tocar 600 960", "tecla encendido", "kernel 20", "ls Documentos", "getprop ro.product.device", "volar"] {
+        assert_eq!(interpretar(pedida), (pedida.to_string(), Idioma::Es), "{pedida}");
+    }
+    // Se contesta en el idioma en que se pidió.
+    let datos = std::env::temp_dir();
+    let salida = |orden: &str| {
+        let (orden, idioma) = interpretar(orden);
+        let r = sin_el_sistema(&orden, vec![], &datos, idioma);
+        (String::from_utf8_lossy(&[r.salida, r.errores].concat()).into_owned(), r.despues)
+    };
+    assert_eq!(salida("ayuda").0, AYUDA);
+    assert_eq!(salida("help").0, HELP);
+    assert_eq!(salida("reiniciar"), ("reiniciando…\n".to_string(), Some("reiniciar".to_string())));
+    assert_eq!(salida("reboot"), ("rebooting…\n".to_string(), Some("reiniciar".to_string())));
+    assert_eq!(salida("reboot recovery").1.as_deref(), Some("recuperacion"));
+    assert!(salida("read ../x").0.contains("inside the data folder"));
+    assert!(salida("leer ../x").0.contains("dentro de la carpeta de datos"));
+    // Las dos ayudas nombran las mismas órdenes: ninguna quedó sin su par.
+    for (es, en) in [("estado", "status"), ("captura", "screenshot"), ("tocar", "tap"), ("deslizar", "swipe"), ("escribir", "write"), ("actualizar", "update"), ("apagar", "poweroff")] {
+        assert!(AYUDA.contains(es) && HELP.contains(en), "{es} / {en}");
+    }
 }

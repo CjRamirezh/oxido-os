@@ -660,7 +660,9 @@ fn el_puerto_de_diagnostico_ve_y_maneja_el_sistema() {
     // gesto (apoyar y levantar van en fotogramas distintos, como un dedo de verdad).
     let mut pedir = |orden: &str, os: &mut OsApp| -> Respuesta {
         let mut eventos = Vec::new();
-        let r = orden_del_sistema(orden, os, &motor, &mut dedo, &mut eventos, false, Giro::Normal, reloj);
+        // La orden llega como por el puerto: en español o en inglés.
+        let (orden, idioma) = crate::directo::puerto::ordenes::interpretar(orden);
+        let r = orden_del_sistema(&orden, idioma, os, &motor, &mut dedo, &mut eventos, false, Giro::Normal, reloj);
         for vuelta in 0..200 {
             dedo.vencidos(&mut traductor, &mut eventos);
             reloj += 1.0 / 60.0;
@@ -704,6 +706,18 @@ fn el_puerto_de_diagnostico_ve_y_maneja_el_sistema() {
     pedir("girar", &mut os);
     assert_eq!(std::mem::take(&mut os.pedidos), vec!["girar".to_string()]);
 
+    // Lo mismo pedido en inglés, y contesta en inglés.
+    let r = pedir("status", &mut os);
+    assert!(texto(&r).contains("phase: in use") && texto(&r).contains("screen: 1200×1920 pixels"), "{}", texto(&r));
+    assert_eq!(texto(&pedir("open notes", &mut os)), "opened: Notas\n");
+    assert_eq!(os.current, Some(AppId::Notes));
+    assert_eq!(texto(&pedir("home", &mut os)), "desktop\n");
+    pedir("lock", &mut os);
+    assert!(os.phase == Phase::Lock);
+    assert_eq!(texto(&pedir("tap 600 1700", &mut os)), "tapped\n");
+    assert!(os.phase == Phase::Desktop);
+    assert!(String::from_utf8_lossy(&pedir("open nothing", &mut os).errores).contains("there is no app"));
+
     // Lo mal pedido se rechaza sin hacer nada.
     for orden in ["tocar 600", "deslizar 1 2 3", "abrir nada", "tecla f1", "volar"] {
         assert_eq!(pedir(orden, &mut os).codigo, 1, "{orden}");
@@ -718,7 +732,7 @@ fn con_la_pantalla_dormida_el_puerto_mira_pero_no_toca() {
     let motor = Motor::nuevo(PANEL.0, PANEL.1, DENSIDAD);
     let mut dedo = DedoRemoto::default();
     let mut eventos = Vec::new();
-    let mut pedir = |orden: &str, os: &mut OsApp| orden_del_sistema(orden, os, &motor, &mut dedo, &mut eventos, true, Giro::Normal, 0.0);
+    let mut pedir = |orden: &str, os: &mut OsApp| orden_del_sistema(orden, Default::default(), os, &motor, &mut dedo, &mut eventos, true, Giro::Normal, 0.0);
     assert!(String::from_utf8_lossy(&pedir("estado", &mut os).salida).contains("dormida"));
     assert_eq!(pedir("captura", &mut os).codigo, 0);
     for orden in ["tocar 100 100", "abrir notas", "texto hola"] {

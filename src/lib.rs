@@ -177,17 +177,18 @@ impl AppId {
 
     fn por_nombre(s: &str) -> Option<AppId> {
         Some(match s {
-            "ajustes" | "configuracion" => AppId::Settings,
-            "notas" => AppId::Notes,
+            // Cada app se puede nombrar en español o en inglés.
+            "ajustes" | "configuracion" | "settings" => AppId::Settings,
+            "notas" | "notes" => AppId::Notes,
             "terminal" => AppId::Terminal,
-            "dibujo" | "pintar" => AppId::Paint,
-            "calculadora" | "calc" => AppId::Calc,
-            "archivos" => AppId::Files,
+            "dibujo" | "pintar" | "paint" | "draw" => AppId::Paint,
+            "calculadora" | "calc" | "calculator" => AppId::Calc,
+            "archivos" | "files" => AppId::Files,
             "monitor" => AppId::Monitor,
-            "guia" | "guiatablet" | "tablet" => AppId::Guide,
+            "guia" | "guiatablet" | "tablet" | "guide" => AppId::Guide,
             "pdfcraft" | "pdf" => AppId::Pdf,
-            "musica" | "música" | "reproductor" => AppId::Music,
-            "apps" | "gestor" | "gestordeapps" | "tienda" => AppId::Store,
+            "musica" | "música" | "reproductor" | "music" => AppId::Music,
+            "apps" | "gestor" | "gestordeapps" | "tienda" | "store" => AppId::Store,
             _ => return None,
         })
     }

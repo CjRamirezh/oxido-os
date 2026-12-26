@@ -28,6 +28,10 @@ los píxeles en la tablet sin Android; `scripts/capturas.sh` las rehace cuando c
 
 Comprobado en la tablet real (SM-T510; el 25-12-2026 con LineageOS 21 de 32 bits, el 26 ya sin Android):
 
+- **El puerto de diagnóstico por USB** (26-12-2026): con Óxido OS como sistema, `adb` ve la
+  tablet y la maneja con las órdenes propias de Óxido OS; incluye actualizar el programa del
+  sistema sin pasar por la recuperación. La orden `recuperacion` de la Terminal también quedó
+  comprobada, y una sesión de 78 minutos como sistema de la tablet, sin fallas.
 - **Óxido OS como el sistema de la tablet** (26-12-2026): instalado en la partición `system`, el
   arranque normal lo pone a correr como proceso 1 a los 1,8 segundos de partir el kernel, con
   pantalla, táctil y su disco de datos. La prueba de un minuto reinició sola en TWRP y dejó su
@@ -66,6 +70,8 @@ No comprobado:
 - Sin Android no hay sonido ni manejo del Wi-Fi (se ve si hay conexión, nada más).
 - «Apagar tablet» desde Óxido OS, y que Óxido OS borre la orden de arranque que deja
   `adb reboot recovery` (está hecho y probado en el emulador, no en la tablet).
+- Del puerto de diagnóstico en la tablet: el modo «Preguntar cada vez» (en el emulador sí) y
+  cerrar el puerto desde Ajustes.
 - Con Óxido OS como sistema: que el rescate tras tres arranques fallidos funcione en la tablet
   (en el emulador sí), la carga de la batería con Óxido OS andando, y qué hace la tablet apagada
   al enchufarle el cargador.
@@ -306,6 +312,12 @@ intérprete de Unix: entiende sus propias órdenes y nada más.
 copias. Los puntos de `tocar` y `deslizar` son píxeles de la captura. Cada orden devuelve su
 código de salida (0 = resultó), así que sirven en scripts.
 
+**Cada orden tiene nombre en español y en inglés**, y contesta en el idioma en que se pidió:
+`estado` o `status`, `captura` o `screenshot`, `tocar` o `tap`, `deslizar` o `swipe`, `abrir` o
+`open`, `leer` o `read`… `adb shell help` las lista en inglés. Lo mismo vale para los nombres de
+las apps (`abrir notas`, `open notes`), para `scripts/usb.sh` y para los comandos de la Terminal
+del sistema.
+
 **Es una puerta, y viene cerrada.** Un PC conectado puede ver la pantalla, manejar el equipo,
 leer y cambiar sus datos y hasta reemplazar el programa del sistema. Por eso se abre en el
 equipo, en Ajustes › Conexiones, y tiene tres posiciones:
@@ -320,6 +332,14 @@ Mientras hay un PC conectado, la barra de estado y la pantalla de bloqueo lo dic
 Lo que no hace: `adb push` y `adb pull` (para copiar están `llevar` y `traer`), `adb logcat`,
 `adb install`, ni una sesión interactiva (`adb shell` a secas). Y vive dentro de Óxido OS: si el
 sistema no llega a arrancar, no hay puerto; para eso sigue estando la recuperación.
+
+Comprobado en la tablet real el 26-12-2026: `adb devices` la muestra como `oxido-sm-t510`;
+estado, capturas y manejo de la pantalla; archivos de varios megabytes de ida y vuelta con suma
+verificada (unos 20 MB por segundo); y `scripts/usb.sh actualizar`, que reemplazó el programa
+del sistema (46 MB), reinició y dejó la tablet respondiendo a los 34 segundos, sin pasar por la
+recuperación. Lo que costó: por USB, `adb` manda un envío vacío detrás de cada envío cuyo largo
+es múltiplo exacto de 512 bytes, y tomarlo por un corte dejaba colgada la conversación al copiar
+archivos grandes. En el emulador no aparece, porque ahí el puerto va por un puerto serie.
 
 Por dentro: el kernel ofrece la parte «dispositivo» de USB (FunctionFS, lo mismo que usan
 Android y TWRP). `src/directo/puerto/canal.rs` describe una interfaz ADB con dos tuberías,

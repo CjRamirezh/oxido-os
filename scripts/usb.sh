@@ -14,6 +14,8 @@
 #                                    del equipo, reinicia y espera a que vuelva
 #   scripts/usb.sh recuperacion      reinicia en la recuperación del equipo
 #
+# Todo tiene también nombre en inglés: status, screenshot, log, tap, pull, push, update,
+# recovery… (las órdenes del equipo: scripts/usb.sh help).
 # SERIE=… elige el equipo si hay varios (el emulador: SERIE=127.0.0.1:5557).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -35,15 +37,15 @@ comprobar() {
 suma() { python3 -c 'import sys, zlib; d = open(sys.argv[1], "rb").read(); print("%d %08x" % (len(d), zlib.crc32(d)))' "$1"; }
 
 case "${1:-ayuda}" in
-  foto)
+  foto | screenshot | photo)
     comprobar
     DESTINO="${2:-captura.png}"
     "${ADB[@]}" exec-out captura > "$DESTINO"
     echo "captura guardada en $DESTINO"
     ;;
-  traer)
+  traer | pull)
     comprobar
-    [ -n "${2:-}" ] || { echo "traer <archivo del equipo> [destino]" >&2; exit 64; }
+    [ -n "${2:-}" ] || { echo "traer <archivo del equipo> [destino]  ·  pull <file on the device> [destination]" >&2; exit 64; }
     DESTINO="${3:-$(basename "$2")}"
     "${ADB[@]}" exec-out leer "$2" > "$DESTINO.parcial"
     read -r BYTES CRC <<<"$(suma "$DESTINO.parcial")"
@@ -52,22 +54,23 @@ case "${1:-ayuda}" in
     mv "$DESTINO.parcial" "$DESTINO"
     echo "$2 → $DESTINO ($BYTES bytes, verificado)"
     ;;
-  llevar)
+  llevar | push)
     comprobar
-    [ -f "${2:-}" ] || { echo "llevar <archivo> [destino en el equipo]" >&2; exit 64; }
+    [ -f "${2:-}" ] || { echo "llevar <archivo> [destino en el equipo]  ·  push <file> [destination on the device]" >&2; exit 64; }
     DESTINO="${3:-Documentos/$(basename "$2")}"
     read -r BYTES CRC <<<"$(suma "$2")"
     RESPUESTA="$("${ADB[@]}" shell -T escribir "$DESTINO" < "$2" | tr -d '\r')"
     [ "$RESPUESTA" = "$DESTINO: $BYTES bytes · crc32 $CRC" ] || { echo "no llegó bien: $RESPUESTA" >&2; exit 1; }
     echo "$2 → $DESTINO ($BYTES bytes, verificado)"
     ;;
-  actualizar)
+  actualizar | update)
     comprobar
     PROGRAMA="${2:-dist/oxido-directo}"
     [ -f "$PROGRAMA" ] || { echo "Falta $PROGRAMA: scripts/directo.sh compilar" >&2; exit 1; }
     read -r BYTES CRC <<<"$(suma "$PROGRAMA")"
+    VERSION="Oxido OS · $(git rev-parse --short HEAD 2>/dev/null || echo sin-git)$(git diff --quiet 2>/dev/null || echo +cambios) · $(date +%Y-%m-%d) · $(sha256sum "$PROGRAMA" | cut -c1-16)"
     echo "Enviando $PROGRAMA ($BYTES bytes)…"
-    "${ADB[@]}" shell -T actualizar "$BYTES" "$CRC" < "$PROGRAMA"
+    "${ADB[@]}" shell -T actualizar "$BYTES" "$CRC" "$VERSION" < "$PROGRAMA"
     echo "Reiniciando…"
     "${ADB[@]}" reboot
     sleep 8
@@ -81,14 +84,19 @@ case "${1:-ayuda}" in
       exit 1
     fi
     ;;
-  recuperacion)
+  recuperacion | recovery)
     comprobar
     "${ADB[@]}" reboot recovery
     ;;
   ayuda | -h | --help)
-    sed -n 2,18p "$0"
+    sed -n 2,21p "$0"
     echo
     "${ADB[@]}" get-state >/dev/null 2>&1 && "${ADB[@]}" shell -n ayuda || true
+    ;;
+  help)
+    sed -n 2,21p "$0"
+    echo
+    "${ADB[@]}" get-state >/dev/null 2>&1 && "${ADB[@]}" shell -n help || true
     ;;
   *)
     comprobar
