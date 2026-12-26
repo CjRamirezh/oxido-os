@@ -8,7 +8,7 @@ pub struct Step {
     pub warning: Option<&'static str>,
 }
 
-pub const STEPS: [Step; 10] = [
+pub const STEPS: [Step; 11] = [
     Step {
         title: "Conoce tu tablet",
         body: "Tu Galaxy Tab A 10.1 (2019) solo Wi-Fi es el modelo SM-T510, nombre clave 'gta3xlwifi'. Medido en tu \
@@ -99,13 +99,29 @@ como primer programa a los 4 segundos de arrancar el kernel.",
         warning: Some("Pierdes TWRP mientras Óxido OS esté en esa partición (se restaura con el paso siguiente). 'adb reboot recovery' también arranca Óxido OS, pero deja guardada la orden de entrar a recuperación: con una imagen que no arranca, la tablet queda reiniciándose sin parar hasta rescatarla por el modo descarga."),
     },
     Step {
-        title: "Cómo volver a LineageOS",
-        body: "LineageOS nunca se toca: está en su partición y arranca con un encendido normal. Para recuperar TWRP, \
-escribe de vuelta el respaldo de la partición de recuperación desde LineageOS.\n\nSi la tablet quedara \
-reiniciándose sin parar, entra al modo descarga: Encendido + Volumen abajo hasta que la pantalla se apague, ahí \
-Volumen arriba + Volumen abajo, y Volumen arriba para continuar. Desde el PC, Heimdall escribe la recuperación \
-original. Así se rescató esta tablet el 25-12-2026. Mientras el modo descarga funcione, la tablet se puede recuperar.",
-        code: Some("scripts/imagen.sh restaurar    # devuelve TWRP desde respaldo/recovery.img\nscripts/imagen.sh rescatar     # lo mismo, con la tablet en modo descarga"),
+        title: "Déjalo como el sistema de la tablet",
+        body: "Hasta aquí Óxido OS convive con Android y se entra a él con las teclas. Este paso lo deja como el \
+sistema: encender la tablet abre Óxido OS. El arranque normal de esta tablet no usa un disco de inicio: el kernel \
+monta la partición 'system' y corre su /init. Basta con que ahí esté Óxido OS. No se toca el kernel y no hay tope \
+de tamaño.\n\nSe hace desde TWRP, que debe estar de vuelta en la partición de recuperación: es el resguardo. \
+Primero se copia 'system' entera al PC; después se instala y se prueba: la tablet arranca Óxido OS un minuto y \
+vuelve sola a TWRP, donde se lee lo que anotó. Si tres arranques seguidos fallan, el cuarto vuelve solo a TWRP. \
+Desde Óxido OS, la orden 'recuperacion' en la Terminal reinicia en TWRP.\n\nProbado en esta tablet el 26-12-2026: \
+Óxido OS partió como primer programa a 1,8 segundos de arrancar el kernel. El primer intento quedó reiniciándose: \
+faltaban tres archivos de dispositivo en /dev (console, null, kmsg), que este kernel no pone por su cuenta.",
+        code: Some("scripts/imagen.sh restaurar      # TWRP de vuelta en la recuperación\nadb reboot recovery\nscripts/sistema.sh respaldar     # copia 'system' al PC\nscripts/sistema.sh instalar      # BORRA 'system' y deja Óxido OS\nscripts/sistema.sh probar 60     # un minuto de prueba y vuelve a TWRP"),
+        warning: Some("Este paso borra Android de la tablet. Se deshace con 'scripts/sistema.sh restaurar', que devuelve la partición desde la copia del PC."),
+    },
+    Step {
+        title: "Cómo volver atrás",
+        body: "Mientras Óxido OS vive en la partición de recuperación, LineageOS no se toca: arranca con un encendido \
+normal, y TWRP se recupera escribiendo de vuelta su respaldo. Si Óxido OS es el sistema de la tablet, Android \
+vuelve restaurando la partición 'system' desde TWRP.\n\nSi la tablet quedara reiniciándose sin parar: con el cable \
+USB puesto, Encendido + Volumen arriba entra a TWRP. Y si la recuperación tampoco arranca, el modo descarga: \
+Encendido + Volumen abajo hasta que la pantalla se apague, ahí Volumen arriba + Volumen abajo, y Volumen arriba \
+para continuar; desde el PC, Heimdall escribe la recuperación original. Así se rescató esta tablet el 25-12-2026. \
+Mientras el modo descarga funcione, la tablet se puede recuperar.",
+        code: Some("scripts/sistema.sh restaurar   # devuelve Android a 'system' (desde TWRP)\nscripts/imagen.sh restaurar    # devuelve TWRP desde respaldo/recovery.img\nscripts/imagen.sh rescatar     # lo mismo, con la tablet en modo descarga"),
         warning: None,
     },
 ];

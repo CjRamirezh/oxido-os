@@ -320,8 +320,9 @@ fn guia_parte_de_la_tablet_ya_desbloqueada() {
     tap(&mut h, "Marcar como hecho");
     assert!(h.state().guide_done[1]);
     assert_eq!(h.state().guide_step, 2);
-    tap(&mut h, "Cómo volver a LineageOS");
-    assert_eq!(h.state().guide_step, 9);
+    tap(&mut h, "Cómo volver atrás");
+    assert_eq!(h.state().guide_step, 10, "el último paso");
+    assert_eq!(crate::guide::STEPS.len(), 11);
 }
 
 /// Comprueba que nada se sale de la pantalla ni se pisa, en horizontal y en vertical.

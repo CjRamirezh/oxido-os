@@ -8,8 +8,10 @@ fn main() {
         // (el kernel pasa restos de la suya), así que se usan las opciones de fábrica.
         if oxido_os::directo::inicio::somos_init() {
             let o = oxido_os::directo::Opciones { inicio: true, ..Default::default() };
+            // `principal` no vuelve cuando todo anda bien (reinicia o apaga él mismo): si
+            // vuelve, algo falló.
             oxido_os::directo::principal(o);
-            oxido_os::directo::inicio::terminar(oxido_os::directo::inicio::Final::Reiniciar);
+            oxido_os::directo::inicio::rendirse();
         }
         let args: Vec<String> = std::env::args().collect();
         match oxido_os::directo::Opciones::de_argumentos(&args) {

@@ -13,7 +13,8 @@ siguiente. No hace falta llegar al final: cada paso deja algo que ya sirve.
 | 2. App de Android | ¿Corre en mi equipo? | Nada: se desinstala | Android 8 o posterior y depuración USB |
 | 3. Sin Android, sin reiniciar | ¿Llega al panel y al táctil hablando solo con el kernel? | Poco: un reinicio lo deshace | Root |
 | 4. Ensayo como primer programa | ¿Se las arregla sin nada más corriendo? | Poco | Root |
-| 5. Arranque solo | ¿Enciende directo en Óxido OS? | El equipo puede quedar sin arrancar hasta rescatarlo | Cargador de arranque desbloqueado, respaldo y una forma de rescate |
+| 5. Arranque solo | ¿Arranca Óxido OS sin Android, eligiéndolo con las teclas? | El equipo puede quedar sin arrancar hasta rescatarlo | Cargador de arranque desbloqueado, respaldo y una forma de rescate |
+| 6. Como sistema del equipo | ¿Enciende directo en Óxido OS? | Se borra Android del equipo | Lo anterior, y una recuperación con adb (TWRP) |
 
 Para un PC o una placa sin Android, ver [Un PC o una placa](#un-pc-o-una-placa).
 
@@ -237,6 +238,63 @@ tiene fastboot).
   Se lee desde Android o desde la recuperación. Si Óxido OS alcanzó a montar su disco, también
   está su `registro.txt`.
 
+## 6. Como sistema del equipo
+
+Hasta el paso 5, Óxido OS convive con Android: se entra a él con las teclas. Este paso lo deja
+como **el** sistema: encender el equipo abre Óxido OS. Se borra la partición donde vive Android.
+
+En muchos equipos Android el arranque normal no usa un disco de inicio: el cargador le dice al
+kernel qué partición montar como raíz y qué programa correr. En la SM-T510 se ve así
+(`cat /proc/cmdline` con Android andando):
+
+```
+skip_initramfs rootwait ro init=/init root=/dev/mmcblk0p25
+```
+
+Es decir: monta la partición `system`, de solo lectura, y corre su `/init`. Basta entonces con
+que esa partición tenga un sistema de archivos con Óxido OS llamado `/init`. No se toca el
+kernel ni la partición de arranque, y **no hay tope de tamaño**: el programa va entero, sin
+comprimir. Si en la línea aparece `dm=` o `root=/dev/dm-…`, la raíz pasa por una verificación
+que este camino no contempla.
+
+El perfil dice cuál es esa partición (`arranque.raiz`), y `scripts/sistema.sh` hace el resto con
+el equipo **en su recuperación** (TWRP, que da adb con root):
+
+```sh
+scripts/sistema.sh estado        # qué hay hoy en la partición (solo lee)
+scripts/sistema.sh respaldar     # la copia entera al PC, verificada
+scripts/sistema.sh instalar      # BORRA la partición y deja Óxido OS (pide confirmación)
+scripts/sistema.sh probar 60     # arranca Óxido OS 60 s y vuelve solo a la recuperación
+scripts/sistema.sh actualizar    # más adelante: cambia solo el programa
+scripts/sistema.sh restaurar     # devuelve la partición desde el respaldo
+```
+
+`instalar` le pide a la propia recuperación que cree el sistema de archivos (así es uno que ese
+kernel entiende), copia el programa, comprueba que llegó entero y que el equipo lo ejecuta, y
+deja creado lo que Óxido OS necesita encontrar en una raíz de solo lectura: las carpetas donde
+monta lo suyo y tres archivos de dispositivo en `/dev` (`console`, `null`, `kmsg`).
+
+Esos tres archivos fueron la lección de la SM-T510. Su kernel no le abre una consola al primer
+programa ni monta `/dev` por su cuenta; sin `/dev/null`, el programa muere antes de empezar y el
+equipo queda reiniciándose. Un kernel de PC sí hace las dos cosas, y por eso el emulador no lo
+mostró hasta pedirle que no las hiciera (`RAIZ=disco scripts/emulador.sh prueba` ahora arranca
+así).
+
+Comprobado en la SM-T510: Óxido OS parte como primer programa a los 1,8 segundos del kernel, y
+la prueba de un minuto vuelve sola a TWRP.
+
+Sin Android no hay adb, así que hay tres resguardos para no quedar a ciegas:
+
+- **`probar`** deja un pedido de una sola vez: Óxido OS corre el tiempo indicado, reinicia en la
+  recuperación y el script muestra lo que anotó. Si algo falla, se sabe antes de dejarlo así.
+- **Tres arranques seguidos que no llegan a funcionar** (se caen antes de 30 segundos) hacen que
+  el cuarto reinicie solo en la recuperación, en vez de quedar en un ciclo.
+- **La orden `recuperacion`** en la terminal de Óxido OS reinicia en la recuperación, para
+  actualizarlo o revisarlo desde el PC.
+
+Para que esos resguardos sirvan, la partición de recuperación tiene que tener una recuperación
+de verdad (no Óxido OS), y conviene haber comprobado antes que se entra a ella con las teclas.
+
 ## Un PC o una placa
 
 Nada de esto se ha hecho en un equipo real: lo que hay es el emulador, que arranca un kernel
@@ -282,6 +340,7 @@ mismo que las opciones del mismo nombre de `oxido-directo --ayuda` (`oxido.barra
 | «sin disco de datos» y no recuerda nada | No encontró la partición, o no es ext4 | `sin_android.particion_datos` |
 | Tras `adb reboot recovery`, se reinicia sin parar | Quedó la orden guardada y la imagen no arranca | El modo de rescate; después, entrar con las teclas |
 | «uncompression error» en el registro del kernel | El disco de inicio pasó el tope del cargador | Achicarlo (`PDFCRAFT=0`) |
+| «Attempted to kill init… exitcode=0x00007f00» apenas monta la raíz | Faltan `/dev/null` y `/dev/console` en la raíz instalada | `scripts/sistema.sh actualizar` los crea |
 | Desde el PC parece apagado | Sin Android no hay adb | Mirar la pantalla |
 
 ## Lo que falta

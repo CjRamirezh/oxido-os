@@ -3,17 +3,18 @@
 Un sistema operativo de escritorio escrito en Rust. Nació para la Samsung Galaxy Tab A 10.1
 (2019), modelo SM-T510, que es su equipo de referencia y el único donde está probado de punta
 a punta; lo propio de cada equipo vive en su perfil (ver «Otros equipos»). El mismo código
-corre de cuatro maneras:
+corre de cinco maneras:
 
 | Dónde | Qué es | Cómo |
 |---|---|---|
 | PC, en una ventana | Simulador (datos del equipo simulados) | `cargo run` |
 | Tablet, sobre Android | App y pantalla de inicio de LineageOS, con datos reales | `scripts/android.sh instalar` |
 | Tablet, sin Android | Único programa en pantalla, directo sobre el kernel | `scripts/directo.sh correr` |
-| Emulador o tablet, como `/init` | Primer y único programa del sistema | `scripts/emulador.sh correr` · `scripts/imagen.sh` |
+| Emulador o tablet, como `/init` | Primer y único programa del sistema, junto a Android (se elige con las teclas) | `scripts/emulador.sh correr` · `scripts/imagen.sh` |
+| Tablet, como su sistema | Lo que el kernel arranca al encender; Android ya no está | `scripts/sistema.sh` |
 
 Las apps (Ajustes, Notas, Terminal, Dibujo, Calculadora, Archivos, Monitor, Guía tablet,
-Música, Gestor de apps y, si está su código, PDFCraft) son las mismas en los cuatro casos.
+Música, Gestor de apps y, si está su código, PDFCraft) son las mismas en los cinco casos.
 
 | | |
 |---|---|
@@ -25,8 +26,13 @@ los píxeles en la tablet sin Android; `scripts/capturas.sh` las rehace cuando c
 
 ## Qué se ha comprobado y qué no
 
-Comprobado en la tablet real (25-12-2026, SM-T510 con LineageOS 21 de 32 bits):
+Comprobado en la tablet real (SM-T510; el 25-12-2026 con LineageOS 21 de 32 bits, el 26 ya sin Android):
 
+- **Óxido OS como el sistema de la tablet** (26-12-2026): instalado en la partición `system`, el
+  arranque normal lo pone a correr como proceso 1 a los 1,8 segundos de partir el kernel, con
+  pantalla, táctil y su disco de datos. La prueba de un minuto reinició sola en TWRP y dejó su
+  registro; consta en el registro del kernel y en el del sistema. El primer intento quedó
+  reiniciándose sin parar: faltaban tres archivos de dispositivo en `/dev` (ver más abajo).
 - **Óxido OS arrancando solo, sin Android**, desde la partición de recuperación: el kernel lo pone
   a correr como proceso 1 a los 4,4 segundos de partir. En la primera sesión corrió 8 minutos con
   uso real (táctil, apps), sin errores en el registro del kernel, y «Reiniciar en Android» devolvió
@@ -60,6 +66,9 @@ No comprobado:
 - Sin Android no hay sonido ni manejo del Wi-Fi (se ve si hay conexión, nada más).
 - «Apagar tablet» desde Óxido OS, y que Óxido OS borre la orden de arranque que deja
   `adb reboot recovery` (está hecho y probado en el emulador, no en la tablet).
+- Con Óxido OS como sistema: que el rescate tras tres arranques fallidos funcione en la tablet
+  (en el emulador sí), la carga de la batería con Óxido OS andando, y qué hace la tablet apagada
+  al enchufarle el cargador.
 - Sesiones largas: consumo de batería, temperatura y memoria con el sistema corriendo por horas.
 
 ## Requisitos
@@ -75,11 +84,20 @@ Lo demás hace falta según a dónde se quiera llegar:
 
 ### PDFCraft es opcional
 
-PDFCraft (la app de PDF) es un proyecto aparte y su código no viene en este repositorio. Sin él,
-Óxido OS es el mismo sistema con una app menos, y bastante más liviano: el programa que arranca
-solo pesa 7 MB en vez de 46.
+PDFCraft (la app de PDF) es un proyecto aparte, de código abierto
+([github.com/storytold/pdfcraft](https://github.com/storytold/pdfcraft)), y su código no viene en
+este repositorio. Sin él, Óxido OS es el mismo sistema con una app menos, y bastante más liviano:
+el programa que arranca solo pesa 7 MB en vez de 46.
 
-Quien tenga el código de PDFCraft lo deja (carpeta o enlace) en `externos/pdfcraft`, y entonces:
+Para incluirlo, su código va (carpeta o enlace) en `externos/pdfcraft`:
+
+```sh
+git clone https://github.com/storytold/pdfcraft externos/pdfcraft
+git -C externos/pdfcraft checkout b4486f9fa    # la revisión con que está probado (13-12-2026)
+```
+
+Ese proyecto cambia a diario: con una revisión más nueva puede hacer falta ajustar `src/pdfapp.rs`.
+Con el código en su lugar:
 
 - los scripts (`scripts/*.sh`) lo incluyen solos; `PDFCRAFT=0` adelante de cualquiera lo deja fuera;
 - a mano, se usa el segundo manifiesto: `cargo run --manifest-path con-pdfcraft/Cargo.toml`.
@@ -194,6 +212,7 @@ rápido (se abre tocando la barra de arriba). El botón de encendido apaga y enc
 scripts/emulador.sh preparar       # compila para el PC y arma el disco de inicio
 scripts/emulador.sh correr         # Óxido OS arrancando solo, en una ventana
 scripts/emulador.sh prueba 25      # sin ventana: arranca, captura la pantalla y apaga
+RAIZ=disco scripts/emulador.sh prueba        # arrancando desde un disco, como sistema instalado
 TARJETA=virtio scripts/emulador.sh prueba    # con otra tarjeta de pantalla: vga, virtio o simple
 PANTALLA=framebuffer scripts/emulador.sh prueba   # por otro camino de pantalla: auto, kms, framebuffer
 BARRAS=1 scripts/emulador.sh prueba 8        # solo las barras de colores
@@ -229,6 +248,40 @@ Dos cosas que costó aprender (ver el historial de git del 25-12-2026):
 
 El respaldo de las particiones de arranque está en `respaldo/` (no va en git), con sus sumas en
 `respaldo/SHA256SUMS`.
+
+### Óxido OS como el sistema de la tablet
+
+La imagen de recuperación convive con Android. El paso siguiente es que encender la tablet abra
+Óxido OS, y para eso no hace falta tocar el kernel: el arranque normal de esta tablet no usa
+disco de inicio, sino que monta la partición `system` (solo lectura) y corre su `/init`. Basta con
+que `/init` sea Óxido OS. Tampoco hay tope de tamaño: el programa va entero, sin comprimir.
+
+```sh
+scripts/imagen.sh restaurar      # antes: TWRP de vuelta en la partición de recuperación
+adb reboot recovery              # lo que sigue se hace desde TWRP
+scripts/sistema.sh estado        # qué hay hoy en «system» (solo lee)
+scripts/sistema.sh respaldar     # la copia entera al PC, verificada (3 GB)
+scripts/sistema.sh instalar      # BORRA «system» y deja Óxido OS (pide confirmación)
+scripts/sistema.sh probar 60     # arranca Óxido OS un minuto y vuelve solo a TWRP
+scripts/sistema.sh actualizar    # más adelante: cambia solo el programa
+scripts/sistema.sh restaurar     # devuelve Android a «system» desde el respaldo
+```
+
+Sin Android no hay adb, así que TWRP queda en la partición de recuperación como taller, y hay
+tres formas de llegar a él: la orden `recuperacion` en la Terminal de Óxido OS, las teclas
+(Encendido + Volumen arriba, con el cable puesto) y, sin que nadie haga nada, el cuarto arranque
+después de tres seguidos que no llegaron a funcionar.
+
+Lo que costó aprender: **la raíz necesita tres archivos de dispositivo en `/dev`** (`console`,
+`null` y `kmsg`). Este kernel no le abre una consola a su primer programa ni monta `/dev` por su
+cuenta; sin `/dev/null`, el programa muere antes de empezar («Attempted to kill init…
+exitcode=0x00007f00» en el registro del kernel) y la tablet queda reiniciándose. El disco de
+inicio de la imagen de recuperación ya los llevaba; `scripts/sistema.sh` ahora los crea, y el
+emulador (`RAIZ=disco scripts/emulador.sh prueba`) arranca en esas mismas condiciones para que
+no vuelva a pasar inadvertido.
+
+En la tablet de referencia quedó así desde el 26-12-2026: `system` con Óxido OS, la recuperación
+con TWRP, la partición de arranque sin cambios, y Android respaldado en el PC.
 
 ## Cómo está hecho
 

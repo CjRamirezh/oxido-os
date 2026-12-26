@@ -190,13 +190,15 @@ pub struct PuenteLinux {
     brillo: Option<(PathBuf, f32)>,
     /// Óxido OS es todo el sistema (no hay Android al que volver sin reiniciar).
     pub inicio: bool,
+    /// Óxido OS es además el sistema instalado del equipo: reiniciar vuelve a Óxido OS.
+    pub instalado: bool,
     /// Última lectura de los tiempos de cada núcleo (para sacar el uso por diferencia).
     nucleos_antes: Vec<(u64, u64)>,
 }
 
 impl PuenteLinux {
     pub fn nuevo() -> Self {
-        let mut p = PuenteLinux { bateria: None, brillo: None, inicio: false, nucleos_antes: Vec::new() };
+        let mut p = PuenteLinux { bateria: None, brillo: None, inicio: false, instalado: false, nucleos_antes: Vec::new() };
         p.buscar();
         p
     }
@@ -279,7 +281,10 @@ impl Puente for PuenteLinux {
 
     fn acciones(&self) -> Vec<(&'static str, &'static str)> {
         // Las atiende el bucle principal (devuelven `false` en `accion`).
-        if self.inicio {
+        if self.inicio && self.instalado {
+            // No hay otro sistema al que ir: reiniciar vuelve aquí mismo.
+            vec![("girar", "Girar"), ("dormir", "Apagar pantalla"), ("reiniciar", "Reiniciar"), ("apagar", "Apagar tablet")]
+        } else if self.inicio {
             vec![("girar", "Girar"), ("dormir", "Apagar pantalla"), ("reiniciar", "Reiniciar en Android"), ("apagar", "Apagar tablet")]
         } else {
             vec![("girar", "Girar pantalla"), ("dormir", "Apagar pantalla"), ("salir", "Volver a Android")]
@@ -472,11 +477,12 @@ pub fn principal(mut o: Opciones) -> i32 {
             }
         }
         if inicio::somos_init() {
-            // Un init no puede morir: ante un fallo grave, se reinicia hacia Android.
+            // Un init no puede morir: ante un fallo grave, se reinicia (y el arranque queda
+            // anotado como fallido).
             let anterior = std::panic::take_hook();
             std::panic::set_hook(Box::new(move |info| {
                 anterior(info);
-                inicio::terminar(inicio::Final::Reiniciar);
+                inicio::rendirse();
             }));
         }
     }
@@ -488,9 +494,32 @@ pub fn principal(mut o: Opciones) -> i32 {
         None if o.png.is_some() => crate::perfil::de_referencia().clone(),
         None => crate::perfil::del_kernel(),
     };
+    // Probando una instalación desde el PC: al terminar se vuelve a la recuperación, donde hay adb.
+    let mut volver_a_recuperacion = false;
     if o.inicio {
         // El disco de datos es la partición que diga el perfil del equipo.
         o.datos = inicio::montar_datos(&equipo.sin_android.particion_datos);
+        if inicio::somos_init() && o.datos.starts_with(inicio::DATOS) {
+            inicio::recordar_datos(&o.datos);
+            let instalado = inicio::raiz_en_disco();
+            if instalado {
+                registrar("Óxido OS es el sistema de este equipo: el kernel lo arrancó desde el disco");
+            }
+            match inicio::revisar_arranque(&o.datos) {
+                inicio::Arranque::Normal => {}
+                inicio::Arranque::Prueba(segundos) => {
+                    registrar(&format!("prueba de arranque pedida: {segundos} s y de vuelta a la recuperación"));
+                    o.segundos = Some(segundos);
+                    volver_a_recuperacion = true;
+                }
+                inicio::Arranque::Rescate => {
+                    registrar(&format!("{} arranques seguidos no llegaron a funcionar: se sale a pedir rescate", inicio::INTENTOS_DE_ARRANQUE));
+                    // Con Óxido OS como sistema, el rescate es la recuperación; si vive en la
+                    // partición de recuperación, es el arranque normal (Android).
+                    inicio::terminar(if instalado { inicio::Final::Recuperacion } else { inicio::Final::Reiniciar });
+                }
+            }
+        }
     }
     elegir_zona(&o);
     if let Some(ruta) = &o.png {
@@ -518,7 +547,7 @@ pub fn principal(mut o: Opciones) -> i32 {
     }
     let Some(mut pantalla) = pantalla else {
         if o.inicio {
-            inicio::terminar(inicio::Final::Reiniciar);
+            inicio::rendirse();
         }
         return 2;
     };
@@ -583,6 +612,7 @@ pub fn principal(mut o: Opciones) -> i32 {
 
     let mut puente = PuenteLinux::nuevo();
     puente.inicio = o.inicio;
+    puente.instalado = o.inicio && inicio::somos_init() && inicio::raiz_en_disco();
     let mut luz = PuenteLinux::nuevo();
     let mut os = OsApp::create_in(None, o.datos.clone());
     os.equipo = Equipo::con_puente(Box::new(puente));
@@ -603,6 +633,8 @@ pub fn principal(mut o: Opciones) -> i32 {
     let mut espera = Duration::ZERO;
     let (mut t_pintar, mut t_mostrar, mut n_medidos) = (0.0f64, 0.0f64, 0u32);
     let mut ultimo_informe = Instant::now();
+    // El arranque se da por bueno cuando el sistema lleva un rato funcionando (ver `inicio`).
+    let mut arranque_por_confirmar = o.inicio && inicio::somos_init() && o.datos.starts_with(inicio::DATOS);
     let _ = pantalla.encender(true);
     if let Some(c) = &o.control {
         let _ = std::fs::create_dir_all(c);
@@ -718,9 +750,13 @@ pub fn principal(mut o: Opciones) -> i32 {
                     dormir = true;
                 }
                 "salir" => salir = true,
-                "reiniciar" | "apagar" if o.inicio => {
+                "reiniciar" | "apagar" | "recuperacion" if o.inicio => {
                     os.guardar_ahora();
-                    inicio::terminar(if pedido == "apagar" { inicio::Final::Apagar } else { inicio::Final::Reiniciar });
+                    inicio::terminar(match pedido.as_str() {
+                        "apagar" => inicio::Final::Apagar,
+                        "recuperacion" => inicio::Final::Recuperacion,
+                        _ => inicio::Final::Reiniciar,
+                    });
                 }
                 _ => {}
             }
@@ -769,6 +805,11 @@ pub fn principal(mut o: Opciones) -> i32 {
             continue;
         }
 
+        if arranque_por_confirmar && inicio.elapsed() > Duration::from_secs(30) {
+            arranque_por_confirmar = false;
+            inicio::arranque_sano(&o.datos);
+        }
+
         // 4. Un fotograma: el sistema decide qué pintar y el dibujante pone los píxeles.
         let t0 = Instant::now();
         let (pedida, dano) = motor.fotograma(&mut os, ahora, eventos);
@@ -778,7 +819,7 @@ pub fn principal(mut o: Opciones) -> i32 {
             if let Err(e) = pantalla.mostrar(&motor.lienzo, giro, Some(zona)) {
                 registrar(&format!("no se pudo mostrar: {e}"));
                 if o.inicio {
-                    inicio::terminar(inicio::Final::Reiniciar);
+                    inicio::rendirse();
                 }
                 return 3;
             }
@@ -821,8 +862,9 @@ pub fn principal(mut o: Opciones) -> i32 {
     os.guardar_ahora();
     luz.luz(os.settings.brightness.max(0.2));
     if o.inicio {
-        // Volumen+ y Volumen− juntos (o el fin de una prueba): de vuelta a Android.
-        inicio::terminar(inicio::Final::Reiniciar);
+        // Volumen+ y Volumen− juntos (o el fin de una prueba): reiniciar. Si era la prueba de
+        // una instalación, a la recuperación.
+        inicio::terminar(if volver_a_recuperacion { inicio::Final::Recuperacion } else { inicio::Final::Reiniciar });
     }
     0
 }

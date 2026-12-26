@@ -221,12 +221,114 @@ pub fn quitar_orden_en(ruta: &Path) -> std::io::Result<bool> {
     Ok(true)
 }
 
+/// ¿Corre Óxido OS desde un disco y no desde un disco de inicio en memoria? Es decir: ¿es el
+/// sistema instalado del equipo, el que el kernel monta como raíz y arranca en cada encendido?
+pub fn raiz_en_disco() -> bool {
+    raiz_en_disco_segun(&std::fs::read_to_string("/proc/mounts").unwrap_or_default())
+}
+
+/// Lo mismo a partir del texto de `/proc/mounts` (para las pruebas).
+pub fn raiz_en_disco_segun(montajes: &str) -> bool {
+    montajes
+        .lines()
+        .filter_map(|l| {
+            let mut campos = l.split_whitespace().skip(1);
+            let (donde, tipo) = (campos.next()?, campos.next()?);
+            (donde == "/").then_some(tipo)
+        })
+        .any(|tipo| !matches!(tipo, "rootfs" | "ramfs" | "tmpfs"))
+}
+
+// ---------- La red de seguridad del arranque ----------
+//
+// Cuando Óxido OS es el sistema del equipo no hay un Android al que volver: si fallara apenas
+// parte, cada reinicio caería en lo mismo y, sin Android, tampoco hay cómo entrar desde el PC.
+// Por eso se cuenta en el disco de datos cada arranque que no llegó a funcionar; al tercero
+// seguido, en vez de intentarlo otra vez, se reinicia en la recuperación del equipo.
+
+/// Cuántos arranques seguidos pueden quedar sin terminar antes de pedir rescate.
+pub const INTENTOS_DE_ARRANQUE: u32 = 3;
+const ARCHIVO_DE_INTENTOS: &str = "arranques-sin-terminar";
+/// Si este archivo existe (con una cantidad de segundos), el próximo arranque corre ese tiempo y
+/// vuelve a la recuperación. Sirve para probar una instalación desde el PC: una sola vez.
+const ARCHIVO_DE_PRUEBA: &str = "prueba-de-arranque";
+
+/// Qué toca hacer en este arranque, según lo anotado en el disco de datos.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Arranque {
+    Normal,
+    /// Correr estos segundos y volver a la recuperación (se pidió desde fuera, para probar).
+    Prueba(f64),
+    /// Demasiados arranques seguidos no llegaron a funcionar: hay que salir de aquí.
+    Rescate,
+}
+
+fn escribir_y_asegurar(ruta: &Path, texto: &str) {
+    if let Ok(mut f) = std::fs::File::create(ruta) {
+        let _ = f.write_all(texto.as_bytes());
+        let _ = f.sync_all();
+    }
+    // Que también quede escrito el nombre del archivo en su carpeta.
+    if let Some(carpeta) = ruta.parent().and_then(|c| std::fs::File::open(c).ok()) {
+        let _ = carpeta.sync_all();
+    }
+}
+
+/// Anota que empieza un arranque y dice qué hacer. Se llama una vez, con el disco de datos montado.
+pub fn revisar_arranque(datos: &Path) -> Arranque {
+    // La prueba pedida vale una sola vez: se borra antes de hacer nada más.
+    let prueba = datos.join(ARCHIVO_DE_PRUEBA);
+    let pedida = std::fs::read_to_string(&prueba).ok().and_then(|t| t.trim().parse::<f64>().ok()).filter(|s| (5.0..=3600.0).contains(s));
+    if prueba.exists() {
+        let _ = std::fs::remove_file(&prueba);
+        if let Ok(carpeta) = std::fs::File::open(datos) {
+            let _ = carpeta.sync_all();
+        }
+    }
+    let contador = datos.join(ARCHIVO_DE_INTENTOS);
+    let sin_terminar: u32 = std::fs::read_to_string(&contador).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0);
+    if sin_terminar >= INTENTOS_DE_ARRANQUE {
+        // Se empieza de cero: después del rescate, el próximo encendido vuelve a intentarlo.
+        escribir_y_asegurar(&contador, "0\n");
+        return Arranque::Rescate;
+    }
+    escribir_y_asegurar(&contador, &format!("{}\n", sin_terminar + 1));
+    match pedida {
+        Some(segundos) => Arranque::Prueba(segundos),
+        None => Arranque::Normal,
+    }
+}
+
+/// El sistema ya está funcionando (o terminó como debía): este arranque no cuenta como fallido.
+pub fn arranque_sano(datos: &Path) {
+    escribir_y_asegurar(&datos.join(ARCHIVO_DE_INTENTOS), "0\n");
+}
+
+/// Dónde quedó el disco de datos en este arranque (para dar el arranque por sano al terminar).
+static DATOS_DE_ESTE_ARRANQUE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Recuerda la carpeta de datos de este arranque (la usa `terminar`).
+pub fn recordar_datos(datos: &Path) {
+    let _ = DATOS_DE_ESTE_ARRANQUE.set(datos.to_path_buf());
+}
+
 /// Cómo termina el sistema.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Final {
-    /// Reiniciar: el cargador de arranque abre Android (LineageOS).
+    /// Reiniciar con el arranque normal: Android, si el equipo lo conserva; Óxido OS de nuevo,
+    /// si es el sistema del equipo.
     Reiniciar,
     Apagar,
+    /// Reiniciar en la recuperación del equipo (TWRP en la SM-T510): ahí hay adb para darle
+    /// mantenimiento desde el PC.
+    Recuperacion,
+}
+
+/// El sistema no pudo seguir (no abrió la pantalla, falló por dentro): reinicia, pero sin dar
+/// este arranque por bueno. Así, si pasa tres veces seguidas, el siguiente pide rescate.
+pub fn rendirse() -> ! {
+    registrar("el sistema no pudo seguir: reiniciando…");
+    apagar_la_maquina(Final::Reiniciar)
 }
 
 /// Guarda todo en disco y reinicia o apaga la máquina. No vuelve.
@@ -234,10 +336,24 @@ pub fn terminar(como: Final) -> ! {
     registrar(match como {
         Final::Reiniciar => "reiniciando…",
         Final::Apagar => "apagando…",
+        Final::Recuperacion => "reiniciando en la recuperación…",
     });
     // Solo el init de verdad reinicia la máquina: en una prueba (bajo Android) basta con salir.
     if !somos_init() {
         std::process::exit(0);
+    }
+    // Llegar hasta aquí es haber terminado como se debe: no es un arranque fallido.
+    if let Some(datos) = DATOS_DE_ESTE_ARRANQUE.get() {
+        arranque_sano(datos);
+    }
+    apagar_la_maquina(como)
+}
+
+/// Cierra el disco de datos y le pide al kernel reiniciar o apagar. No vuelve.
+fn apagar_la_maquina(como: Final) -> ! {
+    // Solo el init de verdad reinicia la máquina: en una prueba (bajo Android) basta con salir.
+    if !somos_init() {
+        std::process::exit(1);
     }
     crate::plataforma::cerrar_copia_del_registro();
     unsafe {
@@ -253,8 +369,15 @@ pub fn terminar(como: Final) -> ! {
         // La llamada «reboot» del kernel, con sus dos números mágicos de seguridad.
         const MAGIA1: libc::c_long = 0xfee1dead_u32 as i32 as libc::c_long;
         const MAGIA2: libc::c_long = 672274793;
+        if como == Final::Recuperacion {
+            // Reiniciar «con recado»: el kernel le deja dicho al cargador de arranque que abra
+            // la recuperación. Es lo mismo que hace Android con «adb reboot recovery».
+            const CON_RECADO: libc::c_long = 0xA1B2_C3D4_u32 as i32 as libc::c_long;
+            libc::syscall(libc::SYS_reboot, MAGIA1, MAGIA2, CON_RECADO, c"recovery".as_ptr());
+            // Si el kernel no lo aceptó, sigue abajo con un reinicio corriente.
+        }
         let orden: libc::c_long = match como {
-            Final::Reiniciar => 0x0123_4567,
+            Final::Reiniciar | Final::Recuperacion => 0x0123_4567,
             Final::Apagar => 0x4321_FEDC,
         };
         libc::syscall(libc::SYS_reboot, MAGIA1, MAGIA2, orden, 0 as libc::c_long);

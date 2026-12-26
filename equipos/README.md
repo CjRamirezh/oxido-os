@@ -15,9 +15,9 @@ para lo que no se puede adivinar, sobre todo el arranque sin Android.
 
 Lo que se vio funcionar en el equipo real, no lo que debería funcionar.
 
-| Equipo | Perfil | App de Android | Sin Android, sin reiniciar | Arranque solo | Notas |
-|---|---|---|---|---|---|
-| Samsung Galaxy Tab A 10.1 (2019), SM-T510 | `sm-t510` | Sí | Sí | Sí, desde la partición de recuperación | Pantalla por ION + DECON. Sin Android no hay sonido ni manejo del Wi-Fi. |
+| Equipo | Perfil | App de Android | Sin Android, sin reiniciar | Arranque solo | Como sistema del equipo | Notas |
+|---|---|---|---|---|---|---|
+| Samsung Galaxy Tab A 10.1 (2019), SM-T510 | `sm-t510` | Sí | Sí | Sí, desde la partición de recuperación | Sí, en la partición `system` | Pantalla por ION + DECON. Sin Android no hay sonido ni manejo del Wi-Fi. |
 
 El camino completo para un equipo nuevo está en [PORTAR.md](../PORTAR.md).
 
@@ -57,6 +57,7 @@ reconoce el equipo solo, con las señas de `deteccion`; se le puede imponer uno 
 | `arranque.cabecera` | Versión de la cabecera de su imagen de arranque de Android. |
 | `arranque.disco_de_inicio_max` | El disco de inicio más grande (en bytes) que se sabe que su cargador acepta. |
 | `arranque.entrar` | Cómo se entra a esa partición con las teclas. |
+| `arranque.raiz` | La partición que el kernel monta como raíz en el arranque normal (y de la que corre `/init`). Con ella, `scripts/sistema.sh` instala Óxido OS como el sistema del equipo. Puede faltar. |
 
 El bloque `arranque` solo hace falta si se va a armar una imagen para ese equipo; sin él,
 `scripts/imagen.sh` se niega a escribir nada.

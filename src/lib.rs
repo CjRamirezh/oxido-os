@@ -502,6 +502,16 @@ impl OsApp {
                 None => self.term.lines.push(format!("desinstalar: no existe la app '{name}'")),
             },
             TermAction::Reboot => self.reboot(now),
+            TermAction::Recovery => {
+                // Solo tiene sentido cuando Óxido OS es el primer programa del equipo (lo
+                // atiende el bucle del modo directo); ahí también se ofrece apagar.
+                if self.equipo.acciones().iter().any(|(id, _)| *id == "apagar") {
+                    self.term.lines.push("reiniciando en la recuperación del equipo…".into());
+                    self.pedidos.push("recuperacion".to_string());
+                } else {
+                    self.term.lines.push("recuperacion: solo cuando Óxido OS arranca solo en el equipo".into());
+                }
+            }
             TermAction::Lock => {
                 self.term.lines.push("pantalla bloqueada".into());
                 self.phase = Phase::Lock;

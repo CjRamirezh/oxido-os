@@ -156,6 +156,10 @@ pub struct Arranque {
     pub disco_de_inicio_max: u64,
     #[serde(default)]
     pub entrar: String,
+    /// La partición que el kernel monta como raíz en el arranque normal y de la que corre
+    /// `/init`. Con ella, `scripts/sistema.sh` instala Óxido OS como sistema del equipo.
+    #[serde(default)]
+    pub raiz: String,
 }
 
 /// Qué camino de pantalla usar sin Android.

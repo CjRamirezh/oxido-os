@@ -12,6 +12,9 @@
 #                                es la pantalla que deja puesta el arranque, sin controlador propio
 #   PANTALLA=auto|kms|framebuffer   por cuál camino llega Óxido OS a la pantalla (por defecto auto)
 #   BARRAS=1                     mostrar solo las barras de colores (para revisar el orden de colores)
+#   RAIZ=disco                   en vez de un disco de inicio en memoria, el kernel monta un disco
+#                                como raíz (solo lectura) y arranca Óxido OS desde ahí: así queda
+#                                un equipo con Óxido OS instalado como su sistema (scripts/sistema.sh)
 #   TOQUES="x,y;encendido;captura;…"   en «prueba»: toques (fracciones de la pantalla), botón de
 #                                encendido y capturas intermedias, uno por segundo
 # QEMU y el kernel se bajaron a ~/Android/qemu (sin instalar nada en el sistema).
@@ -31,17 +34,50 @@ DENSIDAD="${DENSIDAD:-1}"
 ANCHO="${TAMANO%x*}"; ALTO="${TAMANO#*x}"
 DISCO_INICIO=dist/emulador-inicio.xz
 DISCO_DATOS=dist/emulador-datos.img
+DISCO_RAIZ=dist/emulador-raiz.img
+# Los controladores del emulador que el kernel no trae dentro: pantallas (bochs para la tarjeta
+# VGA, virtio-gpu) y puntero (virtio). Óxido OS los carga al arrancar, en este orden.
+CONTROLADORES=(
+  "drivers/virtio/virtio_dma_buf.ko.zst=05-virtio_dma_buf.ko.zst"
+  "drivers/gpu/drm/tiny/bochs.ko.zst=10-bochs.ko.zst"
+  "drivers/gpu/drm/virtio/virtio-gpu.ko.zst=11-virtio-gpu.ko.zst"
+  "drivers/virtio/virtio_input.ko.zst=20-virtio_input.ko.zst"
+)
 
 preparar() {
   ARQ=x86_64 scripts/directo.sh compilar
-  # Las pantallas (bochs para la tarjeta VGA, virtio-gpu) y el puntero (virtio) del emulador
-  # son módulos del kernel: van dentro del disco de inicio y Óxido OS los carga al arrancar.
-  python3 scripts/imagen.py --disco dist/oxido-directo-x86_64 "$DISCO_INICIO" \
-    "$MODULOS/drivers/virtio/virtio_dma_buf.ko.zst=modulos/05-virtio_dma_buf.ko.zst" \
-    "$MODULOS/drivers/gpu/drm/tiny/bochs.ko.zst=modulos/10-bochs.ko.zst" \
-    "$MODULOS/drivers/gpu/drm/virtio/virtio-gpu.ko.zst=modulos/11-virtio-gpu.ko.zst" \
-    "$MODULOS/drivers/virtio/virtio_input.ko.zst=modulos/20-virtio_input.ko.zst"
+  # El disco de inicio: el programa como /init y los controladores en /modulos.
+  local extras=() c
+  for c in "${CONTROLADORES[@]}"; do extras+=("$MODULOS/${c%%=*}=modulos/${c##*=}"); done
+  python3 scripts/imagen.py --disco dist/oxido-directo-x86_64 "$DISCO_INICIO" "${extras[@]}"
+  disco_raiz
   disco_de_datos
+}
+
+# Lo mismo como disco: un sistema de archivos ext4 con /init, /modulos, las carpetas vacías
+# donde Óxido OS monta lo suyo (en una raíz de solo lectura no las puede crear) y los tres nodos
+# de /dev que el programa necesita antes de montar /dev él mismo: sin /dev/null, un programa
+# al que el kernel no le abrió consola muere antes de empezar.
+disco_raiz() {
+  local t c; t="$(mktemp -d)"
+  mkdir -p "$t"/{dev,proc,sys,tmp,datos,modulos}
+  cp dist/oxido-directo-x86_64 "$t/init"; chmod 755 "$t/init"
+  for c in "${CONTROLADORES[@]}"; do cp "$MODULOS/${c%%=*}" "$t/modulos/${c##*=}"; done
+  rm -f "$DISCO_RAIZ"
+  /usr/sbin/mke2fs -q -t ext4 -d "$t" "$DISCO_RAIZ" 192M
+  rm -rf "$t"
+  if [ "${SIN_NODOS:-}" != 1 ]; then  # SIN_NODOS=1 los omite, para ver qué pasa sin ellos
+    /usr/sbin/debugfs -w "$DISCO_RAIZ" >/dev/null 2>&1 <<'NODOS'
+cd dev
+mknod console c 5 1
+sif console mode 020600
+mknod null c 1 3
+sif null mode 020666
+mknod kmsg c 1 11
+sif kmsg mode 020600
+NODOS
+  fi
+  echo "$DISCO_RAIZ: $(stat -c %s "$DISCO_RAIZ") bytes"
 }
 
 # Un disco con una partición llamada «cache», como la de la tablet: ahí guarda Óxido OS sus datos.
@@ -55,7 +91,7 @@ disco_de_datos() {
 lanzar() {
   [ -f "$DISCO_INICIO" ] || preparar
   disco_de_datos
-  local VIDEO=() KERNEL_EXTRA=""
+  local VIDEO=() KERNEL_EXTRA="" CONSOLA="console=ttyS0"
   case "${TARJETA:-vga}" in
     vga) VIDEO=(-device "VGA,xres=$ANCHO,yres=$ALTO,edid=on") ;;
     virtio) VIDEO=(-device "virtio-gpu-pci,xres=$ANCHO,yres=$ALTO") ;;
@@ -65,14 +101,26 @@ lanzar() {
       VIDEO=(-device VGA); KERNEL_EXTRA="vga=0x344 module_blacklist=bochs" ;;
     *) echo "TARJETA desconocida: $TARJETA (usa vga, virtio o simple)" >&2; exit 64 ;;
   esac
+  # De dónde arranca: un disco de inicio en memoria, o un disco que el kernel monta como raíz.
+  local ARRANQUE=(-initrd "$DISCO_INICIO")
+  if [ "${RAIZ:-}" = disco ]; then
+    [ -f "$DISCO_RAIZ" ] || disco_raiz
+    # El disco de datos es el primero (vda); la raíz, el segundo (vdb).
+    ARRANQUE=(-drive "file=$DISCO_RAIZ,format=raw,if=virtio,readonly=on")
+    # Como en la tablet: el kernel no monta /dev por su cuenta (devtmpfs.mount=0) ni le abre al
+    # programa una consola (console=ram no existe; lo que el kernel anota sale igual por el
+    # puerto serie con earlyprintk). El programa parte con lo que haya en el disco y nada más.
+    KERNEL_EXTRA="$KERNEL_EXTRA root=/dev/vdb ro rootwait init=/init devtmpfs.mount=0"
+    CONSOLA="console=ram earlyprintk=serial,ttyS0,115200,keep"
+  fi
   [ -z "${PANTALLA:-}" ] || KERNEL_EXTRA="$KERNEL_EXTRA oxido.pantalla=$PANTALLA"
   [ -z "${BARRAS:-}" ] || KERNEL_EXTRA="$KERNEL_EXTRA oxido.barras=$BARRAS"
   "$QEMU" -L "$Q/raiz/usr/share/qemu" -L "$Q/raiz/usr/share/seabios" \
     -enable-kvm -cpu host -m 2048 -smp 4 -no-reboot -nic none \
-    -kernel "$KERNEL" -initrd "$DISCO_INICIO" \
-    -append "console=ttyS0 loglevel=5 printk.devkmsg=on oxido.densidad=$DENSIDAD $KERNEL_EXTRA ${EXTRA:-}" \
+    -kernel "$KERNEL" \
+    -append "$CONSOLA loglevel=5 printk.devkmsg=on oxido.densidad=$DENSIDAD $KERNEL_EXTRA ${EXTRA:-}" \
     -vga none "${VIDEO[@]}" -device virtio-tablet-pci \
-    -drive "file=$DISCO_DATOS,format=raw,if=virtio" \
+    -drive "file=$DISCO_DATOS,format=raw,if=virtio" "${ARRANQUE[@]}" \
     "$@"
 }
 

@@ -35,6 +35,7 @@
     "particion": "recovery",
     "cabecera": 1,
     "disco_de_inicio_max": 15176590,
-    "entrar": "Encendido + Volumen arriba, con el cable USB conectado al PC"
+    "entrar": "Encendido + Volumen arriba, con el cable USB conectado al PC",
+    "raiz": "system"
   }
 }

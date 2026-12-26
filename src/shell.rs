@@ -169,6 +169,8 @@ pub enum TermAction {
     Install(String),
     Uninstall(String),
     Reboot,
+    /// Reiniciar el equipo en su recuperación (solo cuando Óxido OS es el primer programa).
+    Recovery,
     Lock,
 }
 
@@ -266,6 +268,7 @@ impl Terminal {
                     "  desinstalar <app> quita una app",
                     "  bloquear         bloquea la pantalla",
                     "  reiniciar        reinicia el sistema",
+                    "  recuperacion     reinicia el equipo en su recuperación (para darle mantenimiento)",
                     "  limpiar          limpia la pantalla",
                 ] {
                     out.push(l.into());
@@ -403,6 +406,7 @@ impl Terminal {
             },
             "bloquear" => return TermAction::Lock,
             "reiniciar" | "reboot" => return TermAction::Reboot,
+            "recuperacion" | "recovery" => return TermAction::Recovery,
             "limpiar" | "clear" => out.clear(),
             "historial" => {
                 for (i, h) in self.history.iter().enumerate() {

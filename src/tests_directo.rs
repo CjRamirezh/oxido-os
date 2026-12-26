@@ -507,6 +507,69 @@ fn como_init_ofrece_reiniciar_y_apagar_en_vez_de_salir() {
     // Ninguna la ejecuta el puente: quedan pedidas a quien dibuja (que es quien puede reiniciar).
     assert!(!p.accion("reiniciar"));
     assert!(!crate::directo::inicio::somos_init());
+    // Mientras el equipo conserva Android, reiniciar lleva a Android; cuando Óxido OS es el
+    // sistema del equipo, reiniciar vuelve a Óxido OS y el letrero lo dice.
+    let letrero = |p: &PuenteLinux| p.acciones().iter().find(|a| a.0 == "reiniciar").map(|a| a.1);
+    assert_eq!(letrero(&p), Some("Reiniciar en Android"));
+    p.instalado = true;
+    assert_eq!(letrero(&p), Some("Reiniciar"));
+    assert_eq!(ids(&p), vec!["girar", "dormir", "reiniciar", "apagar"]);
+}
+
+#[test]
+fn reconoce_si_el_sistema_corre_desde_un_disco() {
+    use crate::directo::inicio::raiz_en_disco_segun;
+    // Arrancado desde un disco de inicio en memoria (la imagen de la partición de recuperación, el emulador).
+    assert!(!raiz_en_disco_segun("rootfs / rootfs rw 0 0\ndevtmpfs /dev devtmpfs rw,nosuid 0 0\n/dev/block/mmcblk0p28 /datos ext4 rw,noatime 0 0\n"));
+    // Como sistema del equipo: el kernel montó la partición de sistema como raíz (así lo muestra el kernel 4.4).
+    assert!(raiz_en_disco_segun("rootfs / rootfs rw 0 0\n/dev/root / ext4 ro,relatime 0 0\ndevtmpfs /dev devtmpfs rw 0 0\n"));
+    // Un kernel nuevo no muestra la línea «rootfs».
+    assert!(raiz_en_disco_segun("/dev/vdb / ext4 ro,relatime 0 0\nproc /proc proc rw 0 0\n"));
+    // Un disco montado en otra parte no cuenta, y sin datos no se supone nada.
+    assert!(!raiz_en_disco_segun("tmpfs / tmpfs rw 0 0\n/dev/sda1 /datos ext4 rw 0 0\n"));
+    assert!(!raiz_en_disco_segun(""));
+}
+
+#[test]
+fn tres_arranques_sin_terminar_piden_rescate() {
+    use crate::directo::inicio::{arranque_sano, revisar_arranque, Arranque, INTENTOS_DE_ARRANQUE};
+    let datos = carpeta();
+    std::fs::create_dir_all(&datos).unwrap();
+    let cuenta = || std::fs::read_to_string(datos.join("arranques-sin-terminar")).unwrap().trim().to_string();
+    // Cada arranque queda anotado como «sin terminar» apenas parte.
+    assert_eq!(revisar_arranque(&datos), Arranque::Normal);
+    assert_eq!(cuenta(), "1");
+    // Cuando el sistema lleva un rato funcionando (o termina como debe), la cuenta vuelve a cero.
+    arranque_sano(&datos);
+    assert_eq!(cuenta(), "0");
+    // Tres arranques seguidos que se caen antes de eso…
+    for _ in 0..INTENTOS_DE_ARRANQUE {
+        assert_eq!(revisar_arranque(&datos), Arranque::Normal);
+    }
+    // …y el cuarto ya no lo intenta: pide rescate. Después se empieza de cero.
+    assert_eq!(revisar_arranque(&datos), Arranque::Rescate);
+    assert_eq!(cuenta(), "0");
+    assert_eq!(revisar_arranque(&datos), Arranque::Normal);
+}
+
+#[test]
+fn la_prueba_de_arranque_vale_una_sola_vez() {
+    use crate::directo::inicio::{arranque_sano, revisar_arranque, Arranque};
+    let datos = carpeta();
+    std::fs::create_dir_all(&datos).unwrap();
+    let pedido = datos.join("prueba-de-arranque");
+    std::fs::write(&pedido, "45\n").unwrap();
+    assert_eq!(revisar_arranque(&datos), Arranque::Prueba(45.0));
+    assert!(!pedido.exists(), "el pedido se borra antes de hacer nada más");
+    assert_eq!(revisar_arranque(&datos), Arranque::Normal);
+    arranque_sano(&datos);
+    // Un pedido sin sentido se borra igual y no cambia nada.
+    std::fs::write(&pedido, "mañana").unwrap();
+    assert_eq!(revisar_arranque(&datos), Arranque::Normal);
+    assert!(!pedido.exists());
+    std::fs::write(&pedido, "100000").unwrap();
+    assert_eq!(revisar_arranque(&datos), Arranque::Normal);
+    assert!(!pedido.exists());
 }
 
 #[test]
