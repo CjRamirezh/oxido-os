@@ -15,6 +15,14 @@ corre de cuatro maneras:
 Las apps (Ajustes, Notas, Terminal, Dibujo, Calculadora, Archivos, Monitor, Guía tablet,
 Música, Gestor de apps y, si está su código, PDFCraft) son las mismas en los cuatro casos.
 
+| | |
+|---|---|
+| ![El escritorio](shots/escritorio.png) | ![Ajustes: acerca de la tablet](shots/ajustes.png) |
+| ![Monitor](shots/monitor.png) | ![La terminal con el teclado en pantalla](shots/teclado.png) |
+
+Hay más en `shots/`. Las pinta el propio sistema con su dibujante por software, el mismo que pone
+los píxeles en la tablet sin Android; `scripts/capturas.sh` las rehace cuando cambia la interfaz.
+
 ## Qué se ha comprobado y qué no
 
 Comprobado en la tablet real (25-12-2026, SM-T510 con LineageOS 21 de 32 bits):
@@ -145,6 +153,7 @@ Lo que se sabe que falta para un equipo real por este camino:
 cargo run                      # el simulador (sistema base)
 scripts/simulador.sh           # el simulador, con PDFCraft si su código está
 scripts/pruebas.sh             # todas las pruebas (tocan y deslizan como una persona)
+scripts/capturas.sh            # rehace las capturas de shots/
 cargo run --bin oxido-directo --no-default-features -- --png foto.png --abrir monitor
                                # el dibujante por software, sin pantalla: guarda una imagen
 ```

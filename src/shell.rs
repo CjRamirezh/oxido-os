@@ -42,7 +42,7 @@ impl Vfs {
                 "/home/usuario/Documentos/tareas.txt",
                 "1. Activar desbloqueo OEM\n2. Instalar Heimdall\n3. Compilar el kernel para aarch64",
             ),
-            ("/sistema/version", "Oxido OS 0.1 (simulador)\nkernel oxido 0.1.0 aarch64"),
+            ("/sistema/version", "Oxido OS 0.2\nkernel oxido 0.1.0 aarch64"),
             ("/sistema/dispositivo", dispositivo.as_str()),
             ("/sistema/drivers/pantalla.drv", pantalla.as_str()),
             ("/sistema/drivers/tactil.drv", "panel tactil capacitivo (estado: simulado)"),
@@ -181,6 +181,8 @@ pub struct SysInfo {
     pub wifi: Option<String>,
     /// Apps instaladas: nombre visible y versión.
     pub installed: Vec<(String, String)>,
+    /// Sobre qué corre el sistema: «simulador», «Android» o el kernel directo.
+    pub origen: String,
 }
 
 pub struct Terminal {
@@ -343,7 +345,7 @@ impl Terminal {
                 for l in [
                     format!("   ___     usuario@{}", crate::perfil::actual().id),
                     "  / _ \\    ---------------".to_string(),
-                    " | (_) |   SO: Oxido OS 0.1 (simulador)".to_string(),
+                    format!(" | (_) |   SO: Oxido OS 0.2 ({})", info.origen),
                     format!("  \\___/    Equipo: {}", crate::perfil::actual().nombre_y_modelo()),
                     format!("           CPU: {}", crate::perfil::actual().cpu_corta()),
                     format!("           GPU: {}", if crate::perfil::actual().graficos.is_empty() { "sin datos" } else { crate::perfil::actual().graficos.as_str() }),

@@ -35,6 +35,9 @@ mod tests;
 mod tests_perfil;
 #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
 mod tests_directo;
+// El generador de las capturas de shots/ (scripts/capturas.sh): muestra el sistema base.
+#[cfg(all(test, not(feature = "pdfcraft"), any(target_os = "linux", target_os = "android")))]
+mod tests_capturas;
 
 use egui::{
     pos2, vec2, Align2, Color32, CornerRadius, FontId, Id, LayerId, Order, Pos2, Rect, Sense, Shape, Stroke,
@@ -467,6 +470,7 @@ impl OsApp {
             battery: self.battery,
             wifi: if self.settings.wifi && !self.settings.airplane { self.settings.wifi_ssid.clone() } else { None },
             installed: self.installed.iter().map(|a| (a.name().to_string(), store::meta(*a).version)).collect(),
+            origen: self.equipo.origen().to_string(),
         }
     }
 
@@ -746,7 +750,11 @@ pub fn fijar_zona(nombre: &str) -> bool {
 
 /// La fecha y hora locales de este momento.
 pub fn ahora_local() -> chrono::NaiveDateTime {
-    hora_local_de(chrono::Utc::now())
+    // Con OXIDO_HORA_FIJA=2026-12-25T10:30 el reloj queda clavado en esa hora local: así las
+    // capturas de pantalla (scripts/capturas.sh) salen iguales cada vez que se rehacen.
+    static FIJA: std::sync::OnceLock<Option<chrono::NaiveDateTime>> = std::sync::OnceLock::new();
+    let fija = FIJA.get_or_init(|| std::env::var("OXIDO_HORA_FIJA").ok().and_then(|t| chrono::NaiveDateTime::parse_from_str(t.trim(), "%Y-%m-%dT%H:%M").ok()));
+    fija.unwrap_or_else(|| hora_local_de(chrono::Utc::now()))
 }
 
 /// La hora local que corresponde a un instante dado.
