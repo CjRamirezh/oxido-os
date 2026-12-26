@@ -32,6 +32,9 @@ Comprobado en la tablet real (SM-T510; el 25-12-2026 con LineageOS 21 de 32 bits
   tablet y la maneja con las órdenes propias de Óxido OS; incluye actualizar el programa del
   sistema sin pasar por la recuperación. La orden `recuperacion` de la Terminal también quedó
   comprobada, y una sesión de 78 minutos como sistema de la tablet, sin fallas.
+- **La comparación con Android** (26-12-2026), en la misma tablet y con el mismo kernel: ver
+  «Rendimiento». Para medir Android se restauró desde el respaldo y después se reinstaló Óxido
+  OS, todo desde el PC.
 - **Óxido OS como el sistema de la tablet** (26-12-2026): instalado en la partición `system`, el
   arranque normal lo pone a correr como proceso 1 a los 1,8 segundos de partir el kernel, con
   pantalla, táctil y su disco de datos. La prueba de un minuto reinició sola en TWRP y dejó su
@@ -384,13 +387,58 @@ Tres cosas de esta tablet que costó descubrir y conviene saber:
 - **Reiniciar la tablet apaga la depuración USB e inalámbrica** en esta ROM: hay que volver a
   activarla a mano en Opciones de desarrollador.
 
-## Rendimiento sin Android
+## Rendimiento
+
+### Óxido OS y Android, en la misma tablet
+
+Medido el 26-12-2026 en la SM-T510 con `scripts/medir.sh`: los dos sistemas sobre el mismo
+kernel (4.4.177), recién reiniciados, en reposo, con la pantalla encendida y enchufados. Android
+es LineageOS 21 con su pantalla de inicio de fábrica.
+
+| Qué | Android | Óxido OS |
+|---|---|---|
+| Del arranque del kernel a algo que usar | 36,1 s | 1,9 s |
+| Memoria ocupada en reposo | 1154 MiB | 200 MiB |
+| Memoria libre para apps | 755 MiB | 1710 MiB |
+| Programas corriendo | 127 | 1 |
+| Hilos, contando los del kernel | 1814 | 197 |
+| Procesador ocupado en reposo | 0,5 % | 0,5 % |
+| El mismo dibujo, por fotograma | 31,2 ms | 31,4 ms |
+| Abrir una app | 1,4 a 1,6 s (Ajustes, desde cero) | el fotograma siguiente |
+| El sistema en disco | 1,6 GB, más 0,2 GB del fabricante | 47 MB |
+
+Cómo leerla:
+
+- **El kernel es el mismo, así que calcular cuesta lo mismo.** La fila del dibujo es el control:
+  el mismo programa haciendo el mismo trabajo (60 fotogramas completos de la pantalla de Óxido
+  OS, en memoria) tarda igual en los dos. Lo que cambia es todo lo que rodea al kernel.
+- **El arranque** se cuenta desde que parte el kernel: en Android, hasta que habilita la pantalla
+  (lo anota él mismo); en Óxido OS, hasta el primer fotograma. Lo que tarda antes el cargador de
+  arranque es igual para los dos y no está medido.
+- **La memoria** es la que el kernel da por ocupada (total menos disponible). En Óxido OS el
+  programa entero ocupa 21 MiB; el resto es del kernel.
+- **Abrir una app** no es comparable del todo: en Android es lanzar otro programa; en Óxido OS
+  las apps son parte del mismo, y abrir una es dibujar el fotograma siguiente.
+
+Lo que la tabla no muestra, y donde Android gana:
+
+- **Gráficos.** Android compone con el chip gráfico. Óxido OS sin Android calcula cada píxel con
+  el procesador: repintar la pantalla entera cuesta 31 ms (unos 32 fotogramas por segundo en el
+  peor caso). No se midió la fluidez de Android para compararla.
+- **Batería.** Android suspende el procesador cuando la pantalla se apaga; Óxido OS todavía no.
+  No está medido: hacen falta horas con el cable desenchufado.
+- **Todo lo que Óxido OS aún no tiene sin Android:** sonido, manejo del Wi-Fi y las apps de Android.
+
+Se repite con `scripts/medir.sh tomar` en cada sistema (en Óxido OS, por el puerto de
+diagnóstico) y `scripts/medir.sh tabla`. El disco se midió aparte, con `df`.
+
+### El dibujo sin chip gráfico
 
 Sin chip gráfico, cada píxel lo calcula el procesador. Para que alcance, `raster.rs` divide la
 pantalla en baldosas de 64 px, repinta solo las que cambiaron y se salta lo que queda tapado por
-fondos opacos. En la SM-T510, con Android detenido: una pantalla quieta cuesta 2–5 ms por fotograma;
-con la app Monitor animando, cada fotograma tarda 8,7 ms en calcularse (unos 40 por segundo en
-pantalla); repintar la pantalla entera, entre 17 y 29 ms (medido con Android aún corriendo).
+fondos opacos. En la SM-T510, con Óxido OS como sistema: una pantalla quieta cuesta 1 a 3 ms por
+fotograma; con la app Monitor animando, unos 20 ms; y repintar la pantalla entera (1200×1920),
+31 ms, de los que 28 son pintar píxeles.
 
 ## Licencia
 

@@ -183,8 +183,13 @@ case "${1:-}" in
     [ "$tam" -le "$(en "blockdev --getsize64 $PARTICION" | tr -d '\r')" ] || { echo "El respaldo no cabe en la partición." >&2; exit 1; }
     echo "Escribiendo $((tam / 1048576)) MiB…"
     # Con «shell -T» adb espera a que el equipo termine de escribir («exec-in» vuelve antes).
-    "${ADB[@]}" shell -T "dd of=$PARTICION bs=4M 2>/dev/null && sync" < "$RESPALDO"
-    [ "$(en "head -c $tam $PARTICION | sha256sum" | cut -d' ' -f1)" = "$(suma_local "$RESPALDO")" ] || { echo "¡La partición no quedó igual al respaldo!" >&2; exit 1; }
+    # Se copia con cat: el dd de TWRP falla al leer de adb con bloques grandes («Bad address»).
+    "${ADB[@]}" shell -T "cat > $PARTICION && sync" < "$RESPALDO"
+    # Se compara la partición con el respaldo. (Con «head -c» no: el de TWRP no cuenta más de 2 GB.)
+    BLOQUES=$((tam / 4096))
+    [ $((BLOQUES * 4096)) = "$tam" ] || { echo "El respaldo no mide un número entero de bloques: no se puede comprobar." >&2; exit 1; }
+    echo "Comprobando…"
+    [ "$(en "dd if=$PARTICION bs=4096 count=$BLOQUES 2>/dev/null | sha256sum" | cut -d' ' -f1)" = "$(suma_local "$RESPALDO")" ] || { echo "¡La partición no quedó igual al respaldo!" >&2; exit 1; }
     echo "Restaurado y verificado."
     ;;
   *) sed -n 2,22p "$0" ;;

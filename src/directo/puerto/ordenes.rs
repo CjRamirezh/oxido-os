@@ -34,6 +34,9 @@ const NOMBRES: &[(&str, &[&str])] = &[
     ("estado", &["status"]),
     ("registro", &["log"]),
     ("memoria", &["memory"]),
+    ("procesos", &["processes"]),
+    ("ver", &["show"]),
+    ("medir", &["bench"]),
     ("captura", &["screenshot", "capture"]),
     ("tocar", &["tap"]),
     ("deslizar", &["swipe"]),
@@ -84,6 +87,9 @@ Look
   log [n]                 the last n lines the system wrote down (200)
   kernel [n]              the last n lines of the kernel log (200)
   memory                  the device's memory, as the kernel reports it
+  processes               how many programs are running and how much memory each one takes
+  show <file>             a file from /proc or /sys, exactly as the kernel gives it
+  bench [n]               how long it takes to draw n full frames, off screen (60)
   screenshot              the screen, as a PNG:  adb exec-out screenshot > shot.png
 
 Drive (x and y are pixels of the screenshot)
@@ -117,6 +123,9 @@ Ver
   registro [n]            las últimas n líneas que anotó el sistema (200)
   kernel [n]              las últimas n líneas del registro del kernel (200)
   memoria                 la memoria del equipo, según el kernel
+  procesos                cuántos programas corren y cuánta memoria ocupa cada uno
+  ver <archivo>           un archivo de /proc o de /sys, tal cual lo entrega el kernel
+  medir [n]               cuánto tarda en dibujar n fotogramas completos, sin pantalla (60)
   captura                 la pantalla, como PNG:  adb exec-out captura > foto.png
 
 Manejar (x e y son píxeles de la captura)
@@ -288,6 +297,29 @@ pub fn sin_el_sistema(orden: &str, entrada: Vec<u8>, datos: &Path, idioma: Idiom
             Ok(t) => Respuesta::bien(t.lines().take(8).collect::<Vec<_>>().join("\n") + "\n"),
             Err(e) => Respuesta::mal(format!("/proc/meminfo: {e}")),
         },
+        "procesos" => Respuesta::bien(procesos(idioma)),
+        "ver" => {
+            // Solo lo que el kernel cuenta de sí mismo: nada fuera de /proc y /sys, y sin «..».
+            let ruta = Path::new(argumento);
+            let permitida = (argumento.starts_with("/proc/") || argumento.starts_with("/sys/")) && ruta.components().all(|c| !matches!(c, Component::ParentDir));
+            if !permitida {
+                return Respuesta::mal(idioma.t("ver <archivo>: tiene que ser de /proc o de /sys", "show <file>: it has to be under /proc or /sys"));
+            }
+            match std::fs::read(ruta) {
+                Ok(mut bytes) => {
+                    bytes.truncate(256 * 1024);
+                    Respuesta::bien(bytes)
+                }
+                Err(e) => Respuesta::mal(format!("{argumento}: {e}")),
+            }
+        }
+        "medir" => {
+            let n = argumento.parse::<u32>().ok().filter(|n| (1..=2000).contains(n)).unwrap_or(60);
+            // Un sistema aparte, recién instalado y en memoria: no toca la pantalla ni los datos.
+            let medida = crate::directo::medir_dibujo(Path::new("/tmp/oxido-medir"), None, None, None, n, true);
+            let _ = std::fs::remove_dir_all("/tmp/oxido-medir");
+            Respuesta::bien(format!("{}\n", medida.texto()))
+        }
         "archivos" | "ls" => {
             let Some(ruta) = ruta_segura(datos, argumento) else { return Respuesta::mal(format!("{argumento}: {fuera}")) };
             match std::fs::read_dir(&ruta) {
@@ -360,6 +392,34 @@ pub fn sin_el_sistema(orden: &str, entrada: Vec<u8>, datos: &Path, idioma: Idiom
         "actualizar" => actualizar(argumento, &entrada, idioma),
         otra => Respuesta::mal(format!("orden desconocida: {otra}. Las que hay:  adb shell ayuda\nunknown command: {otra}. The ones there are:  adb shell help")),
     }
+}
+
+/// Los programas que corren: cuántos son y los que más memoria ocupan. Lo cuenta el kernel en
+/// `/proc`: los que no tienen memoria propia son hilos del propio kernel.
+fn procesos(idioma: Idioma) -> String {
+    let mut lista: Vec<(u64, u32, String, u32)> = Vec::new();
+    let (mut del_kernel, mut hilos) = (0u32, 0u32);
+    for entrada in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Some(pid) = entrada.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
+        let Ok(estado) = std::fs::read_to_string(entrada.path().join("status")) else { continue };
+        let campo = |clave: &str| estado.lines().find_map(|l| l.strip_prefix(clave)).map(|v| v.trim().to_string());
+        let nombre = campo("Name:").unwrap_or_default();
+        let n_hilos = campo("Threads:").and_then(|v| v.parse().ok()).unwrap_or(1);
+        hilos += n_hilos;
+        match campo("VmRSS:").and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok()) {
+            Some(kib) => lista.push((kib, pid, nombre, n_hilos)),
+            None => del_kernel += 1,
+        }
+    }
+    lista.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut salida = match idioma {
+        Idioma::Es => format!("{} programas · {} hilos del kernel · {} hilos en total\n", lista.len(), del_kernel, hilos),
+        Idioma::En => format!("{} programs · {} kernel threads · {} threads in total\n", lista.len(), del_kernel, hilos),
+    };
+    for (kib, pid, nombre, n_hilos) in lista.iter().take(15) {
+        salida.push_str(&format!("{pid:>6}  {:>7.1} MiB  {n_hilos:>3} {}  {nombre}\n", *kib as f64 / 1024.0, idioma.t("hilos", "threads")));
+    }
+    salida
 }
 
 /// Escribe un archivo entero o no escribe nada: primero a un archivo aparte, bien guardado en

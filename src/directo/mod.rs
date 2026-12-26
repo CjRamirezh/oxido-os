@@ -912,6 +912,7 @@ pub fn principal(mut o: Opciones) -> i32 {
     os.puerto.disponible = via.is_some();
     let puerto = via.map(|v| puerto::Puerto::abrir(v, o.datos.clone(), os.puerto.permiso));
     let mut dedo_remoto = DedoRemoto::default();
+    let mut primer_fotograma_anotado = false;
     // Un PC espera que la persona conteste en pantalla si lo deja pasar.
     let mut permiso_en_espera: Option<(std::sync::mpsc::Sender<puerto::adb::Respuesta>, Instant)> = None;
     let (mut t_pintar, mut t_mostrar, mut n_medidos) = (0.0f64, 0.0f64, 0u32);
@@ -1170,6 +1171,13 @@ pub fn principal(mut o: Opciones) -> i32 {
                 return 3;
             }
             primero = false;
+            if !primer_fotograma_anotado {
+                // Cuánto pasó desde que partió el kernel hasta que hubo algo que ver.
+                primer_fotograma_anotado = true;
+                if let Some(s) = std::fs::read_to_string("/proc/uptime").ok().and_then(|t| t.split_whitespace().next()?.parse::<f64>().ok()) {
+                    registrar(&format!("primer fotograma en pantalla a los {s:.2} s de partir el kernel"));
+                }
+            }
         }
         if despertar {
             luz.luz(os.settings.brightness.max(0.04));
@@ -1219,19 +1227,41 @@ pub fn principal(mut o: Opciones) -> i32 {
 }
 
 /// Sin pantalla: corre el sistema unos fotogramas en memoria y guarda la imagen.
-fn solo_png(o: &Opciones, ruta: &Path) -> i32 {
-    let mut os = OsApp::create_in(None, o.datos.clone());
+/// Lo que tarda el sistema en dibujar, medido sin pantalla: milisegundos por fotograma, en
+/// total y por etapa (decidir qué pintar, armar los triángulos, pintar los píxeles).
+pub struct Medida {
+    pub fotogramas: u32,
+    pub tamano: (usize, usize),
+    pub por_fotograma: f64,
+    pub etapas: [f64; 3],
+    pub lienzo: Lienzo,
+}
+
+impl Medida {
+    pub fn texto(&self) -> String {
+        format!(
+            "{} fotogramas de {}×{} · {:.1} ms por fotograma (decidir {:.1} · triángulos {:.1} · pintar {:.1})",
+            self.fotogramas, self.tamano.0, self.tamano.1, self.por_fotograma, self.etapas[0], self.etapas[1], self.etapas[2]
+        )
+    }
+}
+
+/// Dibuja `n` fotogramas del sistema recién instalado en una imagen en memoria y mide cuánto
+/// tarda cada uno. Con `todo`, cada fotograma repinta la pantalla entera (el peor caso). Es la
+/// misma medida en cualquier parte: en el PC, bajo Android o dentro de Óxido OS.
+pub fn medir_dibujo(datos: &Path, abrir: Option<AppId>, tamano: Option<(usize, usize)>, densidad: Option<f32>, n: u32, todo: bool) -> Medida {
+    let mut os = OsApp::create_in(None, datos.to_path_buf());
     os.music.audio_off = true;
     os.phase = Phase::Desktop;
-    if let Some(id) = o.abrir {
+    if let Some(id) = abrir {
         os.open_app(id);
     }
     // El tamaño del panel del equipo, en vertical; si su perfil no lo dice, el del equipo de referencia.
     let equipo = crate::perfil::actual();
     let con_panel = if equipo.pantalla.ancho > 0 && equipo.pantalla.alto > 0 { equipo } else { crate::perfil::de_referencia() };
-    let tamano = o.tamano.unwrap_or((con_panel.pantalla.ancho as usize, con_panel.pantalla.alto as usize));
-    let mut motor = Motor::nuevo(tamano.0, tamano.1, o.densidad.unwrap_or_else(|| con_panel.densidad()));
-    let n = o.medir.max(1);
+    let tamano = tamano.unwrap_or((con_panel.pantalla.ancho as usize, con_panel.pantalla.alto as usize));
+    let mut motor = Motor::nuevo(tamano.0, tamano.1, densidad.unwrap_or_else(|| con_panel.densidad()));
+    let n = n.max(1);
     // Los primeros fotogramas preparan letras y texturas: no cuentan para la medida.
     for i in 0..5 {
         motor.fotograma(&mut os, i as f64 / 60.0, Vec::new());
@@ -1239,25 +1269,22 @@ fn solo_png(o: &Opciones, ruta: &Path) -> i32 {
     motor.tiempos = [0.0; 3];
     let t0 = Instant::now();
     for i in 0..n {
-        // OXIDO_TODO=1 mide el peor caso: repintar la pantalla entera en cada fotograma.
-        if std::env::var_os("OXIDO_TODO").is_some() {
+        if todo {
             motor.dibujante.repintar_todo = true;
         }
         // Con el tiempo avanzando: así se miden también las animaciones.
         motor.fotograma(&mut os, (5 + i) as f64 / 60.0, Vec::new());
     }
     let ms = |s: f64| s * 1000.0 / n as f64;
-    let por_fotograma = ms(t0.elapsed().as_secs_f64());
-    match guardar_png(&motor.lienzo, ruta) {
+    Medida { fotogramas: n, tamano, por_fotograma: ms(t0.elapsed().as_secs_f64()), etapas: [ms(motor.tiempos[0]), ms(motor.tiempos[1]), ms(motor.tiempos[2])], lienzo: motor.lienzo }
+}
+
+fn solo_png(o: &Opciones, ruta: &Path) -> i32 {
+    // OXIDO_TODO=1 mide el peor caso: repintar la pantalla entera en cada fotograma.
+    let medida = medir_dibujo(&o.datos, o.abrir, o.tamano, o.densidad, o.medir, std::env::var_os("OXIDO_TODO").is_some());
+    match guardar_png(&medida.lienzo, ruta) {
         Ok(()) => {
-            registrar(&format!(
-                "imagen guardada en {} · {:.1} ms por fotograma (decidir {:.1} · triángulos {:.1} · pintar {:.1})",
-                ruta.display(),
-                por_fotograma,
-                ms(motor.tiempos[0]),
-                ms(motor.tiempos[1]),
-                ms(motor.tiempos[2])
-            ));
+            registrar(&format!("imagen guardada en {} · {}", ruta.display(), medida.texto()));
             0
         }
         Err(e) => {

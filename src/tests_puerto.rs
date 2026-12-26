@@ -397,3 +397,30 @@ fn cada_orden_tiene_nombre_en_espanol_y_en_ingles() {
         assert!(AYUDA.contains(es) && HELP.contains(en), "{es} / {en}");
     }
 }
+
+#[test]
+fn las_ordenes_de_medicion() {
+    use crate::directo::puerto::ordenes::{interpretar, sin_el_sistema, Idioma};
+    let datos = std::env::temp_dir();
+    let pedir = |orden: &str| {
+        let (orden, idioma) = interpretar(orden);
+        sin_el_sistema(&orden, vec![], &datos, idioma)
+    };
+    // «ver» entrega lo que el kernel cuenta de sí mismo, y nada más: ni otros archivos ni «..».
+    let r = pedir("ver /proc/uptime");
+    assert_eq!(r.codigo, 0);
+    assert!(String::from_utf8_lossy(&r.salida).split_whitespace().next().is_some_and(|t| t.parse::<f64>().is_ok()));
+    for orden in ["ver /etc/passwd", "ver /proc/../etc/passwd", "ver proc/uptime", "ver", "show /etc/hostname"] {
+        assert_eq!(pedir(orden).codigo, 1, "{orden}");
+    }
+    assert_eq!(pedir("show /proc/uptime").codigo, 0);
+    // «procesos» parte con la cuenta; este mismo programa de pruebas está entre ellos.
+    let texto = String::from_utf8(pedir("procesos").salida).unwrap();
+    let cuenta: u32 = texto.split_whitespace().next().unwrap().parse().unwrap();
+    assert!(cuenta >= 1 && texto.lines().next().unwrap().contains("programas"), "{texto}");
+    assert!(String::from_utf8(pedir("processes").salida).unwrap().lines().next().unwrap().contains("programs"));
+    // «medir» dibuja de verdad, sin pantalla, y dice cuánto tardó cada fotograma.
+    let texto = String::from_utf8(pedir("medir 2").salida).unwrap();
+    assert!(texto.starts_with("2 fotogramas de 1200×1920 · ") && texto.contains("ms por fotograma (decidir"), "{texto}");
+    assert_eq!(interpretar("bench 5"), ("medir 5".to_string(), Idioma::En));
+}
