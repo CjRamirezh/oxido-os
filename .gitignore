@@ -6,3 +6,4 @@ oxido-datos/
 respaldo/
 # PDFCraft (proyecto aparte): su código va aquí como carpeta o enlace; ver README.
 /externos/
+__pycache__/

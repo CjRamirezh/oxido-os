@@ -185,7 +185,7 @@ impl OsApp {
                 });
                 card(ui, pal, |ui| {
                     ui.label(RichText::new("Resolución").size(16.0).color(pal.text));
-                    ui.label(RichText::new("1920 × 1200 px · 10,1\" · 224 ppp (simulada a 1280 × 800 puntos)").size(13.0).color(pal.sub));
+                    ui.label(RichText::new(crate::perfil::actual().linea_resolucion()).size(13.0).color(pal.sub));
                 });
             }
             2 => {
@@ -224,28 +224,35 @@ impl OsApp {
                 heading(ui, pal, "Acerca de la tablet");
                 card(ui, pal, |ui| {
                     egui::Grid::new("about").num_columns(2).spacing([40.0, 10.0]).show(ui, |ui| {
-                        let memoria = format!("2 GB ({} MiB utilizables)", self.mem_total());
+                        // Lo que no se puede medir sale del perfil del equipo (equipos/); lo vacío no se muestra.
+                        let equipo = crate::perfil::actual();
+                        let memoria = if equipo.memoria.nominal.is_empty() {
+                            format!("{} MiB utilizables", self.mem_total())
+                        } else {
+                            format!("{} ({} MiB utilizables)", equipo.memoria.nominal, self.mem_total())
+                        };
                         let sistema = format!("Óxido OS 0.2 ({})", self.equipo.origen());
                         let kernel = match self.equipo.origen() {
-                            "simulador" => "simulado en el PC",
-                            "Android" => "Linux 4.4 (el de LineageOS; Óxido OS corre como app)",
-                            _ => "Linux 4.4 (Óxido OS es el único programa en pantalla)",
+                            "simulador" => "simulado en el PC".to_string(),
+                            "Android" => format!("{} (el de Android; Óxido OS corre como app)", crate::plataforma::version_del_kernel()),
+                            _ => format!("{} (Óxido OS es el único programa en pantalla)", crate::plataforma::version_del_kernel()),
                         };
+                        let bateria = if equipo.bateria_mah > 0 { format!("{} mAh", equipo.bateria_mah) } else { String::new() };
                         let rows = [
-                            ("Modelo", "Galaxy Tab A 10.1 (2019) · SM-T510 (solo Wi-Fi)"),
-                            ("Nombre clave", "gta3xlwifi"),
-                            ("Procesador", "Exynos 7904 · 2× Cortex-A73 1,8 GHz + 6× Cortex-A53 1,6 GHz"),
-                            ("Gráficos", "Mali-G71 MP2"),
-                            ("Memoria", memoria.as_str()),
-                            ("Pantalla", "10,1\" TFT · 1920 × 1200"),
-                            ("Batería", "6150 mAh"),
-                            ("Sistema", sistema.as_str()),
-                            ("Estado real", "Bootloader desbloqueado · LineageOS 21 (32 bits)"),
+                            ("Modelo", equipo.linea_modelo()),
+                            ("Nombre clave", equipo.nombre_clave.clone()),
+                            ("Procesador", equipo.linea_procesador()),
+                            ("Gráficos", equipo.graficos.clone()),
+                            ("Memoria", memoria),
+                            ("Pantalla", equipo.linea_pantalla()),
+                            ("Batería", bateria),
+                            ("Sistema", sistema),
+                            ("Estado real", equipo.estado.clone()),
                             ("Kernel", kernel),
-                            ("Escrito en", "Rust"),
+                            ("Escrito en", "Rust".to_string()),
                         ];
-                        for (k, v) in rows {
-                            ui.label(RichText::new(k).size(14.0).color(pal.sub));
+                        for (k, v) in rows.iter().filter(|(_, v)| !v.is_empty()) {
+                            ui.label(RichText::new(*k).size(14.0).color(pal.sub));
                             ui.label(RichText::new(v).size(14.0).color(pal.text));
                             ui.end_row();
                         }
@@ -840,13 +847,16 @@ impl OsApp {
         padded(ui, content, "monitor", |ui| {
             ui.columns(2, |cols| {
                 card(&mut cols[0], pal, |ui| {
-                    ui.label(RichText::new("Procesador · Exynos 7904").size(16.0).strong().color(pal.text));
+                    let equipo = crate::perfil::actual();
+                    let titulo = if equipo.procesador.nombre == "Procesador" { "Procesador".to_string() } else { format!("Procesador · {}", equipo.procesador.nombre) };
+                    ui.label(RichText::new(titulo).size(16.0).strong().color(pal.text));
                     ui.label(RichText::new(format!("Uso por núcleo ({origen})")).size(12.5).color(pal.sub));
                     for (i, c) in cores.iter().enumerate() {
                         ui.horizontal(|ui| {
-                            // En la SM-T510 los dos núcleos rápidos (A73) son los últimos: CPU6 y CPU7.
-                            let kind = if cores.len() == 8 && i >= 6 { "A73" } else if cores.len() == 8 { "A53" } else { "   " };
-                            ui.label(RichText::new(format!("CPU{i} {kind}")).monospace().size(12.5).color(pal.sub));
+                            // El tipo de cada núcleo lo dice el perfil (en la SM-T510 los dos rápidos, A73, son CPU6 y CPU7),
+                            // siempre que el equipo tenga los núcleos que el perfil describe.
+                            let kind = if cores.len() == equipo.total_nucleos() as usize { equipo.nucleo_corto(i) } else { "" };
+                            ui.label(RichText::new(format!("CPU{i} {kind:<3}")).monospace().size(12.5).color(pal.sub));
                             ui.add(egui::ProgressBar::new(*c).desired_height(12.0).text(format!("{:.0}%", c * 100.0)));
                         });
                     }

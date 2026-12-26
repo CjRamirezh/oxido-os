@@ -12,7 +12,7 @@
 #                                        (monta /dev, /proc, /sys y su disco él solo)
 #   scripts/directo.sh foto <archivo>    captura lo que Óxido OS está mostrando
 #                                        (en un ensayo como init: CONTROL=raiz/control)
-#   scripts/directo.sh tocar X Y         un toque (píxeles del panel, 1200×1920)
+#   scripts/directo.sh tocar X Y         un toque (píxeles del panel; 1200×1920 en la SM-T510)
 #   scripts/directo.sh salir             termina antes de tiempo y vuelve a Android
 #   scripts/directo.sh registro          lo que escribió el programa
 #
@@ -89,10 +89,12 @@ im=Image.open(sys.argv[1]); im.resize((im.width//2, im.height//2)).save(sys.argv
     ;;
   tocar)
     # Un toque con el protocolo multitáctil del kernel, escrito directo en el panel.
-    X="$2"; Y="$3"; DEV="${TACTIL:-/dev/input/event1}"
-    # El panel informa en su propia escala (ver «info»); se convierte desde píxeles.
-    "${ADB[@]}" shell "MX=\$(cat $D/control/max_x 2>/dev/null || echo 1199); MY=\$(cat $D/control/max_y 2>/dev/null || echo 1919);
-      PX=\$(( $X * MX / 1199 )); PY=\$(( $Y * MY / 1919 ));
+    X="$2"; Y="$3"; DEV="${TACTIL:-$(perfil sin_android.tactil_de_pruebas /dev/input/event1)}"
+    # El tamaño del panel sale del perfil del equipo; el panel informa en su propia escala
+    # (ver «info») y se convierte desde píxeles.
+    ANCHO=$(( $(perfil pantalla.ancho) - 1 )); ALTO=$(( $(perfil pantalla.alto) - 1 ))
+    "${ADB[@]}" shell "MX=\$(cat $D/control/max_x 2>/dev/null || echo $ANCHO); MY=\$(cat $D/control/max_y 2>/dev/null || echo $ALTO);
+      PX=\$(( $X * MX / $ANCHO )); PY=\$(( $Y * MY / $ALTO ));
       sendevent $DEV 3 47 0; sendevent $DEV 3 57 4242; sendevent $DEV 3 53 \$PX; sendevent $DEV 3 54 \$PY; sendevent $DEV 1 330 1; sendevent $DEV 0 0 0;
       sleep 0.08;
       sendevent $DEV 3 47 0; sendevent $DEV 3 57 -1; sendevent $DEV 1 330 0; sendevent $DEV 0 0 0"

@@ -331,7 +331,8 @@ pub struct Pantalla {
 
 impl Pantalla {
     /// Abre la pantalla del kernel. Prueba la ruta de Android y la de Linux corriente.
-    pub fn abrir(ruta: Option<&str>) -> io::Result<Pantalla> {
+    /// `camino` es el que pide el perfil del equipo (`Auto` = decidir según el controlador).
+    pub fn abrir(ruta: Option<&str>, camino: crate::perfil::CaminoDePantalla) -> io::Result<Pantalla> {
         let rutas: Vec<&str> = match ruta {
             Some(r) => vec![r],
             None => vec!["/dev/graphics/fb0", "/dev/fb0"],
@@ -339,14 +340,23 @@ impl Pantalla {
         let mut ultimo = io::Error::new(io::ErrorKind::NotFound, "no hay pantalla del kernel (framebuffer)");
         for r in rutas {
             match OpenOptions::new().read(true).write(true).open(r) {
-                Ok(f) => return Self::con_archivo(f, r),
+                Ok(f) => return Self::con_archivo(f, r, camino),
                 Err(e) => ultimo = io::Error::new(e.kind(), format!("{r}: {e}")),
             }
         }
         Err(ultimo)
     }
 
-    fn con_archivo(archivo: File, ruta: &str) -> io::Result<Pantalla> {
+    /// ¿Maneja esta pantalla el controlador DECON de Samsung? (Lo dice el propio kernel.)
+    fn controlador_es_decon(ruta: &str) -> bool {
+        let nombre = Path::new(ruta).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        std::fs::read_link(format!("/sys/class/graphics/{nombre}/device/driver"))
+            .ok()
+            .and_then(|d| d.file_name().map(|n| n.to_string_lossy().to_lowercase()))
+            .is_some_and(|n| n.contains("decon"))
+    }
+
+    fn con_archivo(archivo: File, ruta: &str, camino: crate::perfil::CaminoDePantalla) -> io::Result<Pantalla> {
         let fd = archivo.as_raw_fd();
         let mut var = VarInfo::default();
         let mut fix: FixInfo = unsafe { std::mem::zeroed() };
@@ -368,14 +378,21 @@ impl Pantalla {
             var.xres, var.yres, var.xres_virtual, var.yres_virtual, var.bits_per_pixel, fix.line_length, fix.smem_len,
             var.red.offset, var.green.offset, var.blue.offset, var.transp.offset, var.transp.length
         ));
-        // En la tablet (hay asignador ION) se usa siempre el camino de Samsung, el mismo de
-        // Android: es el que está comprobado y no depende de si el kernel conserva o no la
-        // memoria del framebuffer. (Además, en este equipo el framebuffer clásico informa mal
-        // el orden de los colores: TWRP tiene que corregirlo a mano.) En un PC o emulador no
-        // hay ION y se usa el framebuffer clásico.
+        // En la SM-T510 se usa siempre el camino de Samsung (memoria ION entregada al controlador
+        // DECON), el mismo de Android: es el que está comprobado y no depende de si el kernel
+        // conserva o no la memoria del framebuffer. (Además, en ese equipo el framebuffer clásico
+        // informa mal el orden de los colores: TWRP tiene que corregirlo a mano.) Lo pide el
+        // perfil del equipo; si el perfil no dice (un equipo sin perfil), se mira qué controlador
+        // maneja la pantalla. En un PC o emulador se usa el framebuffer clásico.
+        use crate::perfil::CaminoDePantalla;
+        let quiere_decon = match camino {
+            CaminoDePantalla::Decon => true,
+            CaminoDePantalla::Framebuffer => false,
+            CaminoDePantalla::Auto => Self::controlador_es_decon(ruta),
+        };
         let mut decon = None;
         let mut error_decon = None;
-        if Path::new("/dev/ion").exists() && std::env::var_os("OXIDO_FB_CLASICO").is_none() {
+        if quiere_decon && Path::new("/dev/ion").exists() && std::env::var_os("OXIDO_FB_CLASICO").is_none() {
             // Con margen: si el chip leyera un poco más allá de la imagen, que no se salga de la memoria.
             match Self::abrir_decon((var.xres as usize * var.yres as usize * 4 + 256 * 1024).next_multiple_of(4096)) {
                 Ok(d) => {

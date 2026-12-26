@@ -62,6 +62,17 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
             }
         });
     }
+    // Qué equipo es este: Android dice su modelo y su nombre clave, y con eso se busca su perfil
+    // (equipos/). Si no hay perfil para él, se describe con lo que el propio equipo informa.
+    // `setprop debug.oxido.equipo <id>` impone uno, para probar.
+    let dice = |nombres: &[&str]| -> Vec<String> { nombres.iter().filter_map(|n| propiedad(n)).collect() };
+    let senas = dice(&["ro.product.vendor.model", "ro.product.vendor.device", "ro.product.model", "ro.product.device"]);
+    let nombre = dice(&["ro.product.vendor.manufacturer", "ro.product.vendor.model"]).join(" ");
+    let impuesto = propiedad("debug.oxido.equipo").and_then(|id| crate::perfil::por_id(&id).cloned());
+    let equipo = impuesto.unwrap_or_else(|| crate::perfil::de_android(&senas, &nombre));
+    logcat(&format!("equipo: {} (perfil «{}»)", equipo.linea_modelo(), equipo.id));
+    crate::perfil::fijar(equipo);
+
     let resultado = eframe::run_native(
         "Óxido OS",
         options,

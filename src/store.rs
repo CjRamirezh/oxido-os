@@ -8,8 +8,15 @@ use std::path::{Path, PathBuf};
 
 /// Tiempo que tarda una instalación (segundos): copiar y preparar la app.
 pub const INSTALL_SECS: f64 = 1.6;
-/// Almacenamiento interno de la SM-T510 (32 GB en la versión de 2 GB de RAM; 64 GB en la de 3 GB).
-pub const STORAGE_GB: f32 = 32.0;
+/// Almacenamiento interno del equipo, según su perfil (32 GB si no lo dice).
+pub fn storage_gb() -> f32 {
+    let gb = crate::perfil::actual().almacenamiento_gb;
+    if gb > 0.0 {
+        gb
+    } else {
+        32.0
+    }
+}
 /// Lo que ocupa el propio sistema (estimado).
 pub const SYSTEM_GB: f32 = 6.4;
 
@@ -394,8 +401,8 @@ impl OsApp {
         let docs_gb = self.docs_bytes() as f32 / (1u64 << 30) as f32;
         let used = SYSTEM_GB + apps_gb + docs_gb;
         card(ui, pal, |ui| {
-            ui.label(RichText::new(format!("{used:.1} GB usados de {STORAGE_GB:.0} GB")).size(26.0).strong().color(pal.text));
-            ui.label(RichText::new(format!("Quedan {:.1} GB libres", STORAGE_GB - used)).size(14.0).color(pal.sub));
+            ui.label(RichText::new(format!("{used:.1} GB usados de {:.0} GB", storage_gb())).size(26.0).strong().color(pal.text));
+            ui.label(RichText::new(format!("Quedan {:.1} GB libres", storage_gb() - used)).size(14.0).color(pal.sub));
             ui.add_space(8.0);
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
             let p = ui.painter();
@@ -403,7 +410,7 @@ impl OsApp {
             let parts = [(SYSTEM_GB, Color32::from_rgb(120, 130, 150)), (apps_gb, pal.accent), (docs_gb.max(0.02), Color32::from_rgb(90, 170, 255))];
             let mut x = r.left();
             for (gb, col) in parts {
-                let w = r.width() * gb / STORAGE_GB;
+                let w = r.width() * gb / storage_gb();
                 p.rect_filled(Rect::from_min_size(pos2(x, r.top()), vec2(w.max(3.0), r.height())), 4.0, col);
                 x += w;
             }
@@ -434,7 +441,7 @@ impl OsApp {
                 });
             });
         }
-        ui.label(RichText::new("Tamaños estimados para la tablet; la memoria total depende de tu versión (32 o 64 GB).").size(12.5).color(pal.sub));
+        ui.label(RichText::new("Tamaños estimados; el total es el que dice el perfil de este equipo.").size(12.5).color(pal.sub));
     }
 
     fn store_detail(&mut self, ui: &mut Ui, content: Rect, pal: Palette, id: AppId, now: f64) {

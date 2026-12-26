@@ -1,0 +1,12 @@
+{
+  "id": "generico",
+  "nombre": "Equipo sin perfil",
+  "fabricante": "",
+  "modelo": "",
+  "nombre_clave": "",
+  "procesador": { "nombre": "Procesador", "nucleos": [] },
+  "memoria": { "nominal": "", "mib": 0 },
+  "pantalla": { "ancho": 0, "alto": 0, "densidad": 0 },
+  "sin_android": { "pantalla": "auto", "particion_datos": "cache" },
+  "android": { "abi": "arm64-v8a" }
+}

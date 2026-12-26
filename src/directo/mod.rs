@@ -25,8 +25,10 @@ pub struct Opciones {
     /// Carpeta de control: ahí se piden capturas (`captura`) o la salida (`salir`) desde fuera.
     pub control: Option<PathBuf>,
     pub giro: Giro,
-    /// Densidad de la pantalla: 1,5 en la SM-T510.
-    pub densidad: f32,
+    /// Densidad de la pantalla (píxeles por punto). `None` = la del perfil del equipo.
+    pub densidad: Option<f32>,
+    /// Perfil de equipo pedido a mano (`equipos/<id>.json`). `None` = reconocer el equipo.
+    pub equipo: Option<String>,
     /// Salir solo después de estos segundos (red de seguridad en las pruebas).
     pub segundos: Option<f64>,
     /// Ruta del framebuffer; `None` = buscarlo.
@@ -39,8 +41,8 @@ pub struct Opciones {
     pub info: bool,
     /// Sin pantalla: dibujar en memoria y guardar un PNG (para revisar en el PC).
     pub png: Option<PathBuf>,
-    /// Tamaño en píxeles para `png` (por defecto el de la tablet en vertical, 1200×1920).
-    pub tamano: (usize, usize),
+    /// Tamaño en píxeles para `png`. `None` = el del panel del equipo, en vertical.
+    pub tamano: Option<(usize, usize)>,
     /// Con `png`: cuántos fotogramas correr para medir el rendimiento.
     pub medir: u32,
     /// Zona horaria (nombre IANA). `None` = la guardada en los datos, o la de Chile continental.
@@ -59,14 +61,15 @@ impl Default for Opciones {
             datos: PathBuf::from("oxido-datos"),
             control: None,
             giro: Giro::Normal,
-            densidad: 1.5,
+            densidad: None,
+            equipo: None,
             segundos: None,
             fb: None,
             abrir: None,
             prueba_pantalla: false,
             info: false,
             png: None,
-            tamano: (1200, 1920),
+            tamano: None,
             medir: 30,
             zona: None,
             inicio: false,
@@ -99,7 +102,15 @@ impl Opciones {
                     o.ensayo = Some(valor(&mut i)?.into());
                     o.inicio = true;
                 }
-                "--densidad" => o.densidad = valor(&mut i)?.parse().map_err(|_| "densidad no válida".to_string())?,
+                "--densidad" => o.densidad = Some(valor(&mut i)?.parse().map_err(|_| "densidad no válida".to_string())?),
+                "--equipo" => {
+                    let v = valor(&mut i)?;
+                    if crate::perfil::por_id(&v).is_none() {
+                        let hay: Vec<&str> = crate::perfil::todos().iter().map(|p| p.id.as_str()).collect();
+                        return Err(format!("no hay perfil para el equipo '{v}' (hay: {})", hay.join(", ")));
+                    }
+                    o.equipo = Some(v);
+                }
                 "--segundos" => o.segundos = Some(valor(&mut i)?.parse().map_err(|_| "segundos no válidos".to_string())?),
                 "--fb" => o.fb = Some(valor(&mut i)?),
                 "--abrir" => {
@@ -114,14 +125,14 @@ impl Opciones {
                 "--tamano" => {
                     let v = valor(&mut i)?;
                     let par = v.split_once('x').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)));
-                    o.tamano = par.filter(|(a, b)| *a >= 100 && *b >= 100).ok_or_else(|| format!("tamaño no válido: {v} (ej. 1920x1200)"))?;
+                    o.tamano = Some(par.filter(|(a, b)| *a >= 100 && *b >= 100).ok_or_else(|| format!("tamaño no válido: {v} (ej. 1920x1200)"))?);
                 }
                 "--ayuda" | "-h" | "--help" => return Err(AYUDA.to_string()),
                 otro => return Err(format!("opción desconocida: {otro}\n\n{AYUDA}")),
             }
             i += 1;
         }
-        if !(0.5..=4.0).contains(&o.densidad) {
+        if o.densidad.is_some_and(|d| !(0.5..=4.0).contains(&d)) {
             return Err("la densidad debe estar entre 0,5 y 4".into());
         }
         Ok(o)
@@ -133,7 +144,8 @@ pub const AYUDA: &str = "Óxido OS directo sobre el kernel Linux (sin Android)
   --datos <carpeta>     dónde guardar los datos del sistema
   --control <carpeta>   carpeta para pedir capturas (archivo «captura») o salir («salir»)
   --giro <0|90|180|270> orientación de lo dibujado respecto del panel
-  --densidad <n>        píxeles por punto (1.5 en la SM-T510)
+  --densidad <n>        píxeles por punto (por defecto, la del perfil del equipo)
+  --equipo <id>         usar ese perfil de equipo en vez de reconocerlo (ver equipos/)
   --segundos <n>        salir solo tras n segundos
   --abrir <app>         abrir una app al empezar
   --fb <ruta>           framebuffer a usar (por defecto lo busca)
@@ -146,7 +158,7 @@ pub const AYUDA: &str = "Óxido OS directo sobre el kernel Linux (sin Android)
                         ensayar lo anterior bajo Android: se encierra en esa carpeta vacía, con
                         montajes propios que no se ven desde fuera (las demás rutas son relativas a ella)
   --png <archivo>       sin pantalla: dibujar en memoria y guardar la imagen
-  --tamano <AxB>        tamaño en píxeles para --png (por defecto 1200x1920)
+  --tamano <AxB>        tamaño en píxeles para --png (por defecto, el panel del equipo)
   --medir <n>           con --png: correr n fotogramas y decir cuánto tarda cada etapa
 
 Para salir en la tablet: mantén Volumen+ y Volumen− a la vez dos segundos.";
@@ -403,15 +415,19 @@ pub fn principal(mut o: Opciones) -> i32 {
     }
     if o.inicio {
         // Primer programa del sistema: montar lo básico antes que nada.
-        o.datos = inicio::preparar_sistema();
+        inicio::montar_lo_basico();
         // Ajustes que vienen por la línea de órdenes del kernel (los usa el emulador).
         for (nombre, valor) in inicio::opciones_del_kernel() {
             match nombre.as_str() {
                 "densidad" => {
                     if let Some(d) = valor.parse().ok().filter(|d| (0.5..=4.0).contains(d)) {
-                        o.densidad = d;
+                        o.densidad = Some(d);
                     }
                 }
+                "equipo" => match crate::perfil::por_id(&valor) {
+                    Some(_) => o.equipo = Some(valor),
+                    None => registrar(&format!("no hay perfil para el equipo «{valor}»: se reconoce solo")),
+                },
                 "giro" => {
                     if let Some(g) = Giro::desde(&valor) {
                         o.giro = g;
@@ -433,15 +449,28 @@ pub fn principal(mut o: Opciones) -> i32 {
             }));
         }
     }
+    // Qué equipo es este. Sin pantalla (solo dibujar un PNG en el PC) no hay nada que
+    // reconocer: se usa el pedido o el de referencia.
+    let pedido = o.equipo.as_deref().and_then(crate::perfil::por_pedido).or_else(crate::perfil::pedido);
+    let mut equipo = match pedido {
+        Some(p) => p,
+        None if o.png.is_some() => crate::perfil::de_referencia().clone(),
+        None => crate::perfil::del_kernel(),
+    };
+    if o.inicio {
+        // El disco de datos es la partición que diga el perfil del equipo.
+        o.datos = inicio::montar_datos(&equipo.sin_android.particion_datos);
+    }
     elegir_zona(&o);
     if let Some(ruta) = &o.png {
+        crate::perfil::fijar(equipo);
         return solo_png(&o, ruta);
     }
     // Al arrancar como init, el kernel puede tardar un momento en tener lista la pantalla.
     let intentos = if o.inicio { 100 } else { 1 };
     let mut pantalla = None;
     for i in 0..intentos {
-        match Pantalla::abrir(o.fb.as_deref()) {
+        match Pantalla::abrir(o.fb.as_deref(), equipo.camino_de_pantalla()) {
             Ok(p) => {
                 pantalla = Some(p);
                 break;
@@ -457,12 +486,29 @@ pub fn principal(mut o: Opciones) -> i32 {
         return 2;
     };
     registrar(&format!("pantalla: {} · camino: {}", pantalla.descripcion(), pantalla.camino()));
+    // Un equipo sin perfil no dice cómo es su panel: se anota el que resultó tener.
+    equipo.completar_panel(pantalla.ancho as u32, pantalla.alto as u32);
+    let densidad = o.densidad.unwrap_or_else(|| equipo.densidad());
+    registrar(&format!(
+        "equipo: {} (perfil «{}») · {} · densidad {densidad}",
+        equipo.linea_modelo(),
+        equipo.id,
+        equipo.linea_procesador()
+    ));
+    if !crate::perfil::fijar(equipo) {
+        registrar("el perfil del equipo ya estaba fijado: se usa ese");
+    }
     let mut entradas = tactil::abrir_todos();
     let mut entradas_vistas = tactil::cuantos_hay();
     let mut revisar_entradas = Instant::now();
     let mut reencendidos = 0;
     for d in &entradas {
-        if d.tactil && d.encender(true) {
+        if o.info {
+            // Solo mirar: no se cambia nada en el equipo.
+            if d.tactil && d.encendido() == Some(false) {
+                registrar(&format!("{} está apagado (bajo consumo): al correr de verdad se enciende", d.nombre));
+            }
+        } else if d.tactil && d.encender(true) {
             registrar(&format!("{} estaba apagado (bajo consumo): encendido", d.nombre));
         }
         registrar(&format!("entrada: {}", d.descripcion()));
@@ -507,8 +553,8 @@ pub fn principal(mut o: Opciones) -> i32 {
         os.open_app(id);
     }
 
-    let mut motor = Motor::nuevo(lw, lh, o.densidad);
-    let mut traductor = Traductor::nuevo((pantalla.ancho as f32, pantalla.alto as f32), giro, o.densidad);
+    let mut motor = Motor::nuevo(lw, lh, densidad);
+    let mut traductor = Traductor::nuevo((pantalla.ancho as f32, pantalla.alto as f32), giro, densidad);
     let mut primero = true;
     let inicio = Instant::now();
     let mut dormida = false;
@@ -749,7 +795,11 @@ fn solo_png(o: &Opciones, ruta: &Path) -> i32 {
     if let Some(id) = o.abrir {
         os.open_app(id);
     }
-    let mut motor = Motor::nuevo(o.tamano.0, o.tamano.1, o.densidad);
+    // El tamaño del panel del equipo, en vertical; si su perfil no lo dice, el del equipo de referencia.
+    let equipo = crate::perfil::actual();
+    let con_panel = if equipo.pantalla.ancho > 0 && equipo.pantalla.alto > 0 { equipo } else { crate::perfil::de_referencia() };
+    let tamano = o.tamano.unwrap_or((con_panel.pantalla.ancho as usize, con_panel.pantalla.alto as usize));
+    let mut motor = Motor::nuevo(tamano.0, tamano.1, o.densidad.unwrap_or_else(|| con_panel.densidad()));
     let n = o.medir.max(1);
     // Los primeros fotogramas preparan letras y texturas: no cuentan para la medida.
     for i in 0..5 {

@@ -628,7 +628,7 @@ fn sin_equipo_real_la_bateria_es_simulada() {
     h.run_steps(200);
     assert!(h.state().battery < antes, "la batería simulada baja con el tiempo");
     assert!(!h.state().equipo.es_real());
-    assert_eq!(h.state().mem_total(), plataforma::MEMORIA_TABLET_MIB);
+    assert_eq!(h.state().mem_total(), crate::perfil::actual().memoria.mib);
 }
 
 #[test]

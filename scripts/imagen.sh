@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# La imagen de arranque de Óxido OS para la partición de recuperación de la SM-T510.
+# La imagen de arranque de Óxido OS para la partición de recuperación del equipo
+# (por defecto la SM-T510; otro equipo con su perfil en equipos/: EQUIPO=mi-equipo).
 #
 #   scripts/imagen.sh construir    compila (optimizado) y arma dist/oxido-recuperacion.img
 #   scripts/imagen.sh instalar     ESCRIBE la imagen en la partición de recuperación de la tablet
@@ -14,10 +15,16 @@
 # también, pero deja guardada la orden: con una imagen que no arranca, la tablet queda en ciclo.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/comun.sh
 ADB=(adb ${SERIE:+-s "$SERIE"})
 IMAGEN=dist/oxido-recuperacion.img
 RESPALDO=respaldo/recovery.img
-PARTICION=/dev/block/by-name/recovery
+# Lo propio del equipo sale de su perfil. Sin el bloque «arranque» no se escribe nada.
+NOMBRE_PARTICION="$(perfil arranque.particion)"
+PARTICION="/dev/block/by-name/$NOMBRE_PARTICION"
+DISCO_MAX="$(perfil arranque.disco_de_inicio_max 0)"
+CABECERA="$(perfil arranque.cabecera)"
+EQUIPO_NOMBRE="$(perfil modelo)"
 
 suma_local() { sha256sum "$1" | cut -d' ' -f1; }
 # La partición es más grande que la imagen: se compara solo el tramo que la imagen ocupa.
@@ -26,11 +33,20 @@ suma_tablet() { "${ADB[@]}" shell -n "head -c $1 $PARTICION | sha256sum" | cut -
 comprobar_tablet() {
   "${ADB[@]}" get-state >/dev/null 2>&1 || { echo "No veo la tablet por adb." >&2; exit 1; }
   [ "$("${ADB[@]}" shell -n id -u | tr -d '\r')" = 0 ] || { echo "Hace falta root: adb root" >&2; exit 1; }
-  # Sirve desde Android (con root) y desde TWRP, que la llama por su nombre de fábrica.
+  # El equipo conectado tiene que ser el del perfil: se compara lo que dice de sí mismo con
+  # las señas del perfil. Sirve desde Android (con root) y desde TWRP, que lo llama por su
+  # nombre de fábrica.
   local modelo equipo
   modelo="$("${ADB[@]}" shell -n getprop ro.product.vendor.model | tr -d '\r')"
   equipo="$("${ADB[@]}" shell -n getprop ro.product.device | tr -d '\r')"
-  [ "$modelo" = "SM-T510" ] || [ "$equipo" = "gta3xlwifi" ] || { echo "Esto es solo para la SM-T510 (conectada: $modelo $equipo)." >&2; exit 1; }
+  local senas dice calza=no
+  senas="$(perfil deteccion.modelos ''; perfil deteccion.nombres_clave '')"
+  for dice in "$modelo" "$equipo"; do
+    [ -n "$dice" ] && grep -q -x -F -- "$dice" <<<"$senas" && calza=si
+  done
+  if [ "$calza" != si ]; then
+    echo "Esto es para el equipo «$EQUIPO» ($EQUIPO_NOMBRE) y el conectado dice ser: $modelo $equipo." >&2; exit 1
+  fi
 }
 
 escribir() {  # escribir <archivo local>
@@ -49,7 +65,7 @@ case "${1:-}" in
   construir)
     [ -f "$RESPALDO" ] || { echo "Falta $RESPALDO (el respaldo de la recuperación; de ahí sale el kernel)." >&2; exit 1; }
     scripts/directo.sh compilar
-    python3 scripts/imagen.py "$RESPALDO" dist/oxido-directo "$IMAGEN"
+    python3 scripts/imagen.py --cabecera "$CABECERA" --disco-max "$DISCO_MAX" "$RESPALDO" dist/oxido-directo "$IMAGEN"
     ;;
   instalar)
     [ -f "$IMAGEN" ] || { echo "Falta $IMAGEN: scripts/imagen.sh construir" >&2; exit 1; }
@@ -82,7 +98,7 @@ case "${1:-}" in
     [ -n "$HEIMDALL" ] || HEIMDALL="$HOME/Android/heimdall/raiz/usr/bin/heimdall"
     [ -x "$HEIMDALL" ] || { echo "Falta Heimdall (paquete heimdall-flash)." >&2; exit 1; }
     "$HEIMDALL" detect || { echo "No veo la tablet en modo descarga." >&2; exit 1; }
-    "$HEIMDALL" flash --RECOVERY "$RESPALDO"
+    "$HEIMDALL" flash "--$(echo "$NOMBRE_PARTICION" | tr 'a-z' 'A-Z')" "$RESPALDO"
     echo "Listo: la tablet reinicia en TWRP; ahí, Reboot › System."
     ;;
   estado)

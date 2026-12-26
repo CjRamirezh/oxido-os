@@ -5,7 +5,11 @@ La imagen lleva el mismo kernel que ya usa la tablet (se saca del respaldo de su
 de recuperación) y, como único contenido del disco de inicio, el programa de Óxido OS con
 el nombre /init: lo primero y lo único que el kernel pone a correr.
 
-    scripts/imagen.py <respaldo/recovery.img> <dist/oxido-directo> <dist/oxido-recuperacion.img>
+    scripts/imagen.py [--cabecera N] [--disco-max BYTES] <respaldo/recovery.img> <dist/oxido-directo> <dist/oxido-recuperacion.img>
+
+--cabecera y --disco-max vienen del perfil del equipo (equipos/): la versión de cabecera que
+se espera encontrar en el respaldo y el disco de inicio más grande que su cargador acepta.
+Sin --disco-max, el tope es el tamaño del disco de inicio del propio respaldo.
 
 No escribe nada en la tablet: solo arma el archivo.
 """
@@ -156,17 +160,31 @@ def main():
         open(sys.argv[3], "wb").write(datos)
         print(f"{sys.argv[3]}: {len(datos)} bytes")
         return
-    if len(sys.argv) != 4:
+    args = sys.argv[1:]
+    cabecera_esperada, disco_max = None, 0
+    while args and args[0] in ("--cabecera", "--disco-max"):
+        if len(args) < 2:
+            raise SystemExit(__doc__)
+        if args[0] == "--cabecera":
+            cabecera_esperada = int(args[1])
+        else:
+            disco_max = int(args[1])
+        args = args[2:]
+    if len(args) != 3:
         raise SystemExit(__doc__)
-    respaldo = open(sys.argv[1], "rb").read()
-    programa = open(sys.argv[2], "rb").read()
+    respaldo = open(args[0], "rb").read()
+    programa = open(args[1], "rb").read()
+    salida = args[2]
+    version = struct.unpack("<I", respaldo[40:44])[0] if respaldo[:8] == b"ANDROID!" else None
+    if cabecera_esperada is not None and version != cabecera_esperada:
+        raise SystemExit(f"el respaldo trae una cabecera versión {version} y el perfil del equipo dice {cabecera_esperada}: ¿es el respaldo de este equipo?")
     if programa[:4] != b"\x7fELF" or programa[18:20] != b"\xb7\x00":
         raise SystemExit("el programa no es un ejecutable de 64 bits para ARM (aarch64)")
     imagen, ramdisk_n = armar(respaldo, programa)
     particion = len(respaldo)
-    # El único tamaño de disco de inicio que se sabe que este cargador acepta es el de la
-    # recuperación original (15,2 MB arranca; 19,2 MB no): no pasarse de ahí.
-    probado = len(leer_imagen(respaldo)["ramdisk"])
+    # El disco de inicio más grande que se sabe que el cargador acepta lo dice el perfil del
+    # equipo; si no, es el de la recuperación original. En la SM-T510: 15,2 MB arranca; 19,2 MB no.
+    probado = disco_max or len(leer_imagen(respaldo)["ramdisk"])
     if ramdisk_n > probado:
         raise SystemExit(
             f"el disco de inicio pesa {ramdisk_n} bytes y el más grande que se sabe que arranca pesa {probado}: "
@@ -178,8 +196,8 @@ def main():
     de_vuelta, original = leer_imagen(imagen), leer_imagen(respaldo)
     assert de_vuelta["kernel"] == original["kernel"] and de_vuelta["dtbo"] == original["dtbo"]
     assert lzma.decompress(de_vuelta["ramdisk"]).count(programa) == 1
-    open(sys.argv[3], "wb").write(imagen)
-    print(f"{sys.argv[3]}: {len(imagen)} bytes (disco de inicio {ramdisk_n} bytes; quedan {particion - len(imagen)} libres en la partición)")
+    open(salida, "wb").write(imagen)
+    print(f"{salida}: {len(imagen)} bytes (disco de inicio {ramdisk_n} bytes; quedan {particion - len(imagen)} libres en la partición)")
     print("sha256:", hashlib.sha256(imagen).hexdigest())
 
 

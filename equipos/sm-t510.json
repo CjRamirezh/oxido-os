@@ -1,0 +1,40 @@
+{
+  "id": "sm-t510",
+  "nombre": "Galaxy Tab A 10.1 (2019)",
+  "nombre_corto": "Galaxy Tab A 10.1",
+  "fabricante": "Samsung",
+  "modelo": "SM-T510",
+  "variante": "solo Wi-Fi",
+  "nombre_clave": "gta3xlwifi",
+  "procesador": {
+    "nombre": "Exynos 7904",
+    "nucleos": [
+      { "cantidad": 6, "nombre": "Cortex-A53", "ghz": 1.6 },
+      { "cantidad": 2, "nombre": "Cortex-A73", "ghz": 1.8 }
+    ]
+  },
+  "graficos": "Mali-G71 MP2",
+  "memoria": { "nominal": "2 GB", "mib": 1909 },
+  "almacenamiento_gb": 32,
+  "pantalla": { "ancho": 1200, "alto": 1920, "pulgadas": 10.1, "ppp": 224, "densidad": 1.5, "tipo": "TFT" },
+  "bateria_mah": 6150,
+  "kernel": "Linux 4.4",
+  "estado": "Bootloader desbloqueado · LineageOS 21 (32 bits)",
+  "deteccion": {
+    "modelos": ["SM-T510"],
+    "nombres_clave": ["gta3xlwifi"],
+    "contiene": ["GTA3XLWIFI"]
+  },
+  "sin_android": {
+    "pantalla": "decon",
+    "particion_datos": "cache",
+    "tactil_de_pruebas": "/dev/input/event1"
+  },
+  "android": { "abi": "armeabi-v7a" },
+  "arranque": {
+    "particion": "recovery",
+    "cabecera": 1,
+    "disco_de_inicio_max": 15176590,
+    "entrar": "Encendido + Volumen arriba, con el cable USB conectado al PC"
+  }
+}

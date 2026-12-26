@@ -301,7 +301,7 @@ fn opciones_de_la_linea_de_ordenes() {
     assert!(Opciones::de_argumentos(&a("--abrir nada")).is_err());
     assert!(Opciones::de_argumentos(&a("--no-existe")).is_err());
     assert!(Opciones::de_argumentos(&a("--datos")).is_err(), "falta el valor");
-    assert_eq!(Opciones::de_argumentos(&a("--tamano 1920x1200 --png x.png")).unwrap().tamano, (1920, 1200));
+    assert_eq!(Opciones::de_argumentos(&a("--tamano 1920x1200 --png x.png")).unwrap().tamano, Some((1920, 1200)));
 }
 
 #[test]

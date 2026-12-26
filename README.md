@@ -1,7 +1,9 @@
 # Óxido OS
 
-Un sistema operativo de escritorio escrito en Rust para la Samsung Galaxy Tab A 10.1 (2019),
-modelo SM-T510. El mismo código corre de cuatro maneras:
+Un sistema operativo de escritorio escrito en Rust. Nació para la Samsung Galaxy Tab A 10.1
+(2019), modelo SM-T510, que es su equipo de referencia y el único donde está probado de punta
+a punta; lo propio de cada equipo vive en su perfil (ver «Otros equipos»). El mismo código
+corre de cuatro maneras:
 
 | Dónde | Qué es | Cómo |
 |---|---|---|
@@ -11,7 +13,7 @@ modelo SM-T510. El mismo código corre de cuatro maneras:
 | Emulador o tablet, como `/init` | Primer y único programa del sistema | `scripts/emulador.sh correr` · `scripts/imagen.sh` |
 
 Las apps (Ajustes, Notas, Terminal, Dibujo, Calculadora, Archivos, Monitor, Guía tablet,
-PDFCraft, Música y Gestor de apps) son las mismas en los cuatro casos.
+Música, Gestor de apps y, si está su código, PDFCraft) son las mismas en los cuatro casos.
 
 ## Qué se ha comprobado y qué no
 
@@ -63,6 +65,36 @@ Quien tenga el código de PDFCraft lo deja (carpeta o enlace) en `externos/pdfcr
 
 Son dos manifiestos sobre las mismas fuentes porque Cargo exige que una dependencia local exista
 aunque sea opcional. Una prueba avisa si dejan de coincidir en todo lo que no es PDFCraft.
+
+## Otros equipos
+
+Lo que Óxido OS sabe de un equipo y no puede medir está en un archivo por equipo, en
+`equipos/` (cómo se llama, su panel, qué camino de pantalla usar sin Android, dónde guardar,
+cómo es su imagen de arranque). El programa y los scripts leen los mismos archivos;
+`equipos/README.md` explica cada campo y cómo agregar un equipo.
+
+- **El programa reconoce el equipo solo**, por cómo se presenta ante Android o ante el kernel.
+  Se le puede imponer uno: `--equipo <id>`, la variable `OXIDO_EQUIPO` o, al arrancar sin
+  Android, `oxido.equipo=<id>` en la línea de órdenes del kernel.
+- **Un equipo sin perfil funciona igual.** Se describe con lo que él mismo informa (nombre,
+  procesador, núcleos, memoria, tamaño del panel) y elige la densidad según el panel. Así
+  arranca el emulador, que no tiene perfil.
+- **Los scripts** trabajan para el equipo de `EQUIPO` (por defecto, `sm-t510`):
+  `EQUIPO=mi-equipo scripts/android.sh`.
+
+Qué esperar en un equipo que no sea la SM-T510:
+
+| Camino | Qué hace falta |
+|---|---|
+| Simulador en el PC | Nada. `cargo run -- --equipo <id>` simula otro equipo. |
+| App de Android | Android 8 o posterior. Sin root. La arquitectura sale del perfil (o `ABI=arm64-v8a`). |
+| Sin Android | Root, y que el kernel ofrezca un framebuffer clásico o el controlador DECON de Samsung. Los equipos que solo ofrecen DRM/KMS todavía no están cubiertos. |
+| Arranque solo | Además: cargador de arranque desbloqueado, un respaldo de su partición y su bloque `arranque` en el perfil. Hoy solo se arman imágenes con cabecera versión 1. |
+
+Sin Android y arrancando solo, cada equipo es un caso: fuera de la SM-T510 nada de eso está
+probado. El orden que sirvió aquí, de menor a mayor riesgo: `scripts/directo.sh info` (solo
+mira), `--prueba-pantalla` (barras de colores), el ensayo como primer programa, y recién
+entonces escribir una imagen.
 
 ## En el PC
 
@@ -149,12 +181,15 @@ El respaldo de las particiones de arranque está en `respaldo/` (no va en git), 
 src/lib.rs          el sistema: arranque, bloqueo, escritorio, barras, panel rápido
 src/apps.rs …       las apps (pdfapp.rs, music.rs, store.rs, shell.rs, keyboard.rs, guide.rs)
 src/memoria.rs      lo que el sistema recuerda entre encendidos (estado.json)
+src/perfil.rs       el perfil del equipo: lee equipos/*.json y reconoce en cuál corre
 src/plataforma/     el equipo real: batería, memoria, brillo, apps de Android (por JNI)
 src/raster.rs       dibujante por software: triángulos de egui → píxeles, por baldosas
 src/directo/        sin Android: pantalla (ION + DECON de Samsung, o framebuffer), táctil
                     (evdev), bucle principal e inicio.rs (ser el /init del sistema)
 android/            el manifiesto y la única clase Java (oculta las barras, responde a Rust)
+equipos/            un archivo por equipo (los leen el programa y los scripts)
 scripts/            compilar, empaquetar, probar en la tablet, emulador e imagen
+con-pdfcraft/       el segundo manifiesto: las mismas fuentes, más PDFCraft
 ```
 
 Tres cosas de esta tablet que costó descubrir y conviene saber:

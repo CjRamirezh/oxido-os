@@ -85,9 +85,16 @@ pub fn registrar_fallos() {
     }));
 }
 
-/// Memoria de la SM-T510 de la persona, en MiB (la versión de 32 GB trae 2 GB de RAM;
-/// el kernel deja 1909 MiB utilizables). El simulador usa este valor.
-pub const MEMORIA_TABLET_MIB: u32 = 1909;
+/// La versión del kernel en que corre el programa («Linux 4.4.177»); si no se puede leer,
+/// la que anota el perfil del equipo.
+pub fn version_del_kernel() -> String {
+    let leida = std::fs::read_to_string("/proc/sys/kernel/osrelease").ok().and_then(|t| {
+        let numeros: String = t.trim().chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+        (!numeros.is_empty()).then(|| format!("Linux {}", numeros.trim_end_matches('.')))
+    });
+    let del_perfil = &crate::perfil::actual().kernel;
+    leida.unwrap_or_else(|| if del_perfil.is_empty() { "Linux".to_string() } else { del_perfil.clone() })
+}
 
 /// Lo que el equipo real informa en un momento dado. `None` = no se sabe (se simula).
 #[derive(Clone, Debug, Default, PartialEq)]

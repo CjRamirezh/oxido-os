@@ -4,8 +4,9 @@
 #   scripts/android.sh            compila y deja dist/oxido-os.apk
 #   scripts/android.sh instalar   además lo instala y lo abre en la tablet conectada por adb
 #
-# La SM-T510 con LineageOS usa un sistema de 32 bits (armeabi-v7a), por eso el
-# objetivo por defecto es armv7. Para un emulador de PC: ABI=x86_64 scripts/android.sh
+# La arquitectura sale del perfil del equipo (equipos/): la SM-T510 con LineageOS usa un
+# sistema de 32 bits (armeabi-v7a). Otro equipo: EQUIPO=mi-equipo scripts/android.sh
+# A mano, por ejemplo para un emulador de PC: ABI=x86_64 scripts/android.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . scripts/comun.sh
@@ -15,7 +16,7 @@ NDK="${ANDROID_NDK_HOME:-$(ls -d "$SDK"/ndk/* | sort -V | tail -1)}"
 BT="$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)"
 PLATFORM="$(ls -d "$SDK"/platforms/android-* | sort -V | tail -1)/android.jar"
 API=26
-ABI="${ABI:-armeabi-v7a}"
+ABI="${ABI:-$(perfil android.abi)}"
 case "$ABI" in
   armeabi-v7a) TRIPLE=armv7-linux-androideabi; CLANG=armv7a-linux-androideabi$API-clang ;;
   arm64-v8a)   TRIPLE=aarch64-linux-android;   CLANG=aarch64-linux-android$API-clang ;;

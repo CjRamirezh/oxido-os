@@ -23,11 +23,17 @@ impl Vfs {
         ] {
             v.nodes.insert(d.to_string(), None);
         }
+        // Lo que estos archivos dicen del equipo sale de su perfil (equipos/).
+        let equipo = crate::perfil::actual();
+        let (largo, corto) = equipo.lados();
+        let leeme = format!(
+            "Bienvenido a Oxido OS.\n\nEste es el simulador de tu sistema operativo escrito en Rust\npara la {}.\n\nAbre la app 'Guia tablet' para ver los pasos para llevarlo\na la tablet real.",
+            equipo.presentacion()
+        );
+        let dispositivo = equipo.texto_dispositivo();
+        let pantalla = format!("framebuffer simple {largo}x{corto} 32bpp (estado: listo)");
         let files = [
-            (
-                "/home/usuario/LEEME.txt",
-                "Bienvenido a Oxido OS.\n\nEste es el simulador de tu sistema operativo escrito en Rust\npara la Samsung Galaxy Tab A 10.1 (2019), modelo SM-T510.\n\nAbre la app 'Guia tablet' para ver los pasos para llevarlo\na la tablet real.",
-            ),
+            ("/home/usuario/LEEME.txt", leeme.as_str()),
             (
                 "/home/usuario/Documentos/ideas.txt",
                 "- Pantalla de bloqueo con reloj\n- Escritorio con iconos\n- Terminal propia\n- App de dibujo para el lapiz o el dedo",
@@ -37,11 +43,8 @@ impl Vfs {
                 "1. Activar desbloqueo OEM\n2. Instalar Heimdall\n3. Compilar el kernel para aarch64",
             ),
             ("/sistema/version", "Oxido OS 0.1 (simulador)\nkernel oxido 0.1.0 aarch64"),
-            (
-                "/sistema/dispositivo",
-                "modelo=SM-T510\nnombre_clave=gta3xlwifi\nsoc=Exynos 7904\ncpu=2x Cortex-A73 1.8GHz + 6x Cortex-A53 1.6GHz\ngpu=Mali-G71 MP2\npantalla=1920x1200 10.1\"\nbateria=6150 mAh",
-            ),
-            ("/sistema/drivers/pantalla.drv", "framebuffer simple 1920x1200 32bpp (estado: listo)"),
+            ("/sistema/dispositivo", dispositivo.as_str()),
+            ("/sistema/drivers/pantalla.drv", pantalla.as_str()),
             ("/sistema/drivers/tactil.drv", "panel tactil capacitivo (estado: simulado)"),
             ("/sistema/drivers/wifi.drv", "wlan0 2.4/5 GHz (estado: simulado)"),
             (
@@ -208,7 +211,7 @@ impl Terminal {
         } else {
             self.cwd.clone()
         };
-        format!("usuario@sm-t510:{shown}$")
+        format!("usuario@{}:{shown}$", crate::perfil::actual().id)
     }
 
     pub fn run(&mut self, fs: &mut Vfs, info: &SysInfo) -> TermAction {
@@ -332,16 +335,19 @@ impl Terminal {
                     }
                 }
             },
-            "uname" => out.push("Oxido 0.1.0 sm-t510 aarch64 (Exynos 7904)".into()),
+            "uname" => {
+                let equipo = crate::perfil::actual();
+                out.push(format!("Oxido 0.1.0 {} aarch64 ({})", equipo.id, equipo.procesador.nombre));
+            }
             "info" | "neofetch" => {
                 for l in [
-                    "   ___     usuario@sm-t510".to_string(),
+                    format!("   ___     usuario@{}", crate::perfil::actual().id),
                     "  / _ \\    ---------------".to_string(),
                     " | (_) |   SO: Oxido OS 0.1 (simulador)".to_string(),
-                    "  \\___/    Equipo: Galaxy Tab A 10.1 (2019) SM-T510".to_string(),
-                    "           CPU: Exynos 7904 (2x A73 + 6x A53)".to_string(),
-                    "           GPU: Mali-G71 MP2".to_string(),
-                    "           Pantalla: 1920x1200".to_string(),
+                    format!("  \\___/    Equipo: {}", crate::perfil::actual().nombre_y_modelo()),
+                    format!("           CPU: {}", crate::perfil::actual().cpu_corta()),
+                    format!("           GPU: {}", if crate::perfil::actual().graficos.is_empty() { "sin datos" } else { crate::perfil::actual().graficos.as_str() }),
+                    format!("           Pantalla: {}x{}", crate::perfil::actual().lados().0, crate::perfil::actual().lados().1),
                     format!("           Encendido: {}", fmt_uptime(info.uptime_s)),
                     format!("           Memoria: {} MiB / {} MiB", info.mem_used_mb, info.mem_total_mb),
                     format!("           Bateria: {:.0}%", info.battery),

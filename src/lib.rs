@@ -1,13 +1,15 @@
-//! Óxido OS — escritorio de un sistema operativo en Rust pensado para la
-//! Samsung Galaxy Tab A 10.1 (2019), SM-T510.
+//! Óxido OS — escritorio de un sistema operativo en Rust. Nació para la Samsung Galaxy
+//! Tab A 10.1 (2019), SM-T510, que es su equipo de referencia; lo propio de cada equipo
+//! vive en su perfil (`equipos/`, `src/perfil.rs`).
 //!
 //! El mismo código se usa de tres maneras:
 //! - en el PC, como simulador en una ventana (`cargo run`);
-//! - en la tablet, como app de Android/LineageOS (`scripts/android.sh`);
-//! - en la tablet sin Android, dibujando directo en la pantalla (`src/directo`).
+//! - en el equipo, como app de Android/LineageOS (`scripts/android.sh`);
+//! - en el equipo sin Android, dibujando directo en la pantalla (`src/directo`).
 //!
-//! La pantalla de la tablet mide 1920×1200 px a densidad 1,5 = 1280×800 puntos.
+//! La pantalla de la tablet de referencia mide 1920×1200 px a densidad 1,5 = 1280×800 puntos.
 
+pub mod perfil;
 pub mod plataforma;
 pub mod raster;
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -29,6 +31,8 @@ mod shell;
 mod store;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_perfil;
 #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
 mod tests_directo;
 
@@ -434,7 +438,9 @@ impl OsApp {
 
     /// Memoria total del equipo en MiB: la real, o la de la tablet en el simulador.
     pub fn mem_total(&self) -> u32 {
-        self.equipo.lectura.mem_total_mib.unwrap_or(plataforma::MEMORIA_TABLET_MIB)
+        // La medida en el equipo real; si no, la del perfil; y si el perfil no la dice, la del equipo de referencia.
+        let del_perfil = Some(perfil::actual().memoria.mib).filter(|m| *m > 0);
+        self.equipo.lectura.mem_total_mib.or(del_perfil).unwrap_or(perfil::de_referencia().memoria.mib)
     }
 
     pub fn mem_used(&self) -> u32 {
@@ -918,7 +924,7 @@ impl OsApp {
         p.text(
             c + vec2(0.0, 138.0),
             Align2::CENTER_CENTER,
-            "para Galaxy Tab A 10.1 · SM-T510",
+            format!("para {}", perfil::actual().linea_breve()),
             FontId::proportional(16.0),
             Color32::from_gray(150),
         );
@@ -930,9 +936,9 @@ impl OsApp {
 
         let log = [
             "[0.000] oxido 0.2.0 — hola desde Rust",
-            "[0.012] CPU0-5: Cortex-A53 @ 1.6 GHz · CPU6-7: Cortex-A73 @ 1.8 GHz",
+            &format!("[0.012] {}", perfil::actual().linea_nucleos_del_arranque()),
             &format!("[0.031] memoria: {} MiB detectados", self.mem_total()),
-            "[0.140] pantalla: panel de 1200x1920, 32 bits por punto",
+            &format!("[0.140] pantalla: panel de {}x{}, 32 bits por punto", perfil::actual().pantalla.ancho, perfil::actual().pantalla.alto),
             "[0.402] táctil: panel capacitivo listo",
             "[0.760] almacenamiento: eMMC montado en /",
             "[1.120] wlan0: interfaz Wi-Fi lista",
@@ -1555,10 +1561,30 @@ pub fn desktop_main() -> eframe::Result<()> {
     #[cfg(feature = "pdfcraft")]
     let pdf_arg = args.iter().position(|a| a == "--pdf").and_then(|i| args.get(i + 1).cloned());
 
+    // `--equipo <id>` simula otro equipo (por defecto, el de referencia o el de OXIDO_EQUIPO).
+    if let Some(id) = args.iter().position(|a| a == "--equipo").and_then(|i| args.get(i + 1)) {
+        match perfil::por_pedido(id) {
+            Some(p) => {
+                perfil::fijar(p);
+            }
+            None => {
+                let hay: Vec<&str> = perfil::todos().iter().map(|p| p.id.as_str()).collect();
+                eprintln!("no hay perfil para el equipo «{id}» (hay: {})", hay.join(", "));
+            }
+        }
+    }
+    let equipo = perfil::actual();
+    // La ventana mide lo que la pantalla del equipo en horizontal, en puntos.
+    let (ancho, alto) = if equipo.pantalla.ancho > 0 { equipo.puntos() } else { (1280.0, 800.0) };
+    let titulo = if equipo.modelo.is_empty() {
+        format!("Óxido OS — simulador para {}", equipo.nombre_breve())
+    } else {
+        format!("Óxido OS — simulador para {} ({})", equipo.nombre_breve(), equipo.modelo)
+    };
     let mut vp = egui::ViewportBuilder::default()
-        .with_inner_size([1280.0, 800.0])
+        .with_inner_size([ancho, alto])
         .with_min_inner_size([600.0, 600.0])
-        .with_title("Óxido OS — simulador para Galaxy Tab A 10.1 (SM-T510)");
+        .with_title(titulo);
     #[allow(unused_mut)]
     let mut options = eframe::NativeOptions::default();
     if shot.is_some() {

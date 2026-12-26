@@ -69,11 +69,10 @@ pub fn encerrarse(carpeta: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Monta lo básico del sistema. Devuelve la carpeta donde guardar los datos.
-///
-/// Si el disco de datos (la partición `cache` de la tablet, que Android casi no usa)
-/// no se puede montar, se sigue con memoria: el sistema funciona pero no recuerda nada.
-pub fn preparar_sistema() -> PathBuf {
+/// Monta lo básico del sistema (`/dev`, `/proc`, `/sys`, `/tmp`) y manda lo que se registre
+/// al registro del kernel. Es lo primero que hace un init: sin esto no se puede ni preguntar
+/// qué equipo es este.
+pub fn montar_lo_basico() {
     const NOSUID: libc::c_ulong = libc::MS_NOSUID;
     let pasos: [(&str, &str, &str, libc::c_ulong, &str); 4] = [
         ("devtmpfs", "/dev", "devtmpfs", NOSUID, "mode=0755"),
@@ -95,11 +94,19 @@ pub fn preparar_sistema() -> PathBuf {
     for e in errores {
         registrar(&e);
     }
+}
 
+/// Monta el disco de datos y deja el sistema listo. Devuelve la carpeta donde guardar.
+///
+/// El disco es la partición con ese nombre: la que diga el perfil del equipo (en la SM-T510,
+/// `cache`, que Android casi no usa). Si no se puede montar, se sigue con memoria: el sistema
+/// funciona pero no recuerda nada.
+pub fn montar_datos(nombre_de_particion: &str) -> PathBuf {
+    const NOSUID: libc::c_ulong = libc::MS_NOSUID;
     // El disco de datos puede tardar un momento en aparecer: el kernel detecta el almacenamiento en paralelo.
     let mut datos = None;
     for intento in 0..50 {
-        if let Some(dev) = particion("cache") {
+        if let Some(dev) = particion(nombre_de_particion) {
             let dev = dev.to_string_lossy().into_owned();
             match montar(&dev, DATOS, "ext4", libc::MS_NOATIME | NOSUID | libc::MS_NODEV, "") {
                 Ok(()) => {
@@ -111,7 +118,7 @@ pub fn preparar_sistema() -> PathBuf {
             break;
         }
         if intento == 49 {
-            registrar("no apareció la partición de datos (cache)");
+            registrar(&format!("no apareció la partición de datos ({nombre_de_particion})"));
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }

@@ -1,0 +1,52 @@
+# Perfiles de equipo
+
+Cada archivo de esta carpeta describe un equipo: lo que Óxido OS no puede medir por sí mismo
+(cómo se llama, cuántas pulgadas tiene) y lo que necesita saber antes de medir (qué camino de
+pantalla usar sin Android, en qué partición guardar, cómo es su imagen de arranque).
+
+El programa y los scripts leen los mismos archivos: el programa los lleva dentro
+(`src/perfil.rs`) y los scripts los consultan con `scripts/perfil.py`.
+
+Un equipo **sin perfil funciona igual**: Óxido OS usa `generico.json` y lo completa con lo que
+informen el kernel o Android (nombre, procesador, memoria, tamaño del panel). El perfil hace falta
+para lo que no se puede adivinar, sobre todo el arranque sin Android.
+
+## Agregar un equipo
+
+1. Copia `sm-t510.json` con el nombre corto del equipo (`mi-equipo.json`) y cambia sus datos.
+2. Súmalo a la lista `ARCHIVOS` de `src/perfil.rs` (una línea).
+3. `scripts/pruebas.sh`: una prueba revisa que todos los perfiles estén bien escritos.
+
+Para los scripts, el equipo se elige con `EQUIPO=mi-equipo` (por defecto, `sm-t510`). El programa
+reconoce el equipo solo, con las señas de `deteccion`; se le puede imponer uno con
+`--equipo mi-equipo`, con la variable `OXIDO_EQUIPO` o, al arrancar sin Android, con
+`oxido.equipo=mi-equipo` en la línea de órdenes del kernel.
+
+## Los campos
+
+| Campo | Qué es |
+|---|---|
+| `id` | Nombre corto, sin espacios: el del archivo. Aparece en la terminal (`usuario@sm-t510`). |
+| `nombre`, `nombre_corto` | Nombre comercial; el corto va en la pantalla de arranque (si falta, se usa el largo). |
+| `fabricante`, `modelo`, `variante`, `nombre_clave` | Como los nombra el fabricante. `variante` y `nombre_clave` pueden faltar. |
+| `procesador.nombre` | El chip. |
+| `procesador.nucleos` | Grupos de núcleos **en el orden en que los numera el kernel** (CPU0 primero): cantidad, nombre y GHz. |
+| `graficos`, `bateria_mah`, `kernel`, `estado` | Solo informativos (Ajustes › Acerca de). Pueden faltar. |
+| `memoria.nominal`, `memoria.mib` | Lo que dice la caja («2 GB») y lo que el kernel deja utilizable. En un equipo real se mide; esto es para el simulador. |
+| `almacenamiento_gb` | Almacenamiento interno. |
+| `pantalla.ancho`, `pantalla.alto` | Píxeles del panel **como lo ve el kernel** (en una tablet, normalmente en vertical). |
+| `pantalla.densidad` | Píxeles por punto: con qué tamaño se dibuja. 1,5 en un panel de 224 ppp. |
+| `pantalla.pulgadas`, `pantalla.ppp`, `pantalla.tipo` | Solo informativos. |
+| `deteccion.modelos`, `deteccion.nombres_clave` | Con cuáles nombres exactos se presenta el equipo (Android: `ro.product.vendor.model`; kernel: `androidboot.em.model`). |
+| `deteccion.contiene` | Trozos que aparecen en el nombre que da el kernel (`/proc/device-tree/model`, o el nombre de producto en un PC). |
+| `sin_android.pantalla` | Camino de pantalla sin Android: `decon` (Samsung Exynos), `framebuffer` (el clásico de Linux) o `auto`. |
+| `sin_android.particion_datos` | Nombre de la partición donde Óxido OS guarda sus datos al arrancar solo. |
+| `sin_android.tactil_de_pruebas` | Dispositivo táctil al que los scripts de prueba inyectan toques. |
+| `android.abi` | Para qué arquitectura se compila la app de Android (`armeabi-v7a`, `arm64-v8a`, `x86_64`). |
+| `arranque.particion` | Partición donde va la imagen de Óxido OS. |
+| `arranque.cabecera` | Versión de la cabecera de su imagen de arranque de Android. |
+| `arranque.disco_de_inicio_max` | El disco de inicio más grande (en bytes) que se sabe que su cargador acepta. |
+| `arranque.entrar` | Cómo se entra a esa partición con las teclas. |
+
+El bloque `arranque` solo hace falta si se va a armar una imagen para ese equipo; sin él,
+`scripts/imagen.sh` se niega a escribir nada.
