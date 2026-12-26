@@ -14,6 +14,8 @@ pub mod plataforma;
 pub mod raster;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub mod directo;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub mod sonido;
 
 mod apps;
 mod guide;
@@ -39,6 +41,8 @@ mod tests_directo;
 mod tests_puerto;
 #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
 mod tests_archivos_usb;
+#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+mod tests_sonido;
 // El generador de las capturas de shots/ (scripts/capturas.sh): muestra el sistema base.
 #[cfg(all(test, not(feature = "pdfcraft"), any(target_os = "linux", target_os = "android")))]
 mod tests_capturas;
@@ -478,7 +482,7 @@ impl OsApp {
     pub fn boton_de_volumen(&mut self, sube: bool, t: f64) {
         let paso = if sube { 1.0 } else { -1.0 };
         self.music.set_volume(((self.music.volume * 10.0).round() + paso) / 10.0);
-        // Sin sonido (Óxido OS sin Android todavía no lo tiene) se dice, para no aparentar.
+        // Sin sonido (un equipo cuyo perfil no dice cómo sacarlo) se dice, para no aparentar.
         let nota = if self.music.audio_off { " · el sonido aún no está disponible" } else { "" };
         self.toast = Some((format!("Volumen {:.0} %{nota}", self.music.volume * 100.0), t));
     }

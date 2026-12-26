@@ -696,9 +696,55 @@ mod salida {
     }
 }
 
-/// Sin biblioteca de sonido (Óxido OS directo sobre el kernel, por ahora): nunca hay salida,
-/// así que Música avanza en silencio.
-#[cfg(not(feature = "sonido"))]
+/// Sin biblioteca de sonido de por medio: Óxido OS directo sobre el kernel. El sonido lo saca
+/// el propio sistema (`crate::sonido`), si el perfil del equipo dice cómo llegar al parlante.
+#[cfg(all(not(feature = "sonido"), any(target_os = "linux", target_os = "android")))]
+mod salida {
+    use std::path::Path;
+
+    pub struct Salida {
+        motor: crate::sonido::Motor,
+    }
+
+    impl Salida {
+        pub fn abrir() -> Result<Salida, String> {
+            let Some(config) = crate::perfil::actual().sonido.as_ref() else {
+                return Err("este equipo no tiene configurada una salida de sonido".into());
+            };
+            crate::sonido::Motor::abrir(config).map(|motor| Salida { motor })
+        }
+        pub fn sonar(&self, ruta: &Path, volumen: f32) -> Result<(), String> {
+            let fuente = crate::sonido::abrir_fuente(ruta)?;
+            self.motor.sonar(fuente, volumen);
+            Ok(())
+        }
+        pub fn limpiar(&self) {
+            self.motor.limpiar();
+        }
+        pub fn pausar(&self) {
+            self.motor.pausar();
+        }
+        pub fn seguir(&self) {
+            self.motor.seguir();
+        }
+        pub fn vacia(&self) -> bool {
+            self.motor.vacia()
+        }
+        pub fn posicion(&self) -> f64 {
+            self.motor.posicion()
+        }
+        pub fn saltar(&self, segundos: f64) -> bool {
+            self.motor.saltar(segundos);
+            true
+        }
+        pub fn volumen(&self, v: f32) {
+            self.motor.volumen(v);
+        }
+    }
+}
+
+/// En un sistema sin ninguna de las dos cosas, nunca hay salida: Música avanza en silencio.
+#[cfg(all(not(feature = "sonido"), not(any(target_os = "linux", target_os = "android"))))]
 mod salida {
     use std::path::Path;
 

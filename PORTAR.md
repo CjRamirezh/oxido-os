@@ -363,12 +363,44 @@ mismo que las opciones del mismo nombre de `oxido-directo --ayuda` (`oxido.barra
 | Desde el PC parece apagado | Sin Android no hay adb, y el puerto de diagnóstico está cerrado | Mirar la pantalla; abrir el puerto en Ajustes › Conexiones |
 | `adb devices` lo muestra «unauthorized» | El puerto está en «Preguntar cada vez» | Aceptar en la pantalla del equipo |
 | En el administrador de archivos aparece, pero vacío | Está bloqueado, o espera que acepten en su pantalla | Desbloquearlo; aceptar la pregunta |
+| Música avanza pero no se oye nada | El perfil no describe el sonido, o el camino al parlante no es ese | `adb shell sonido`; ver «El sonido en otro equipo» |
+| Una canción no suena o va lenta y las demás sí | Está grabada a una frecuencia que la salida no acepta | Sacar esa frecuencia de `sonido.frecuencias`: el sistema la convierte |
 | «Archivos por USB» dice que el kernel no lo aceptó | Al kernel le falta FunctionFS, o no admite dos interfaces a la vez | `scripts/kernel.py revisar`; el motivo queda en `adb shell registro` |
 | El equipo se reinicia solo al copiar o cancelar por el cable | Un defecto del kernel en su parte USB (en la SM-T510 hubo uno) | Dejar un archivo `depurar-archivos-usb` en la carpeta de datos, repetir y leer `archivos-usb.log`: muestra lo último que hizo antes de caer |
 
+## El sonido en otro equipo
+
+El sonido es lo más propio de cada equipo: qué chips trae, si piden firmware y, sobre todo, qué
+controles del mezclador arman el camino al parlante. Va en la sección `sonido` del perfil. Cómo
+llenarla, con el equipo corriendo Óxido OS y el puerto de diagnóstico abierto:
+
+1. **¿Hay tarjeta de sonido?** `adb shell sonido` muestra las tarjetas y salidas que ofrece el
+   kernel. Si no hay ninguna, mirar `adb shell kernel | grep -i firmware`: puede ser que un
+   chip esté esperando su firmware.
+2. **El firmware.** Si el kernel lo pide («Falling back to user helper», «firmware … failed»),
+   hay que decirle al perfil en qué partición y carpeta lo dejó el fabricante
+   (`sonido.firmware`; en Android suele ser `vendor`, carpeta `firmware`). Óxido OS lo entrega
+   al arrancar y `adb shell sonido` lista lo entregado. No se copia al repositorio: es del
+   fabricante.
+3. **Los ajustes de partida.** El archivo `mixer_paths.xml` de Android en ese equipo (en
+   `vendor/etc`) trae los controles con que parte el mezclador y los de cada ruta. Los de
+   partida van a `sonido.inicial`.
+4. **El camino al parlante.** Probar con la ruta del parlante de ese archivo
+   (`media-speaker`), fijando control por control con `adb shell "sonido fijar <control> =
+   <valor>"`, y tocando `adb shell sonido tono` por cada salida candidata. `adb shell sonido`
+   dice cómo salió el último tono: si se escribió a ritmo real, el camino existe.
+5. **¿Suena?** `adb shell sonido oir 4`, `adb shell sonido tono 2`, y traer `oido.wav`: si el
+   tono está en la grabación, suena. Para eso hay que armar también el micrófono
+   (`sonido.entrada` y `sonido.microfono`, de las rutas de grabación del mismo archivo).
+6. **Las frecuencias.** Probar canciones a 44 100, 48 000 y 22 050 Hz: las que suenan bien
+   van en `sonido.frecuencias`; las demás las convierte el sistema.
+
+En la SM-T510 la ruta de Android no sirvió tal cual (pasa por una salida «de tiempo real» que
+alimenta un servicio del fabricante) y hubo que encontrar otra con el paso 4 y 5.
+
 ## Lo que falta
 
-- Sin Android no hay sonido ni manejo del Wi-Fi.
+- Sin Android no hay manejo del Wi-Fi, ni audífonos ni Bluetooth para el sonido.
 - Imágenes de arranque con cabecera distinta de la versión 1, y equipos con el arranque
   repartido en varias particiones.
 - Kernels cuyos controladores de pantalla o táctil son módulos con dependencias.

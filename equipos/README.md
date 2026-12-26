@@ -17,7 +17,7 @@ Lo que se vio funcionar en el equipo real, no lo que debería funcionar.
 
 | Equipo | Perfil | App de Android | Sin Android, sin reiniciar | Arranque solo | Como sistema del equipo | Notas |
 |---|---|---|---|---|---|---|
-| Samsung Galaxy Tab A 10.1 (2019), SM-T510 | `sm-t510` | Sí | Sí | Sí, desde la partición de recuperación | Sí, en la partición `system` | Pantalla por ION + DECON. Sin Android no hay sonido ni manejo del Wi-Fi. |
+| Samsung Galaxy Tab A 10.1 (2019), SM-T510 | `sm-t510` | Sí | Sí | Sí, desde la partición de recuperación | Sí, en la partición `system` | Pantalla por ION + DECON. Sin Android: sonido por los parlantes (sin audífonos todavía), archivos y diagnóstico por USB; sin manejo del Wi-Fi. |
 
 El camino completo para un equipo nuevo está en [PORTAR.md](../PORTAR.md).
 
@@ -53,6 +53,11 @@ reconoce el equipo solo, con las señas de `deteccion`; se le puede imponer uno 
 | `sin_android.particion_datos` | Nombre de la partición donde Óxido OS guarda sus datos al arrancar solo: los ajustes y las carpetas de la persona (Documentos, Música). Tiene que estar en ext4; `scripts/sistema.sh datos formatear` la deja así. Conviene la grande del equipo (`userdata`). |
 | `sin_android.particion_datos_de_reserva` | Otra partición, para cuando la anterior no se puede montar (por ejemplo, porque todavía tiene el formato que le dejó Android). Sin ella, en ese caso el sistema arranca pero no recuerda nada. |
 | `sin_android.tactil_de_pruebas` | Dispositivo táctil al que los scripts de prueba inyectan toques. |
+| `sonido.tarjeta`, `sonido.salida` | Qué tarjeta de sonido y qué salida se usan sin Android (`adb shell sonido` las lista). Sin la sección `sonido`, el equipo no suena y Música avanza en silencio. |
+| `sonido.frecuencias` | Frecuencias de muestreo con que la salida suena bien, la preferida primero (`[48000, 44100]`). Una canción a otra frecuencia se convierte a la preferida. Si falta: solo 48 000. |
+| `sonido.firmware` | De dónde sale el firmware que piden los chips de sonido: `particion` y `carpetas`. Óxido OS lo entrega al arrancar. No se copia: se usa el del equipo. |
+| `sonido.inicial`, `sonido.parlante` | Controles del mezclador, como pares nombre y valor: los de partida (los de Android en ese equipo) y los que arman el camino al parlante. |
+| `sonido.entrada`, `sonido.microfono` | Por qué entrada se graba y qué controles arman el camino desde el micrófono. Hoy sirven para comprobar el parlante (`sonido oir`). |
 | `sin_android.usb_archivos` | Lo mismo para cuando el equipo ofrece sus documentos por USB, con o sin el puerto de diagnóstico (`04e8:6860`). Si falta, van los genéricos `18d1:4ee1` (solo documentos) y `18d1:4ee2` (documentos y puerto). |
 | `sin_android.usb` | Números de fabricante y producto con que el equipo se presenta por USB en el puerto de diagnóstico (`04e8:685d`). Conviene usar los que ya usa su recuperación: el PC ya les da permiso. Si falta, van los genéricos `18d1:4ee7`. |
 | `android.abi` | Para qué arquitectura se compila la app de Android (`armeabi-v7a`, `arm64-v8a`, `x86_64`). |

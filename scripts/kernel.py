@@ -175,6 +175,8 @@ CONVIENE = [
     Pide("Pone la hora al arrancar (reloj del equipo)", "CONFIG_RTC_HCTOSYS"),
     Pide("Lleva su configuración dentro, legible en /proc/config.gz", "CONFIG_IKCONFIG CONFIG_IKCONFIG_PROC"),
     Pide("Suspender el equipo (para cuando Óxido OS duerma de verdad)", "CONFIG_SUSPEND"),
+    Pide("Sonido: tarjetas y salidas de ALSA", "CONFIG_SND CONFIG_SND_PCM"),
+    Pide("Pedirle el firmware de los chips a un programa, si no lo encuentra solo (así se lo entrega Óxido OS)", "CONFIG_FW_LOADER_USER_HELPER_FALLBACK", "CONFIG_FW_LOADER_USER_HELPER"),
 ]
 
 SEGURIDAD = [

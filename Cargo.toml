@@ -42,7 +42,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 chrono-tz = { version = "0.10", default-features = false }
 image ={ version = "0.25", default-features = false, features = ["png"] }
 rodio = { version = "0.21", default-features = false, features = ["playback", "symphonia-all"], optional = true }
-symphonia = { version = "0.5.4", default-features = false }
+# Leer y decodificar música (WAV, MP3, FLAC, Ogg, AAC…). Sin Android la decodifica el propio sistema.
+symphonia = { version = "0.5.4", default-features = false, features = ["all"] }
 
 # En el PC, eframe completo (accesibilidad, portapapeles, X11/Wayland). En Android, lo justo:
 # la accesibilidad de eframe no existe con NativeActivity.

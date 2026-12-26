@@ -9,6 +9,7 @@ pub mod inicio;
 pub mod kms;
 pub mod pantalla;
 pub mod archivos_usb;
+pub mod firmware;
 pub mod puerto;
 pub mod usb;
 pub mod tactil;
@@ -543,6 +544,22 @@ fn permiso_en(permiso: crate::plataforma::PermisoUsb, idioma: puerto::ordenes::I
     }
 }
 
+/// Qué está sonando, en una línea.
+fn musica_en_una_linea(os: &OsApp, ahora: f64, idioma: puerto::ordenes::Idioma) -> String {
+    let sin_sonido = if os.music.audio_off { idioma.t(" (este equipo no tiene salida de sonido: avanza en silencio)", " (this device has no sound output: it plays silently)") } else { "" };
+    match os.music.track() {
+        Some(t) => format!(
+            "{} «{}» · {} {} {}{sin_sonido}",
+            if os.music.playing { idioma.t("sonando", "playing") } else { idioma.t("en pausa", "paused") },
+            t.title,
+            crate::music::fmt_time(os.music.position(ahora)),
+            idioma.t("de", "of"),
+            crate::music::fmt_time(t.secs)
+        ),
+        None => format!("{}{sin_sonido}", idioma.t("nada", "nothing")),
+    }
+}
+
 /// Cómo están los archivos por USB (Documentos y Música), en una línea.
 fn documentos_por_usb(puerta: &crate::plataforma::PuertoUsb, idioma: puerto::ordenes::Idioma) -> String {
     if !puerta.disponible {
@@ -614,7 +631,8 @@ pub fn orden_del_sistema(
                      memoria: {usada} de {total} MiB\n\
                      encendido: {encendido}\n\
                      puerto de diagnóstico: {}\n\
-                     archivos por USB: {}\n",
+                     archivos por USB: {}\n\
+                     música: {}\n",
                     equipo.linea_modelo(),
                     equipo.id,
                     os.equipo.origen(),
@@ -622,6 +640,7 @@ pub fn orden_del_sistema(
                     if os.charging { " (cargando)" } else { "" },
                     os.puerto.permiso.nombre(),
                     documentos_por_usb(&os.archivos_usb, idioma),
+                    musica_en_una_linea(os, ahora, idioma),
                 ),
                 Idioma::En => format!(
                     "system: Óxido OS 0.2 · {} (profile «{}») · {}\n\
@@ -633,7 +652,8 @@ pub fn orden_del_sistema(
                      memory: {usada} of {total} MiB\n\
                      uptime: {encendido}\n\
                      diagnostic port: {}\n\
-                     files over USB: {}\n",
+                     files over USB: {}\n\
+                     music: {}\n",
                     equipo.linea_modelo(),
                     equipo.id,
                     os.equipo.origen(),
@@ -641,6 +661,7 @@ pub fn orden_del_sistema(
                     if os.charging { " (charging)" } else { "" },
                     permiso_en(os.puerto.permiso, idioma),
                     documentos_por_usb(&os.archivos_usb, idioma),
+                    musica_en_una_linea(os, ahora, idioma),
                 ),
             })
         }
@@ -796,6 +817,14 @@ pub fn principal(mut o: Opciones) -> i32 {
     // Probando una instalación desde el PC: al terminar se vuelve a la recuperación, donde hay adb.
     let mut volver_a_recuperacion = false;
     if o.inicio {
+        // Lo primero, porque hay apuro: los chips de sonido piden su firmware apenas parte el
+        // kernel y lo esperan un minuto. (Solo cuando Óxido OS es el primer programa: si no, de
+        // eso se encarga quien lo sea.)
+        if inicio::somos_init() {
+            if let Some(f) = equipo.sonido.as_ref().and_then(|s| s.firmware.as_ref()) {
+                firmware::atender(f.particion.clone(), f.carpetas.clone());
+            }
+        }
         // El disco de datos es la partición que diga el perfil del equipo.
         o.datos = inicio::montar_datos(&equipo.sin_android.particiones_de_datos());
         if inicio::somos_init() && o.datos.starts_with(inicio::DATOS) {
@@ -915,8 +944,10 @@ pub fn principal(mut o: Opciones) -> i32 {
     let mut luz = PuenteLinux::nuevo();
     let mut os = OsApp::create_in(None, o.datos.clone());
     os.equipo = Equipo::con_puente(Box::new(puente));
-    // Sin Android no hay servicio de sonido: Música avanza en silencio por ahora.
-    os.music.audio_off = true;
+    // Sin Android no hay servicio de sonido: Óxido OS le habla directo al kernel (`sonido/`),
+    // si el perfil del equipo dice cómo se arma el camino al parlante. Si no, Música avanza
+    // en silencio.
+    os.music.audio_off = crate::perfil::actual().sonido.is_none();
     if let Some(id) = o.abrir {
         os.phase = Phase::Desktop;
         os.open_app(id);
@@ -1270,7 +1301,10 @@ pub fn principal(mut o: Opciones) -> i32 {
         }
 
         if dormida {
-            espera = Duration::from_millis(1000);
+            // Dormida no se dibuja nada, pero la música sigue: cuando termina una canción hay
+            // que pasar a la siguiente.
+            let sonando = os.music.tick(ahora);
+            espera = Duration::from_millis(if sonando { 250 } else { 1000 });
             continue;
         }
 

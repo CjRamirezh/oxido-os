@@ -44,7 +44,8 @@ La lista completa, con el nombre de cada opción, está en `scripts/kernel.py`. 
 | La pantalla | Un camino: DRM/KMS, el framebuffer clásico o, en Samsung Exynos, ION + DECON |
 | Arrancar desde un disco de inicio | Disco de inicio comprimido con xz |
 | Ser el sistema del equipo | ext4 y el almacenamiento dentro del kernel, no como módulos |
-| El puerto de diagnóstico | USB como dispositivo, con FunctionFS |
+| El puerto de diagnóstico y los archivos por USB | USB como dispositivo, con FunctionFS |
+| El sonido | ALSA y, si los chips piden firmware, que el kernel sepa pedírselo a un programa cuando no lo encuentra solo |
 
 ## Equipos
 

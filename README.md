@@ -16,6 +16,10 @@ corre de cinco maneras:
 Las apps (Ajustes, Notas, Terminal, Dibujo, Calculadora, Archivos, Monitor, Guía tablet,
 Música, Gestor de apps y, si está su código, PDFCraft) son las mismas en los cinco casos.
 
+Sin Android el sistema hace él mismo lo que normalmente hace Android: pone los píxeles, lee el
+táctil y **saca el sonido** (le entrega su firmware a los chips de audio y le habla directo a
+la tarjeta de sonido del kernel).
+
 Sin Android, además, la tablet se conecta a un computador por el cable USB de dos maneras, las
 dos hechas aquí y las dos cerradas mientras la persona no las abra: aparece en el administrador
 de archivos para **copiarle documentos y música**, y ofrece un **puerto de diagnóstico** para
@@ -33,6 +37,10 @@ los píxeles en la tablet sin Android; `scripts/capturas.sh` las rehace cuando c
 
 Comprobado en la tablet real (SM-T510; el 25-12-2026 con LineageOS 21 de 32 bits, el 26 ya sin Android):
 
+- **El sonido sin Android** (26-12-2026): la app Música suena por los parlantes de la tablet.
+  Comprobado con el micrófono de la propia tablet, no de oído: se graba mientras suena una
+  canción de notas conocidas y las notas aparecen en la grabación, a su altura y con su
+  duración. Ver «El sonido».
 - **Los archivos por USB** (26-12-2026): la tablet aparece en el administrador de archivos de
   un PC con Linux, con sus carpetas Documentos y Música, y se le copian, sacan, renombran,
   mueven y borran archivos y carpetas; un archivo de 4,5 GB de ida y vuelta, idéntico; los tres
@@ -83,7 +91,10 @@ No comprobado:
 
 - **Ningún equipo real ha mostrado imagen por DRM/KMS**: ni un PC arrancando Óxido OS, ni un
   teléfono o tablet con ese tipo de kernel.
-- Sin Android no hay sonido ni manejo del Wi-Fi (se ve si hay conexión, nada más).
+- Sin Android no hay manejo del Wi-Fi (se ve si hay conexión, nada más).
+- Del sonido: los audífonos (hoy todo sale por los parlantes), qué tan fuerte y limpio suena
+  para una persona (se midió con el micrófono de la tablet, que dice que suena y a qué altura,
+  no cómo), y sesiones largas de música.
 - «Apagar tablet» desde Óxido OS, y que Óxido OS borre la orden de arranque que deja
   `adb reboot recovery` (está hecho y probado en el emulador, no en la tablet).
 - Del puerto de diagnóstico en la tablet: el modo «Preguntar cada vez» (en el emulador sí) y
@@ -483,6 +494,65 @@ conecta con el cable y con la regla de quién pasa. Si algo anda mal con el cabl
 equipo, dejar un archivo `depurar-archivos-usb` en su carpeta de datos enciende una bitácora
 (`archivos-usb.log`) que se graba línea por línea y sobrevive a una caída.
 
+## El sonido
+
+Sin Android no hay servicio de sonido, ni la capa del fabricante, ni sus archivos de rutas.
+Óxido OS hace él mismo las cuatro cosas que hacen falta para que la app Música suene:
+
+1. **Entregar el firmware.** El amplificador de los parlantes y el procesador de sonido de la
+   SM-T510 no funcionan sin un programa propio que el kernel les carga al arrancar. El kernel
+   no lo trae: lo busca en el disco y, si no lo encuentra, se lo pide a un programa del sistema
+   y lo espera un minuto. En Android ese programa es `ueventd`; aquí es Óxido OS
+   (`src/directo/firmware.rs`), que monta solo para leer la partición donde el fabricante lo
+   dejó (`vendor`) y atiende los pedidos. El firmware no se copia ni se reparte: se usa el que
+   el equipo ya tiene. Por eso **la partición `vendor` no se toca**.
+2. **Armar el camino.** Dentro del equipo el sonido puede ir a muchos lados. Se elige fijando
+   controles del mezclador; cuáles, lo dice el perfil del equipo (`sonido` en
+   `equipos/sm-t510.json`). Los ajustes de partida son los de Android en esa tablet; el camino
+   al parlante no: el de Android pasa por una salida que alimenta un servicio del fabricante, y
+   aquí la salida principal va directo al amplificador con tres controles.
+3. **Decodificar** el archivo a muestras, con Symphonia: WAV, MP3, FLAC, Ogg Vorbis y AAC
+   (M4A), entre otros. Si la canción viene a una frecuencia que la salida no acepta (en esta
+   tablet, las de 22 050 Hz no sonaban), se convierte en el propio sistema
+   (`src/sonido/remuestreo.rs`).
+4. **Escribir las muestras** a la salida al ritmo en que suenan, hablándole al kernel
+   directamente (`src/sonido/alsa.rs`: ALSA sin biblioteca, solo sus órdenes). Lo hace un hilo
+   aparte, para que la música no dependa de lo que esté dibujando la pantalla; por eso sigue
+   sonando, y pasa sola a la canción siguiente, con la pantalla dormida.
+
+El volumen es el de la app y los botones de la tablet. La música llega copiándola a la carpeta
+Música desde un computador (ver «Los archivos por USB»).
+
+**Cómo se comprobó que suena, sin nadie escuchando.** El puerto de diagnóstico tiene órdenes de
+sonido, y dos de ellas se complementan: `sonido tono` toca una nota por el parlante y `sonido
+oir` graba con el micrófono de la tablet. Se graba mientras suena y se busca la nota en la
+grabación:
+
+```sh
+adb shell sonido                 # tarjeta, salidas, firmware entregado, último tono
+adb shell sonido controles spk   # los controles del mezclador que tengan «spk» en el nombre
+adb shell "sonido fijar ABOX SIFS1 = SPUS OUT0"
+adb shell sonido oir 4 ; adb shell sonido tono 2 ; sleep 5
+adb exec-out leer oido.wav > oido.wav      # y a mirar qué notas trae
+```
+
+Con eso, el 26-12-2026 en la tablet: el tono de 880 Hz aparece en la grabación justo los dos
+segundos que dura, dos mil veces sobre el ruido de fondo; una canción de prueba de tres notas
+(660, 990 y 1320 Hz, tres segundos cada una) tocada desde la app Música sale con sus tres notas
+y su duración, en WAV, MP3, FLAC, Ogg y M4A, a 48 000, 44 100 y 22 050 Hz, en uno y dos canales;
+bajar el volumen con los botones baja la intensidad medida, la pausa deja silencio y retoma
+donde iba, y con la pantalla dormida la lista sigue avanzando. `adb shell estado` dice qué
+canción suena y por dónde va.
+
+Así se dio con el camino, además: los ajustes de Android copiados tal cual encendían los
+amplificadores pero la grabación seguía en silencio; probando controles con `sonido fijar` y
+grabando cada intento apareció el que suena.
+
+Lo que falta: **los audífonos** (hoy todo sale por los parlantes: falta enterarse de cuándo se
+enchufan y armar su camino), el Bluetooth, sonidos del sistema, y una app que use el micrófono.
+El volumen se baja en las muestras, no en el amplificador. Y que alguien lo escuche: el
+micrófono dice que suena y a qué altura, no qué tan bien.
+
 ## El kernel
 
 Óxido OS corre sobre el kernel Linux que ya tiene cada equipo. La carpeta [`kernel/`](kernel/README.md)
@@ -509,8 +579,11 @@ src/raster.rs       dibujante por software: triángulos de egui → píxeles, po
 src/directo/        sin Android: pantalla (pantalla.rs elige entre DRM/KMS —kms.rs—, el
                     framebuffer clásico e ION + DECON de Samsung), táctil (evdev), bucle
                     principal, inicio.rs (ser el /init del sistema), usb.rs (el equipo como
-                    dispositivo USB), puerto/ (el puerto de diagnóstico: el protocolo de adb)
-                    y archivos_usb/ (los archivos por USB: el protocolo MTP)
+                    dispositivo USB), puerto/ (el puerto de diagnóstico: el protocolo de adb),
+                    archivos_usb/ (los archivos por USB: el protocolo MTP) y firmware.rs
+                    (entregarles su firmware a los chips que lo piden)
+src/sonido/         el sonido sin Android: alsa.rs (mezclador, salidas y entradas, hablándole al
+                    kernel), remuestreo.rs (cambiar de frecuencia) y el hilo que decodifica y toca
 android/            el manifiesto y la única clase Java (oculta las barras, responde a Rust)
 equipos/            un archivo por equipo (los leen el programa y los scripts)
 PORTAR.md           la guía para llevarlo a otro equipo
@@ -571,7 +644,7 @@ Lo que la tabla no muestra, y donde Android gana:
   peor caso). No se midió la fluidez de Android para compararla.
 - **Batería.** Android suspende el procesador cuando la pantalla se apaga; Óxido OS todavía no.
   No está medido: hacen falta horas con el cable desenchufado.
-- **Todo lo que Óxido OS aún no tiene sin Android:** sonido, manejo del Wi-Fi y las apps de Android.
+- **Todo lo que Óxido OS aún no tiene sin Android:** manejo del Wi-Fi y las apps de Android.
 
 Se repite con `scripts/medir.sh tomar` en cada sistema (en Óxido OS, por el puerto de
 diagnóstico) y `scripts/medir.sh tabla`. El disco se midió aparte, con `df`.

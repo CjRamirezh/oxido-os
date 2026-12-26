@@ -24,7 +24,11 @@ Lo que Óxido OS usa de él:
 - **Pantalla**: controlador DECON de Exynos con memoria ION (`CONFIG_EXYNOS_DECON_FB`).
 - **Táctil y botones**: por evdev (`CONFIG_TOUCHSCREEN_FTS1BA90A`, `CONFIG_KEYBOARD_GPIO`).
 - **Almacenamiento**: eMMC dentro del kernel (`CONFIG_MMC_DW`).
-- **USB como dispositivo**, con FunctionFS: el puerto de diagnóstico.
+- **USB como dispositivo**, con FunctionFS: el puerto de diagnóstico y los archivos por USB.
+- **Sonido**: la tarjeta de ALSA del procesador de sonido (ABOX) con los dos amplificadores
+  de los parlantes (TFA9896). Los dos piden firmware al arrancar, y el kernel sabe pedírselo
+  a un programa (`CONFIG_FW_LOADER_USER_HELPER_FALLBACK`): se lo entrega Óxido OS desde la
+  partición `vendor`, que por eso hay que dejar como está.
 - **Batería, brillo y reloj.**
 
 Lo que trae y Óxido OS todavía no usa: el Wi-Fi y el Bluetooth (controlador SCSC, que necesita

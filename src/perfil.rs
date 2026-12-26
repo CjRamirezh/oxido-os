@@ -51,6 +51,9 @@ pub struct Perfil {
     #[serde(default)]
     pub deteccion: Deteccion,
     pub sin_android: SinAndroid,
+    /// Cómo se saca sonido sin Android. Sin esto, el equipo no suena.
+    #[serde(default)]
+    pub sonido: Option<Sonido>,
     #[serde(default)]
     pub android: Android,
     /// Solo si se arma una imagen de arranque para este equipo.
@@ -165,6 +168,52 @@ impl SinAndroid {
     pub fn numeros_usb_archivos(&self, con_puerto: bool) -> (u16, u16) {
         par_usb(&self.usb_archivos).unwrap_or((0x18d1, if con_puerto { 0x4ee2 } else { 0x4ee1 }))
     }
+}
+
+/// El sonido sin Android: qué tarjeta y qué salida, y cómo se arma el camino al parlante con
+/// los controles del mezclador. El punto de partida es lo que Android usa en ese mismo equipo
+/// (su archivo `mixer_paths.xml`): los ajustes con que parte y los de la ruta del parlante.
+/// No siempre sirve tal cual: en la SM-T510 la ruta de Android pasa por una salida que
+/// alimenta un servicio del fabricante; aquí la salida principal va directo al amplificador.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sonido {
+    /// Número de la tarjeta de sonido (`/proc/asound/cards`).
+    #[serde(default)]
+    pub tarjeta: u32,
+    /// Número de la salida por la que se escribe el sonido (`/proc/asound/pcm`).
+    pub salida: u32,
+    /// Las frecuencias de muestreo con que la salida suena bien, la preferida primero. Una
+    /// canción grabada a otra se convierte a la preferida antes de tocarla.
+    #[serde(default = "frecuencias_corrientes")]
+    pub frecuencias: Vec<u32>,
+    /// De dónde sale el firmware que piden los chips de sonido, si lo piden.
+    #[serde(default)]
+    pub firmware: Option<Firmware>,
+    /// Controles del mezclador con que parte el equipo: nombre y valor.
+    #[serde(default)]
+    pub inicial: Vec<(String, String)>,
+    /// Los que arman el camino al parlante.
+    #[serde(default)]
+    pub parlante: Vec<(String, String)>,
+    /// Número de la entrada por la que se graba (el micrófono), si se sabe.
+    #[serde(default)]
+    pub entrada: Option<u32>,
+    /// Los que arman el camino desde el micrófono.
+    #[serde(default)]
+    pub microfono: Vec<(String, String)>,
+}
+
+fn frecuencias_corrientes() -> Vec<u32> {
+    vec![48000]
+}
+
+/// Dónde dejó el fabricante el firmware de sus chips: en qué partición y en qué carpetas.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Firmware {
+    pub particion: String,
+    pub carpetas: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]

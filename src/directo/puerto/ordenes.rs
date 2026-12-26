@@ -57,6 +57,7 @@ const NOMBRES: &[(&str, &[&str])] = &[
     ("escribir", &["write"]),
     ("borrar", &["delete"]),
     ("suma", &["checksum"]),
+    ("sonido", &["sound"]),
     ("reiniciar", &["reboot", "restart"]),
     ("apagar", &["poweroff", "shutdown"]),
     ("actualizar", &["update"]),
@@ -113,6 +114,16 @@ Files (inside Óxido OS's data folder)
   delete <file>
   checksum <file>         size and CRC-32, to check a copy
 
+Sound (without Android the system talks to the kernel's sound card itself)
+  sound                   the sound card, the outputs, the firmware handed to the chips, and
+                          how the last test tone went
+  sound controls [text]   the mixer controls and their values (those whose name has the text)
+  sound set <name> = <value>   set a mixer control
+  sound route             set the controls the device profile lists for the speaker
+  sound tone [seconds] [output]   play a test tone (2 s) through the speaker
+  sound listen [seconds] [input]   record from the microphone (3 s) into oido.wav, in the data
+                          folder: to check the speaker sounds without being there to hear it
+
 The device
   share [closed|ask|always]   who gets to see the files (Documents and Music) over USB, from
                           a computer's file manager (with no word: how it is now)
@@ -150,6 +161,16 @@ Archivos (dentro de la carpeta de datos de Óxido OS)
   escribir <archivo>      lo guarda:  adb shell -T escribir Documentos/a.txt < a.txt
   borrar <archivo>
   suma <archivo>          tamaño y suma CRC-32, para comprobar una copia
+
+Sonido (sin Android, el sistema le habla él mismo a la tarjeta de sonido del kernel)
+  sonido                  la tarjeta, las salidas, el firmware entregado a los chips y cómo
+                          salió el último tono de prueba
+  sonido controles [texto]   los controles del mezclador y sus valores (los que tengan el texto)
+  sonido fijar <nombre> = <valor>   fija un control del mezclador
+  sonido ruta             fija los controles que el perfil del equipo anota para el parlante
+  sonido tono [segundos] [salida]   toca un tono de prueba (2 s) por el parlante
+  sonido oir [segundos] [entrada]   graba con el micrófono (3 s) en oido.wav, en la carpeta de
+                          datos: para comprobar que el parlante suena sin estar ahí para oírlo
 
 El equipo
   compartir [cerrado|preguntar|siempre]   a quién se le muestran los archivos (Documentos y
@@ -245,6 +266,202 @@ fn crc32_seguir(suma: u32, datos: &[u8]) -> u32 {
         tabla
     });
     datos.iter().fold(suma, |c, b| tabla[((c ^ *b as u32) & 255) as usize] ^ (c >> 8))
+}
+
+/// Cómo salió el último tono de prueba (lo toca un hilo aparte: tarda más de lo que conviene
+/// tener esperando al computador).
+static ULTIMO_TONO: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// Las órdenes de sonido: mirar y fijar el mezclador y tocar un tono. Sirven para dar con el
+/// camino al parlante en un equipo nuevo, y para saber por qué uno no suena.
+fn sonido(argumento: &str, datos: &Path, idioma: Idioma) -> Respuesta {
+    use crate::sonido::alsa::{Mezclador, Tipo};
+    let config = crate::perfil::actual().sonido.clone();
+    let tarjeta = config.as_ref().map(|c| c.tarjeta).unwrap_or(0);
+    let (que, resto) = match argumento.split_once(char::is_whitespace) {
+        Some((q, r)) => (q, r.trim()),
+        None => (argumento, ""),
+    };
+    let abrir = || Mezclador::abrir(tarjeta).map_err(|e| Respuesta::mal(format!("{}: {e}\n", idioma.t("no se pudo abrir el mezclador", "could not open the mixer"))));
+    match que {
+        "" | "estado" | "status" => {
+            let leer = |ruta: &str| std::fs::read_to_string(ruta).unwrap_or_default();
+            let sangria = |t: &str| t.lines().map(|l| format!("  {}\n", l.trim_end())).collect::<String>();
+            let mut t = String::new();
+            let tarjetas = leer("/proc/asound/cards");
+            t += idioma.t("tarjetas de sonido:\n", "sound cards:\n");
+            t += &if tarjetas.trim().is_empty() { idioma.t("  (el kernel no ofrece ninguna)\n", "  (the kernel offers none)\n").to_string() } else { sangria(&tarjetas) };
+            t += idioma.t("salidas:\n", "outputs:\n");
+            t += &sangria(&leer("/proc/asound/pcm").lines().filter(|l| l.contains("playback")).collect::<Vec<_>>().join("\n"));
+            match &config {
+                Some(c) => {
+                    t += &match idioma {
+                        Idioma::Es => format!("perfil del equipo: tarjeta {}, salida {} · {} ajustes iniciales y {} del parlante\n", c.tarjeta, c.salida, c.inicial.len(), c.parlante.len()),
+                        Idioma::En => format!("device profile: card {}, output {} · {} initial settings and {} for the speaker\n", c.tarjeta, c.salida, c.inicial.len(), c.parlante.len()),
+                    };
+                    // Los controles que el perfil nombra y este kernel no tiene.
+                    if let Ok(m) = Mezclador::abrir(c.tarjeta) {
+                        let faltan: Vec<&str> = c.inicial.iter().chain(c.parlante.iter()).map(|(n, _)| n.as_str()).filter(|n| !m.controles().iter().any(|k| k.nombre == *n)).collect();
+                        t += &format!("{}: {}\n", idioma.t("controles del mezclador", "mixer controls"), m.controles().len());
+                        if !faltan.is_empty() {
+                            t += &format!("{}: {}\n", idioma.t("el perfil nombra controles que el mezclador no tiene", "the profile names controls the mixer does not have"), faltan.join(" · "));
+                        }
+                    }
+                }
+                None => t += idioma.t("perfil del equipo: no dice cómo sacar sonido\n", "device profile: it does not say how to get sound out\n"),
+            }
+            let firmware = crate::directo::firmware::anotado();
+            t += idioma.t("firmware:\n", "firmware:\n");
+            t += &if firmware.is_empty() { idioma.t("  (no se ha entregado ninguno)\n", "  (none handed over)\n").to_string() } else { sangria(&firmware.join("\n")) };
+            let tono = ULTIMO_TONO.lock().map(|u| u.clone()).unwrap_or_default();
+            if !tono.is_empty() {
+                t += &format!("{}: {tono}\n", idioma.t("último tono", "last tone"));
+            }
+            Respuesta::bien(t)
+        }
+        "controles" | "controls" => {
+            let m = match abrir() {
+                Ok(m) => m,
+                Err(r) => return r,
+            };
+            let mut t = String::new();
+            for c in m.controles().iter().filter(|c| resto.is_empty() || c.nombre.to_lowercase().contains(&resto.to_lowercase())) {
+                let valor = m.leer_control(c).unwrap_or_else(|e| format!("({e})"));
+                let rango = match c.tipo {
+                    Tipo::Numero => format!("  [{}..{}]", c.minimo, c.maximo),
+                    Tipo::Opcion => format!("  [{}]", m.opciones(c).join(" | ")),
+                    _ => String::new(),
+                };
+                t += &format!("{} = {valor}{rango}\n", c.nombre);
+            }
+            if t.is_empty() {
+                return Respuesta::mal(idioma.t("ningún control tiene ese texto en el nombre\n", "no control has that text in its name\n"));
+            }
+            Respuesta::bien(t)
+        }
+        "fijar" | "set" => {
+            let Some((nombre, valor)) = resto.split_once('=').map(|(n, v)| (n.trim(), v.trim())).filter(|(n, v)| !n.is_empty() && !v.is_empty()) else {
+                return Respuesta::mal(idioma.t("uso: sonido fijar <nombre del control> = <valor>\n", "usage: sound set <control name> = <value>\n"));
+            };
+            let m = match abrir() {
+                Ok(m) => m,
+                Err(r) => return r,
+            };
+            match m.fijar(nombre, valor) {
+                Ok(()) => Respuesta::bien(format!("{nombre} = {}\n", m.leer(nombre).unwrap_or_default())),
+                Err(e) => Respuesta::mal(format!("{e}\n")),
+            }
+        }
+        "ruta" | "route" => {
+            let Some(c) = &config else { return Respuesta::mal(idioma.t("el perfil del equipo no dice cómo sacar sonido\n", "the device profile does not say how to get sound out\n")) };
+            match crate::sonido::preparar_parlante(c, true) {
+                Ok(fallas) if fallas.is_empty() => Respuesta::bien(idioma.t("ruta del parlante puesta: todos los controles quedaron fijados\n", "speaker route set: every control was set\n")),
+                Ok(fallas) => Respuesta::bien(format!("{}:\n{}", idioma.t("ruta del parlante puesta, menos esto", "speaker route set, except for this"), fallas.iter().map(|f| format!("  {f}\n")).collect::<String>())),
+                Err(e) => Respuesta::mal(format!("{e}\n")),
+            }
+        }
+        "tono" | "tone" => {
+            let mut numeros = resto.split_whitespace().filter_map(|p| p.parse::<f64>().ok());
+            let segundos = numeros.next().unwrap_or(2.0).clamp(0.2, 30.0);
+            let salida = numeros.next().map(|n| n as u32).or(config.as_ref().map(|c| c.salida)).unwrap_or(0);
+            // El camino se arma solo si nadie lo ha armado en este arranque: así se puede
+            // probar un camino puesto a mano con `sonido fijar` sin que el tono lo deshaga.
+            if let Some(c) = config.as_ref().filter(|_| !crate::sonido::camino_armado()) {
+                let _ = crate::sonido::preparar_parlante(c, false);
+            }
+            if let Ok(mut u) = ULTIMO_TONO.lock() {
+                *u = idioma.t("sonando…", "playing…").to_string();
+            }
+            let lanzado = std::thread::Builder::new().name("tono".into()).spawn(move || {
+                let partida = std::time::Instant::now();
+                let resultado = crate::sonido::alsa::Salida::abrir(tarjeta, salida, 48000, 2).and_then(|mut pcm| {
+                    // Un La de 880 Hz, a un tercio del volumen, con entrada y salida suaves.
+                    let total = (48000.0 * segundos) as usize;
+                    let mut escritos = 0;
+                    while escritos < total {
+                        let trozo: Vec<i16> = (escritos..(escritos + 4800).min(total))
+                            .flat_map(|i| {
+                                let t = i as f64 / 48000.0;
+                                let borde = (t * 50.0).min(1.0).min((segundos - t) * 50.0).max(0.0);
+                                let m = ((t * 880.0 * std::f64::consts::TAU).sin() * 0.33 * borde * 32767.0) as i16;
+                                [m, m]
+                            })
+                            .collect();
+                        pcm.escribir(&trozo)?;
+                        escritos += trozo.len() / 2;
+                    }
+                    pcm.vaciar();
+                    Ok(escritos)
+                });
+                let texto = match resultado {
+                    Ok(cuadros) => format!("{cuadros} cuadros por la salida {salida} en {:.2} s (lo pedido: {segundos:.2} s)", partida.elapsed().as_secs_f64()),
+                    Err(e) => format!("falló por la salida {salida} a los {:.2} s: {e}", partida.elapsed().as_secs_f64()),
+                };
+                crate::plataforma::registrar(&format!("sonido: tono de prueba: {texto}"));
+                if let Ok(mut u) = ULTIMO_TONO.lock() {
+                    *u = texto;
+                }
+            });
+            match lanzado {
+                Ok(_) => Respuesta::bien(match idioma {
+                    Idioma::Es => format!("tono de 880 Hz por la salida {salida} durante {segundos} s. Cómo salió: adb shell sonido\n"),
+                    Idioma::En => format!("880 Hz tone through output {salida} for {segundos} s. How it went: adb shell sound\n"),
+                }),
+                Err(e) => Respuesta::mal(format!("{e}\n")),
+            }
+        }
+        // Grabar con el micrófono a un archivo WAV de la carpeta de datos. Sirve para comprobar,
+        // sin oídos, que el parlante suena: se graba mientras se toca el tono.
+        "oir" | "listen" => {
+            let mut numeros = resto.split_whitespace().filter_map(|p| p.parse::<f64>().ok());
+            let segundos = numeros.next().unwrap_or(3.0).clamp(0.5, 30.0);
+            let Some(entrada) = numeros.next().map(|n| n as u32).or(config.as_ref().and_then(|c| c.entrada)) else {
+                return Respuesta::mal(idioma.t("el perfil del equipo no dice por qué entrada se graba\n", "the device profile does not say which input records\n"));
+            };
+            let fallas = match (&config, Mezclador::abrir(tarjeta)) {
+                (Some(c), Ok(m)) => crate::sonido::aplicar(&m, &c.microfono),
+                _ => Vec::new(),
+            };
+            let destino = datos.join("oido.wav");
+            let lanzado = std::thread::Builder::new().name("oido".into()).spawn(move || {
+                let resultado = crate::sonido::alsa::Entrada::abrir(tarjeta, entrada, 48000, 2).and_then(|mut mic| {
+                    let mut muestras = vec![0i16; (48000.0 * segundos) as usize * 2];
+                    for trozo in muestras.chunks_mut(4800 * 2) {
+                        mic.leer(trozo)?;
+                    }
+                    let mut wav = Vec::with_capacity(44 + muestras.len() * 2);
+                    let datos = (muestras.len() * 2) as u32;
+                    wav.extend_from_slice(b"RIFF");
+                    wav.extend_from_slice(&(36 + datos).to_le_bytes());
+                    wav.extend_from_slice(b"WAVEfmt ");
+                    for v in [16u32, 0x0002_0001, 48000, 48000 * 4, 0x0010_0004] {
+                        wav.extend_from_slice(&v.to_le_bytes());
+                    }
+                    wav.extend_from_slice(b"data");
+                    wav.extend_from_slice(&datos.to_le_bytes());
+                    muestras.iter().for_each(|m| wav.extend_from_slice(&m.to_le_bytes()));
+                    std::fs::write(&destino, wav)?;
+                    Ok(muestras.iter().map(|m| m.unsigned_abs() as u32).max().unwrap_or(0))
+                });
+                crate::plataforma::registrar(&match resultado {
+                    Ok(pico) => format!("sonido: grabación de {segundos} s por la entrada {entrada} en oido.wav (pico {pico} de 32767)"),
+                    Err(e) => format!("sonido: no se pudo grabar por la entrada {entrada}: {e}"),
+                });
+            });
+            match lanzado {
+                Ok(_) => Respuesta::bien(format!(
+                    "{}{}\n",
+                    match idioma {
+                        Idioma::Es => format!("grabando {segundos} s por la entrada {entrada} en oido.wav (queda en la carpeta de datos; cómo salió: adb shell registro)"),
+                        Idioma::En => format!("recording {segundos} s from input {entrada} into oido.wav (in the data folder; how it went: adb shell log)"),
+                    },
+                    fallas.iter().map(|f| format!("\n  {f}")).collect::<String>()
+                )),
+                Err(e) => Respuesta::mal(format!("{e}\n")),
+            }
+        }
+        _ => Respuesta::mal(idioma.t("uso: sonido [controles [texto] | fijar <nombre> = <valor> | ruta | tono [segundos] [salida] | oir [segundos] [entrada]]\n", "usage: sound [controls [text] | set <name> = <value> | route | tone [seconds] [output] | listen [seconds] [input]]\n")),
+    }
 }
 
 /// El tamaño y la suma de un archivo, leyéndolo por trozos: un archivo de varios gigabytes no
@@ -386,6 +603,7 @@ pub fn sin_el_sistema(orden: &str, entrada: Vec<u8>, datos: &Path, idioma: Idiom
                 Err(e) => Respuesta::mal(format!("{argumento}: {e}")),
             }
         }
+        "sonido" => sonido(argumento, datos, idioma),
         "suma" => {
             let Some(ruta) = ruta_segura(datos, argumento).filter(|_| !argumento.is_empty()) else { return Respuesta::mal(format!("{}: {fuera}", idioma.t("suma <archivo>", "checksum <file>"))) };
             // Sumar tarda, y mientras tanto este hilo no atiende al computador: `adb` da por
