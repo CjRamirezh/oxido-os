@@ -7,6 +7,13 @@ el nombre /init: lo primero y lo único que el kernel pone a correr.
 
     scripts/imagen.py [--cabecera N] [--disco-max BYTES] <respaldo/recovery.img> <dist/oxido-directo> <dist/oxido-recuperacion.img>
 
+Con --kernel cambia además el kernel por uno recién compilado (el archivo Image del árbol del
+kernel). Sin programa, deja el disco de inicio que traía el respaldo: así se rehace la imagen
+de la partición «boot», que en la SM-T510 lleva solo el kernel.
+
+    scripts/imagen.py --kernel <arch/arm64/boot/Image> <respaldo/boot.img> <dist/boot-nuevo.img>
+    scripts/imagen.py --kernel <Image> <respaldo/recovery.img> <dist/oxido-directo> <dist/oxido-recuperacion.img>
+
 --cabecera y --disco-max vienen del perfil del equipo (equipos/): la versión de cabecera que
 se espera encontrar en el respaldo y el disco de inicio más grande que su cargador acepta.
 Sin --disco-max, el tope es el tamaño del disco de inicio del propio respaldo.
@@ -117,13 +124,20 @@ def comprimir(datos):
     return lzma.compress(datos, format=lzma.FORMAT_XZ, check=lzma.CHECK_CRC32, filters=filtros)
 
 
-def armar(respaldo, programa):
+def es_kernel_arm64(datos):
+    """¿Es un kernel de Linux para ARM de 64 bits sin comprimir (el archivo Image)? Lleva su marca en el byte 56."""
+    return len(datos) > 64 and datos[56:60] == b"ARM\x64"
+
+
+def armar(respaldo, programa=None, kernel=None):
+    """La imagen del respaldo con otro disco de inicio (el programa como /init), otro kernel, o los dos."""
     partes = leer_imagen(respaldo)
     pagina = partes["pagina"]
-    ramdisk = disco_de_inicio(programa)
+    ramdisk = disco_de_inicio(programa) if programa is not None else partes["ramdisk"]
 
     cab = partes["cabecera"]
-    kernel, dtbo = partes["kernel"], partes["dtbo"]
+    kernel, dtbo = (kernel if kernel is not None else partes["kernel"]), partes["dtbo"]
+    struct.pack_into("<I", cab, 8, len(kernel))
     struct.pack_into("<I", cab, 16, len(ramdisk))
     dtbo_pos = pagina + paginas(len(kernel), pagina) + paginas(len(ramdisk), pagina)
     struct.pack_into("<IQI", cab, 1632, len(dtbo), dtbo_pos if dtbo else 0, partes["cabecera_n"])
@@ -164,41 +178,50 @@ def main():
         print(f"{sys.argv[3]}: {len(datos)} bytes")
         return
     args = sys.argv[1:]
-    cabecera_esperada, disco_max = None, 0
-    while args and args[0] in ("--cabecera", "--disco-max"):
+    cabecera_esperada, disco_max, kernel = None, 0, None
+    while args and args[0] in ("--cabecera", "--disco-max", "--kernel"):
         if len(args) < 2:
             raise SystemExit(__doc__)
         if args[0] == "--cabecera":
             cabecera_esperada = int(args[1])
+        elif args[0] == "--kernel":
+            kernel = open(args[1], "rb").read()
+            if not es_kernel_arm64(kernel):
+                raise SystemExit(f"{args[1]} no es un kernel de Linux para ARM de 64 bits sin comprimir (el archivo Image)")
         else:
             disco_max = int(args[1])
         args = args[2:]
-    if len(args) != 3:
+    # Con kernel nuevo, el programa es opcional: sin él se conserva el disco de inicio del respaldo.
+    if len(args) != 3 and not (kernel is not None and len(args) == 2):
         raise SystemExit(__doc__)
     respaldo = open(args[0], "rb").read()
-    programa = open(args[1], "rb").read()
-    salida = args[2]
+    programa = open(args[1], "rb").read() if len(args) == 3 else None
+    salida = args[-1]
     version = struct.unpack("<I", respaldo[40:44])[0] if respaldo[:8] == b"ANDROID!" else None
     if cabecera_esperada is not None and version != cabecera_esperada:
         raise SystemExit(f"el respaldo trae una cabecera versión {version} y el perfil del equipo dice {cabecera_esperada}: ¿es el respaldo de este equipo?")
-    if programa[:4] != b"\x7fELF" or programa[18:20] != b"\xb7\x00":
+    if programa is not None and (programa[:4] != b"\x7fELF" or programa[18:20] != b"\xb7\x00"):
         raise SystemExit("el programa no es un ejecutable de 64 bits para ARM (aarch64)")
-    imagen, ramdisk_n = armar(respaldo, programa)
+    imagen, ramdisk_n = armar(respaldo, programa, kernel)
     particion = len(respaldo)
     # El disco de inicio más grande que se sabe que el cargador acepta lo dice el perfil del
     # equipo; si no, es el de la recuperación original. En la SM-T510: 15,2 MB arranca; 19,2 MB no.
     probado = disco_max or len(leer_imagen(respaldo)["ramdisk"])
-    if ramdisk_n > probado:
+    if programa is not None and ramdisk_n > probado:
         raise SystemExit(
             f"el disco de inicio pesa {ramdisk_n} bytes y el más grande que se sabe que arranca pesa {probado}: "
             "la tablet quedaría reiniciándose sin parar. Hay que achicar el programa."
         )
     if len(imagen) > particion:
-        raise SystemExit(f"la imagen ({len(imagen)} bytes) no cabe en la partición de recuperación ({particion} bytes): compila con PERFIL=imagen")
-    # Comprobación: al volver a leer la imagen deben salir el mismo kernel y el mismo dtbo del respaldo.
+        raise SystemExit(f"la imagen ({len(imagen)} bytes) no cabe en la partición ({particion} bytes): hay que achicar el kernel o el programa")
+    # Comprobación: al volver a leer la imagen deben salir el kernel que se quiso poner, el mismo
+    # dtbo del respaldo y el disco de inicio que corresponde.
     de_vuelta, original = leer_imagen(imagen), leer_imagen(respaldo)
-    assert de_vuelta["kernel"] == original["kernel"] and de_vuelta["dtbo"] == original["dtbo"]
-    assert lzma.decompress(de_vuelta["ramdisk"]).count(programa) == 1
+    assert de_vuelta["kernel"] == (kernel if kernel is not None else original["kernel"]) and de_vuelta["dtbo"] == original["dtbo"]
+    if programa is not None:
+        assert lzma.decompress(de_vuelta["ramdisk"]).count(programa) == 1
+    else:
+        assert de_vuelta["ramdisk"] == original["ramdisk"]
     open(salida, "wb").write(imagen)
     print(f"{salida}: {len(imagen)} bytes (disco de inicio {ramdisk_n} bytes; quedan {particion - len(imagen)} libres en la partición)")
     print("sha256:", hashlib.sha256(imagen).hexdigest())

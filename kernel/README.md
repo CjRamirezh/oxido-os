@@ -52,7 +52,7 @@ La lista completa, con el nombre de cada opción, está en `scripts/kernel.py`. 
 
 | Equipo | Kernel que usa | Receta | Estado |
 |---|---|---|---|
-| Samsung SM-T510 | El de la ROM instalada: Linux 4.4.177 del fabricante, compilado por terceros | [sm-t510/](sm-t510/README.md) | Escrita, sin ejecutar |
+| Samsung SM-T510 | El de la ROM instalada: Linux 4.4.177 del fabricante, compilado por terceros | [sm-t510/](sm-t510/README.md) | Código y compilador conseguidos; sin compilar ni probar todavía |
 
 ## Sumar un equipo
 

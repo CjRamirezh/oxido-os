@@ -1,8 +1,13 @@
 # Kernel de la Samsung Galaxy Tab A 10.1 (2019), SM-T510
 
-**Estado: receta escrita, sin ejecutar.** Lo de «El kernel que trae hoy» está leído de la
-imagen de arranque y del equipo (26-12-2026). Los pasos para rehacerlo no se han corrido: falta
-bajar el código, compilarlo y probarlo en la tablet.
+**Estado: código y compilador conseguidos; sin compilar ni probar todavía** (28-12-2026). Lo de
+«El kernel que trae hoy» está leído de la imagen de arranque y del equipo (26-12-2026). De la
+receta está hecho: encontrar el código (con los parches de la serie ya juntados), bajar el
+compilador y comprobar que corre, y la herramienta que arma la imagen de arranque con un kernel
+nuevo. Falta compilarlo, compararlo con el actual y probarlo en la tablet.
+
+Hay además otro camino que esta receta no contemplaba: un kernel Linux actual para esta misma
+tablet (ver «Los dos caminos»).
 
 ## El kernel que trae hoy
 
@@ -74,12 +79,31 @@ Por orden de provecho:
 4. **Quitar lo que solo sirve a Android**, de a poco y midiendo: cada controlador que no se usa
    es código que corre con todos los permisos.
 
+## Los dos caminos
+
+**Seguir en el 4.4 del fabricante, al día.** Ya hay quien juntó el código de Samsung para la
+SM-T510 con toda la rama estable `linux-4.4.y`, hasta la 4.4.302 (lo que aquí figuraba como el
+trabajo más largo): [gta3xlwifi-dev/android_kernel_gta3xlwifi](https://github.com/gta3xlwifi-dev/android_kernel_gta3xlwifi),
+y la copia de [oddhap](https://github.com/oddhap/android_kernel_samsung_gta3xlwifi), que anota de
+dónde salió cada cosa y qué siete cambios propios lleva. Son los mismos controladores que Óxido
+OS ya usa, así que nada de lo hecho debería cambiar. El límite es el de siempre: después de la
+4.4.302 (febrero de 2022) esa serie no recibe más parches.
+
+**Pasar a un kernel actual.** El proyecto [sm-t510-ubuntu](https://github.com/chelovechishee/sm-t510-ubuntu)
+corre Linux 7.3 en esta tablet, con sus parches (GPL-2.0): pantalla por KMS, chip gráfico, táctil,
+Wi-Fi, Bluetooth, sonido, batería, USB-C. Es un kernel que sí recibe parches, y abre el chip
+gráfico. Pero para Óxido OS es otro equipo: cambia el camino de pantalla (KMS, que hoy está
+comprobado solo en el emulador), los controles del sonido, cómo se llega al Bluetooth y al sensor
+de movimiento, el decodificador de video y la forma de arrancar. No se ha probado aquí.
+
+No se excluyen: lo primero es corto y no rompe nada; lo segundo es un porte.
+
 ## La receta
 
-1. **El código.** Samsung publica el de cada modelo y versión en su centro de código abierto
-   (opensource.samsung.com, buscando SM-T510). No se ha bajado aquí.
-   Los árboles públicos del mismo chip en GitHub (`samsungexynos7885` y derivados) traen
-   teléfonos con Exynos 7885, pero no la configuración de esta tablet (revisado el 26-12-2026).
+1. **El código.** Para el primer camino, el árbol de arriba (rama `lineage-21.0` de la copia de
+   oddhap). Bajado el 28-12-2026 a una carpeta fuera de este repositorio: 1,1 GB.
+   Samsung publica además el original de cada modelo y versión en su centro de código abierto
+   (opensource.samsung.com, buscando SM-T510); ese no se ha bajado.
 2. **La configuración.** No hace falta encontrar la original: se usa la del kernel que funciona.
 
    ```sh
@@ -93,14 +117,28 @@ Por orden de provecho:
    el mismo con que está hecho el actual):
 
    ```sh
+   export PLATFORM_VERSION=11 ANDROID_MAJOR_VERSION=r
    make ARCH=arm64 CROSS_COMPILE=aarch64-linux-android- -j"$(nproc)" Image
    ```
 
+   El compilador sale del repositorio de Android
+   (`platform/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-android-4.9`, en una versión que
+   todavía lo traiga: la etiqueta `android-9.0.0_r61` sirve; pesa 30 MB). Su
+   `aarch64-linux-android-gcc` es un programa en Python 2 que solo llama al de verdad
+   (`real-aarch64-linux-android-gcc`); en un PC sin Python 2 basta con apuntar a ese. Comprobado:
+   corre en un Ubuntu actual y se presenta igual que el del kernel de la tablet
+   («4.9.x 20150123»).
+
 4. **Revisar** lo que salió: `scripts/kernel.py revisar arch/arm64/boot/Image`.
 5. **Empaquetar.** La imagen es la cabecera de `respaldo/boot.img` con el kernel nuevo en lugar
-   del viejo. Falta esa herramienta: `scripts/imagen.py` hoy conserva el kernel del respaldo y
-   solo cambia el disco de inicio. El kernel no puede pasar de lo que cabe en la partición
-   (32 MiB).
+   del viejo:
+
+   ```sh
+   scripts/imagen.py --kernel <árbol>/arch/arm64/boot/Image respaldo/boot.img dist/boot-nuevo.img
+   ```
+
+   Comprobado con el kernel del propio respaldo: sale la imagen original, byte por byte. El
+   kernel no puede pasar de lo que cabe en la partición (32 MiB; el actual pesa 26).
 6. **Probar sin arriesgar el arranque normal.** Primero en la partición de **recuperación**,
    junto al disco de inicio de Óxido OS, entrando con las teclas: si el kernel nuevo no
    arranca, encender normal sigue funcionando. Recién después, en `boot`.
@@ -109,7 +147,10 @@ Por orden de provecho:
 
 ## Lo que no se sabe todavía
 
-- Si el código publicado por Samsung compila con esta configuración sin cambios.
+- Si el árbol con los parches compila con esta configuración sin cambios.
 - Si un kernel rehecho arranca. Con el cargador desbloqueado la tablet ya arranca un kernel
   compilado por terceros, así que debería; no está probado aquí.
-- Cuánto cuesta juntar los parches de la 4.4.302 con los cambios del fabricante.
+- Si el kernel con los parches se porta igual que el actual en todo lo que Óxido OS usa (pantalla,
+  sonido, Wi-Fi, Bluetooth, USB, decodificador de video): son los mismos controladores, pero no
+  es el mismo código.
+- Cuánto cuesta llevar Óxido OS al kernel actual del otro camino.

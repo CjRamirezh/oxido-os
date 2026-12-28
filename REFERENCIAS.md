@@ -3,8 +3,10 @@
 Lo que se encontró el 28-12-2026 buscando si ya existía algo como Óxido OS. Fue una búsqueda corta:
 puede haber otros. De cada uno se anota lo que dice su propia página; ninguno se probó aquí.
 
-No apareció ninguno que funcione en la SM-T510, ni uno que haga lo mismo: un solo programa en Rust que
-sea el sistema completo (pantalla, táctil, sonido, USB y Bluetooth) directo sobre el kernel del equipo.
+No apareció ninguno que haga lo mismo: un solo programa en Rust que sea el sistema completo (pantalla,
+táctil, sonido, USB y Bluetooth) directo sobre el kernel del equipo. En la SM-T510 sí hay otros
+sistemas, y sobre todo otros kernels: ver «Para la SM-T510», más abajo (hallados después, al trabajar en
+el kernel).
 
 ## Los más cercanos
 
@@ -12,6 +14,25 @@ sea el sistema completo (pantalla, táctil, sonido, USB y Bluetooth) directo sob
 |---|---|---|---|---|
 | [Cheip OS](https://github.com/cheipstudio-cmyk/cheip-os) | Sistema para teléfonos y tablets que dejaron de recibir actualizaciones | Interfaz y apps en Rust; revive equipos viejos; PIN; Música | Va sobre postmarketOS y el kernel oficial de Linux; interfaz con Slint y chip gráfico; apps de Android por Waydroid; más de veinte equipos en su lista | GPL-3.0 |
 | [TabTop](https://github.com/tonluong/tabtop) | Escritorio Linux para tablets Android viejas | Reemplaza Android y conserva el kernel del fabricante; Bluetooth sin ayuda del kernel | Va sobre Alpine Linux y Xorg; el escritorio es en C y las apps en Rust con Slint; se arranca desde un PC; de Bluetooth, por ahora solo busca | MIT |
+
+## Para la SM-T510
+
+Hallados el 28-12-2026 buscando el código del kernel de la tablet. De cada uno, lo que dice su página.
+
+- [sm-t510-ubuntu](https://github.com/chelovechishee/sm-t510-ubuntu): Ubuntu con GNOME en esta misma
+  tablet, sobre **un kernel Linux actual** (7.3 más sus parches) en vez del 4.4 del fabricante. Dice
+  tener andando pantalla (por KMS), chip gráfico (Panfrost), táctil, Wi-Fi y Bluetooth (los
+  controladores de Samsung, llevados al kernel nuevo), sonido, cámaras, batería y USB-C en los dos
+  papeles. Arranca desde el cargador de Samsung con un programa intermedio propio. Probado por su autor
+  en una tablet, con el mismo cargador que la de este proyecto (T510XXU5CWA1). Sus parches al kernel van
+  bajo GPL-2.0. Es el dato que cambia lo que se creía posible: hasta ahora este proyecto daba por hecho
+  que este procesador no tenía soporte útil en un kernel actual.
+- [android_kernel_gta3xlwifi](https://github.com/gta3xlwifi-dev/android_kernel_gta3xlwifi) y
+  [la copia documentada de oddhap](https://github.com/oddhap/android_kernel_samsung_gta3xlwifi): el
+  kernel 4.4 de Samsung para la SM-T510 **con los parches de la serie hasta la 4.4.302**, la última.
+  Lo usan para LineageOS en la tablet.
+- [T510-R-u5](https://github.com/physwizz/T510-R-u5): el kernel 4.4.177 de la SM-T510 (Android 11), con
+  agregados para tener permisos de administrador en Android.
 
 ## Otros sistemas
 
