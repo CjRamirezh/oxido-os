@@ -17,7 +17,7 @@ Lo que se vio funcionar en el equipo real, no lo que debería funcionar.
 
 | Equipo | Perfil | App de Android | Sin Android, sin reiniciar | Arranque solo | Como sistema del equipo | Notas |
 |---|---|---|---|---|---|---|
-| Samsung Galaxy Tab A 10.1 (2019), SM-T510 | `sm-t510` | Sí | Sí | Sí, desde la partición de recuperación | Sí, en la partición `system` | Pantalla por ION + DECON. Sin Android: sonido por los parlantes (audífonos con cable, sin comprobar), Bluetooth para parlantes y audífonos, archivos y diagnóstico por USB; sin manejo del Wi-Fi. |
+| Samsung Galaxy Tab A 10.1 (2019), SM-T510 | `sm-t510` | Sí | Sí | Sí, desde la partición de recuperación | Sí, en la partición `system` | Pantalla por ION + DECON. Sin Android: sonido por los parlantes (audífonos con cable, sin comprobar), Bluetooth para parlantes y audífonos, giro automático con el sensor de movimiento, archivos y diagnóstico por USB; sin manejo del Wi-Fi. |
 
 El camino completo para un equipo nuevo está en [PORTAR.md](../PORTAR.md).
 
@@ -60,6 +60,9 @@ reconoce el equipo solo, con las señas de `deteccion`; se le puede imponer uno 
 | `sonido.audifonos` | Los controles que arman el camino a los audífonos. Al cambiar de salida, lo que tocó el camino anterior vuelve antes a su valor de `sonido.inicial`. Si falta, el sonido sigue por el parlante aunque se enchufen. |
 | `bluetooth.dispositivo` | El dispositivo del kernel por el que se le habla al chip de Bluetooth (HCI sobre H4). Sin la sección `bluetooth`, el equipo no lo ofrece. |
 | `bluetooth.firmware` | Partición y carpeta donde el controlador del chip busca su firmware, si lo lee él mismo desde `/vendor`. La misma partición que `sonido.firmware`: se monta una sola vez. |
+| `movimiento.entrada` | El nombre con que el kernel presenta el sensor de movimiento entre sus dispositivos de entrada (`adb shell ver /proc/bus/input/devices`): `accelerometer_sensor` en los kernel de Samsung. Sin la sección `movimiento`, la pantalla se gira solo a mano. |
+| `movimiento.por_g` | Cuánto marca el sensor por cada g: el «en total» de `adb shell movimiento 2` con el equipo quieto. |
+| `movimiento.ejes` | De cuál eje del sensor sale cada eje del panel, en este orden: hacia su borde derecho, hacia su borde de arriba y hacia afuera de la pantalla; con un `-` delante si va al revés (`["-y", "x", "z"]`). Si falta: `["x", "y", "z"]`. |
 | `sonido.entrada`, `sonido.microfono` | Por qué entrada se graba y qué controles arman el camino desde el micrófono. Hoy sirven para comprobar el parlante (`sonido oir`). |
 | `sin_android.usb_archivos` | Lo mismo para cuando el equipo ofrece sus documentos por USB, con o sin el puerto de diagnóstico (`04e8:6860`). Si falta, van los genéricos `18d1:4ee1` (solo documentos) y `18d1:4ee2` (documentos y puerto). |
 | `sin_android.usb` | Números de fabricante y producto con que el equipo se presenta por USB en el puerto de diagnóstico (`04e8:685d`). Conviene usar los que ya usa su recuperación: el PC ya les da permiso. Si falta, van los genéricos `18d1:4ee7`. |

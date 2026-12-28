@@ -332,6 +332,17 @@ impl Giro {
         })
     }
 
+    /// El giro con que lo dibujado queda derecho cuando ese borde del panel apunta al cielo.
+    pub fn con_arriba(lado: crate::movimiento::Lado) -> Giro {
+        use crate::movimiento::Lado;
+        match lado {
+            Lado::Arriba => Giro::Normal,
+            Lado::Derecha => Giro::Derecha,
+            Lado::Abajo => Giro::Invertido,
+            Lado::Izquierda => Giro::Izquierda,
+        }
+    }
+
     pub fn siguiente(self) -> Giro {
         match self {
             Giro::Normal => Giro::Derecha,

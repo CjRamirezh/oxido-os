@@ -17,8 +17,9 @@ Las apps (Ajustes, Notas, Terminal, Dibujo, Calculadora, Archivos, Monitor, Guí
 Música, Gestor de apps y, si está su código, PDFCraft) son las mismas en los cinco casos.
 
 Sin Android el sistema hace él mismo lo que normalmente hace Android: pone los píxeles, lee el
-táctil y **saca el sonido** (le entrega su firmware a los chips de audio y le habla directo a
-la tarjeta de sonido del kernel).
+táctil, **saca el sonido** (le entrega su firmware a los chips de audio y le habla directo a
+la tarjeta de sonido del kernel) y **gira la pantalla** cuando la persona gira la tablet,
+leyendo su sensor de movimiento.
 
 Sin Android, además, la tablet se conecta a un computador por el cable USB de dos maneras, las
 dos hechas aquí y las dos cerradas mientras la persona no las abra: aparece en el administrador
@@ -86,6 +87,12 @@ Comprobado en la tablet real (SM-T510; el 25-12-2026 con LineageOS 21 de 32 bits
   persona lo oyó bien, también desde lejos (sin medir la distancia). La tablet lee el volumen del
   parlante y se lo cambia: bajado al 80 %, el parlante informó 79 % al reconectarse.
 
+- **El giro automático** (28-12-2026): con la tablet apaisada, el borde derecho arriba, la
+  pantalla giró sola al arrancar; puesta en vertical, con el puerto USB abajo, volvió sola. Una
+  persona la vio derecha las dos veces, y las lecturas del sensor calzan con cada posición. En el
+  registro del kernel consta que el sensor se apaga al dormirse la pantalla y se enciende al
+  despertar. Ver «El giro automático».
+
 Comprobado solo en el emulador (26-12-2026, QEMU con un kernel Linux 7.0):
 
 - **La pantalla por DRM/KMS**, el camino de los kernels actuales, con tres controladores
@@ -111,6 +118,9 @@ No comprobado:
 - **Del Bluetooth**: que los botones de volumen de un aparato real muevan el control de la tablet
   (probado contra un parlante simulado), sus botones de pausa y siguiente, el alcance en metros,
   cuánta batería gasta y otros modelos: se probó uno solo.
+- **Del giro automático**: las otras dos posiciones (cabeza abajo, y apaisada hacia el otro lado),
+  que acostada en una mesa se quede como estaba, que no gire al sacudirla y desactivarlo en
+  Ajustes. Las reglas están probadas en el PC con lecturas inventadas, no con la tablet en la mano.
 - Del sonido: qué tan fuerte y limpio suena para una persona (se midió con el micrófono de la
   tablet, que dice que suena y a qué altura, no cómo), y sesiones largas de música.
 - «Apagar tablet» desde Óxido OS, y que Óxido OS borre la orden de arranque que deja
@@ -397,6 +407,7 @@ intérprete de Unix: entiende sus propias órdenes y nada más.
 |---|---|
 | Saber cómo está | `adb shell estado` |
 | Leer lo que anotó el sistema, o el kernel | `adb shell registro` · `adb shell kernel` |
+| Ver qué lee el sensor de movimiento | `adb shell movimiento` · `adb shell movimiento 2` |
 | Ver la pantalla | `adb exec-out captura > foto.png` |
 | Tocarla | `adb shell tocar 600 960` · `adb shell deslizar 600 1500 600 400` |
 | Escribir | `adb shell texto hola` · `adb shell intro` |
@@ -653,6 +664,52 @@ segundos de silencio antes de la música.
 **Probarlo sin radio.** `scripts/parlante_virtual.py` simula el chip y un parlante. Con él,
 `PARLANTE=1 PUERTO=1 scripts/emulador.sh correr` arranca el sistema completo con un parlante cerca.
 
+## El giro automático
+
+La pantalla gira sola cuando se gira la tablet. Sin Android, eso es leer el sensor de movimiento
+(un acelerómetro) directo del kernel y decidir qué borde de la pantalla quedó hacia arriba.
+
+Se desactiva en Ajustes › Pantalla («Rotación automática») o en el panel rápido. El botón «Girar»
+sigue sirviendo: lo que se gira a mano se respeta hasta que la tablet se gire de verdad.
+
+Para que no moleste, no decide de inmediato:
+
+- Acostada en una mesa (a menos de 24° de la horizontal) se queda como estaba.
+- En diagonal también: para cambiar hay que pasar de los 60° hacia el lado nuevo.
+- La posición nueva tiene que mantenerse medio segundo, y mientras se mueve o se sacude no cuenta.
+
+Con la pantalla apagada o el giro desactivado, el sensor queda apagado. Al despertar se decide de
+nuevo: si la tablet se giró mientras dormía, la pantalla aparece como estaba y gira en menos de un
+segundo.
+
+**Cómo se averiguó.** El kernel de la tablet presenta el sensor como un dispositivo de entrada más
+(`accelerometer_sensor`), pero apagado y sin decir cómo se usa. Lo que hacía Android con él está
+en una biblioteca cerrada del fabricante; no hizo falta abrirla:
+
+- El kernel es código abierto, y el controlador del sensor (`lis2ds`, para el chip LIS2DS de
+  STMicroelectronics), tal como está publicado para esta familia de procesadores, muestra que se enciende escribiendo un 1 en su archivo `enable`, que el
+  ritmo va en `poll_delay` en nanosegundos (200 ms como máximo), y que cada lectura llega como
+  tres movimientos relativos (X, Y, Z) más la hora en otros dos códigos.
+- El mismo código fija la escala en ±4 g, que según la hoja de datos del chip son unas 8197
+  unidades por g. Medido con la tablet quieta: entre 8130 y 8160.
+- Los ejes no se pueden deducir: dependen de cómo está soldado el chip. Se averiguaron poniendo la
+  tablet en dos posiciones conocidas y leyendo qué eje marcaba. En esta tablet coinciden con los
+  de la pantalla: X hacia el borde derecho, Y hacia el de arriba y Z hacia quien la mira.
+
+Todo eso quedó en el perfil del equipo (sección `movimiento`). `adb shell movimiento` muestra el
+sensor, su última lectura y qué borde da por puesto arriba; `adb shell movimiento 2` lo enciende
+dos segundos y lista cada lectura, que es lo que hace falta para llenar esa sección en otro
+equipo (ver [PORTAR.md](PORTAR.md)).
+
+Por dentro: `src/movimiento.rs` tiene las reglas, sin leer ni escribir nada, y
+`src/directo/acelerometro.rs` abre el sensor en un hilo aparte que despierta al sistema solo
+cuando la decisión cambia.
+
+Lo que no usa: el mismo chip cuenta pasos y detecta inclinación y movimiento por su cuenta, y el
+kernel los ofrece como otros dispositivos de entrada. Tampoco se usa la calibración de fábrica
+(el controlador la busca en una partición que Óxido OS no monta); para saber qué borde está arriba
+no hace falta.
+
 ## El kernel
 
 Óxido OS corre sobre el kernel Linux que ya tiene cada equipo. La carpeta [`kernel/`](kernel/README.md)
@@ -674,6 +731,7 @@ src/lib.rs          el sistema: arranque, bloqueo, escritorio, barras, panel rá
 src/apps.rs …       las apps (pdfapp.rs, music.rs, store.rs, shell.rs, keyboard.rs, guide.rs)
 src/bloqueo.rs      el PIN: cómo se guarda y cuánto se espera tras un error; pin.rs, su teclado
 src/memoria.rs      lo que el sistema recuerda entre encendidos (estado.json)
+src/movimiento.rs   el giro automático: de las lecturas del sensor al borde que quedó arriba
 src/perfil.rs       el perfil del equipo: lee equipos/*.json y reconoce en cuál corre
 src/plataforma/     el equipo real: batería, memoria, brillo, apps de Android (por JNI)
 src/raster.rs       dibujante por software: triángulos de egui → píxeles, por baldosas
@@ -681,8 +739,9 @@ src/directo/        sin Android: pantalla (pantalla.rs elige entre DRM/KMS —km
                     framebuffer clásico e ION + DECON de Samsung), táctil (evdev), bucle
                     principal, inicio.rs (ser el /init del sistema), usb.rs (el equipo como
                     dispositivo USB), puerto/ (el puerto de diagnóstico: el protocolo de adb),
-                    archivos_usb/ (los archivos por USB: el protocolo MTP) y firmware.rs
-                    (entregarles su firmware a los chips que lo piden)
+                    archivos_usb/ (los archivos por USB: el protocolo MTP), firmware.rs
+                    (entregarles su firmware a los chips que lo piden) y acelerometro.rs (el
+                    sensor de movimiento)
 src/sonido/         el sonido sin Android: alsa.rs (mezclador, salidas y entradas, hablándole al
                     kernel), remuestreo.rs (cambiar de frecuencia) y el hilo que decodifica y toca
 src/bluetooth/      el Bluetooth: hci.rs (hablarle al chip), pila.rs (conexiones, emparejar y

@@ -58,6 +58,7 @@ const NOMBRES: &[(&str, &[&str])] = &[
     ("borrar", &["delete"]),
     ("suma", &["checksum"]),
     ("sonido", &["sound"]),
+    ("movimiento", &["motion"]),
     ("bluetooth", &[]),
     ("reiniciar", &["reboot", "restart"]),
     ("apagar", &["poweroff", "shutdown"]),
@@ -137,6 +138,11 @@ Sound (without Android the system talks to the kernel's sound card itself)
   sound listen [seconds] [input]   record from the microphone (3 s) into oido.wav, in the data
                           folder: to check the speaker sounds without being there to hear it
 
+Motion (the sensor that tells which way the device is held; with it the screen turns by itself)
+  motion [seconds]        the sensor, its latest reading and which edge of the screen it takes
+                          to be up; with seconds (up to 4), it turns the sensor on for that
+                          long and lists every reading that arrives
+
 Bluetooth
   bluetooth status        whether it is on, and the devices paired or found
   bluetooth on|off|search
@@ -191,6 +197,11 @@ Sonido (sin Android, el sistema le habla él mismo a la tarjeta de sonido del ke
   sonido tono [segundos] [salida]   toca un tono de prueba (2 s) por donde esté puesto el camino
   sonido oir [segundos] [entrada]   graba con el micrófono (3 s) en oido.wav, en la carpeta de
                           datos: para comprobar que el parlante suena sin estar ahí para oírlo
+
+Movimiento (el sensor que dice cómo está puesto el equipo; con él la pantalla gira sola)
+  movimiento [segundos]   el sensor, su última lectura y qué borde de la pantalla da por
+                          puesto arriba; con segundos (hasta 4), lo enciende ese rato y
+                          lista cada lectura que llega
 
 Bluetooth
   bluetooth               si está encendido, y los aparatos emparejados o hallados
@@ -626,6 +637,97 @@ fn sonido(argumento: &str, datos: &Path, idioma: Idioma) -> Respuesta {
     }
 }
 
+/// El sensor de movimiento: qué es, qué está leyendo y qué entiende de eso. Con segundos, lo
+/// deja encendido ese rato (aunque el giro automático esté desactivado) y lista las lecturas
+/// crudas: sirve para averiguar, en un equipo nuevo, cuánto marca por cada g y cómo van sus ejes.
+fn movimiento(argumento: &str, idioma: Idioma) -> Respuesta {
+    use crate::directo::acelerometro;
+    let Some(perfil) = crate::perfil::actual().movimiento.as_ref() else {
+        return Respuesta::mal(idioma.t(
+            "el perfil de este equipo no anota un sensor de movimiento (sección «movimiento»)\n",
+            "this device's profile lists no motion sensor (section «movimiento»)\n",
+        ));
+    };
+    let segundos = argumento.replace(',', ".").parse::<f64>().ok().filter(|s| *s > 0.0);
+    let desde = acelerometro::estado().map(|e| e.lecturas).unwrap_or(0);
+    let estado = match segundos {
+        Some(s) => acelerometro::observar(s),
+        None => acelerometro::estado(),
+    };
+    let Some(e) = estado else {
+        return Respuesta::mal(idioma.t("el sensor de movimiento no está en marcha (solo se abre cuando Óxido OS maneja la pantalla)\n", "the motion sensor is not running (it is only opened when Óxido OS drives the screen)\n"));
+    };
+    let mut t = String::new();
+    if let Some(falla) = &e.falla {
+        t += &format!("{}: {falla}\n", idioma.t("falla", "failure"));
+    }
+    if e.nombre.is_empty() {
+        t += &format!("{}: {}\n", idioma.t("sensor: todavía no aparece el que anota el perfil", "sensor: the one the profile lists has not shown up yet"), perfil.entrada);
+        return Respuesta::bien(t);
+    }
+    t += &match idioma {
+        Idioma::Es => format!(
+            "sensor: {} en {} · {} · {} lecturas\n",
+            e.nombre,
+            e.ruta,
+            match (e.con_interruptor, e.encendido) {
+                (false, _) => "el kernel lo entrega siempre encendido",
+                (true, true) => "encendido",
+                (true, false) => "apagado (se enciende con el giro automático y la pantalla despierta)",
+            },
+            e.lecturas
+        ),
+        Idioma::En => format!(
+            "sensor: {} at {} · {} · {} readings\n",
+            e.nombre,
+            e.ruta,
+            match (e.con_interruptor, e.encendido) {
+                (false, _) => "the kernel keeps it always on",
+                (true, true) => "on",
+                (true, false) => "off (it turns on with auto-rotate and the screen awake)",
+            },
+            e.lecturas
+        ),
+    };
+    t += &format!("{}: {} · {}: {}\n", idioma.t("perfil: por cada g marca", "profile: per g it reads"), perfil.por_g, idioma.t("ejes del panel (derecha, arriba, afuera)", "panel axes (right, up, out)"), perfil.ejes.join(" "));
+    if let Some(s) = segundos {
+        let nuevas = (e.lecturas - desde.min(e.lecturas)) as usize;
+        t += &match idioma {
+            Idioma::Es => format!("en {s} s llegaron {nuevas} lecturas (x y z, como las entrega el sensor):\n"),
+            Idioma::En => format!("in {s} s {nuevas} readings arrived (x y z, as the sensor gives them):\n"),
+        };
+        let saltar = e.recientes.len().saturating_sub(nuevas);
+        for (cuando, l) in e.recientes.iter().skip(saltar) {
+            let fuerza = ((l[0] as f64).powi(2) + (l[1] as f64).powi(2) + (l[2] as f64).powi(2)).sqrt();
+            t += &format!("  {cuando:9.2} s  {:7} {:7} {:7}   {} {fuerza:.0}\n", l[0], l[1], l[2], idioma.t("en total", "in all"));
+        }
+    } else if let Some((_, l)) = e.recientes.back() {
+        t += &format!("{}: {} {} {}\n", idioma.t("última lectura (x y z, como la entrega el sensor)", "latest reading (x y z, as the sensor gives it)"), l[0], l[1], l[2]);
+    }
+    match (&e.lectura, e.encendido) {
+        (Some(l), true) => {
+            t += &match idioma {
+                Idioma::Es => format!(
+                    "en el panel: derecha {:+.2} g · arriba {:+.2} g · afuera {:+.2} g · en total {:.2} g\nel cielo queda a {:.0}° (0 = borde de arriba, 90 = borde derecho) · la pantalla se levanta {:.0}° de la horizontal\n",
+                    l.g[0], l.g[1], l.g[2], l.fuerza, l.angulo, l.inclinacion
+                ),
+                Idioma::En => format!(
+                    "on the panel: right {:+.2} g · up {:+.2} g · out {:+.2} g · in all {:.2} g\nthe sky is at {:.0}° (0 = top edge, 90 = right edge) · the screen is raised {:.0}° from level\n",
+                    l.g[0], l.g[1], l.g[2], l.fuerza, l.angulo, l.inclinacion
+                ),
+            };
+            t += &match (e.lado, idioma) {
+                (Some(lado), Idioma::Es) => format!("borde que queda arriba: {}\n", lado.nombre()),
+                (Some(lado), Idioma::En) => format!("edge taken to be up: {}\n", lado.nombre_en()),
+                (None, Idioma::Es) => "borde que queda arriba: sin decidir (acostada, en diagonal, moviéndose o recién encendido)\n".to_string(),
+                (None, Idioma::En) => "edge taken to be up: undecided (lying flat, diagonal, moving or just turned on)\n".to_string(),
+            };
+        }
+        _ => t += idioma.t("sin lecturas ahora: prueba  adb shell movimiento 2\n", "no readings right now: try  adb shell motion 2\n"),
+    }
+    Respuesta::bien(t)
+}
+
 /// El tamaño y la suma de un archivo, leyéndolo por trozos: un archivo de varios gigabytes no
 /// cabe en la memoria del equipo.
 pub fn suma_de_archivo(ruta: &Path) -> std::io::Result<(u64, u32)> {
@@ -769,6 +871,7 @@ pub fn sin_el_sistema(orden: &str, entrada: Vec<u8>, datos: &Path, idioma: Idiom
             }
         }
         "sonido" => sonido(argumento, datos, idioma),
+        "movimiento" => movimiento(argumento, idioma),
         "suma" => {
             let Some(ruta) = ruta_segura(datos, argumento).filter(|_| !argumento.is_empty()) else { return Respuesta::mal(format!("{}: {fuera}", idioma.t("suma <archivo>", "checksum <file>"))) };
             // Sumar tarda, y mientras tanto este hilo no atiende al computador: `adb` da por

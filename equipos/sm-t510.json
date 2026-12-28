@@ -141,6 +141,11 @@
       ["HP HP On", "1"]
     ]
   },
+  "movimiento": {
+    "entrada": "accelerometer_sensor",
+    "por_g": 8192,
+    "ejes": ["x", "y", "z"]
+  },
   "bluetooth": {
     "dispositivo": "/dev/scsc_h4_0",
     "firmware": { "particion": "vendor", "carpetas": ["etc/wifi"] }

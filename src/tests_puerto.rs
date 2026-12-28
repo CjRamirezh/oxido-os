@@ -401,7 +401,7 @@ fn cada_orden_tiene_nombre_en_espanol_y_en_ingles() {
     assert!(salida("read ../x").0.contains("inside the data folder"));
     assert!(salida("leer ../x").0.contains("dentro de la carpeta de datos"));
     // Las dos ayudas nombran las mismas órdenes: ninguna quedó sin su par.
-    for (es, en) in [("estado", "status"), ("captura", "screenshot"), ("tocar", "tap"), ("deslizar", "swipe"), ("escribir", "write"), ("actualizar", "update"), ("apagar", "poweroff")] {
+    for (es, en) in [("estado", "status"), ("captura", "screenshot"), ("tocar", "tap"), ("deslizar", "swipe"), ("escribir", "write"), ("actualizar", "update"), ("apagar", "poweroff"), ("movimiento", "motion")] {
         assert!(AYUDA.contains(es) && HELP.contains(en), "{es} / {en}");
     }
 }

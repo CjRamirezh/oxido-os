@@ -23,6 +23,7 @@ pub mod bluetooth;
 mod guide;
 mod keyboard;
 pub mod memoria;
+pub mod movimiento;
 mod music;
 mod pin;
 mod tunes;
@@ -38,6 +39,8 @@ mod store;
 mod tests;
 #[cfg(test)]
 mod tests_perfil;
+#[cfg(test)]
+mod tests_movimiento;
 #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
 mod tests_directo;
 #[cfg(all(test, any(target_os = "linux", target_os = "android")))]

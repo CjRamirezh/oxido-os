@@ -5,6 +5,7 @@
 //! Es el mismo sistema (las mismas apps) que el simulador y la app de Android; solo
 //! cambia quién pone los píxeles y de dónde vienen los toques.
 
+pub mod acelerometro;
 pub mod inicio;
 pub mod kms;
 pub mod pantalla;
@@ -1101,6 +1102,8 @@ pub fn principal(mut o: Opciones) -> i32 {
     let mut llegados: Vec<(String, String)> = Vec::new();
     let mut ultima_llegada = Instant::now();
     let mut dedo_remoto = DedoRemoto::default();
+    // El sensor de movimiento, si el perfil del equipo dice cuál es: con él la pantalla gira sola.
+    let sensor = crate::perfil::actual().movimiento.as_ref().map(|m| acelerometro::Sensor::abrir(&m.entrada, m.ejes(), m.por_g));
     // Los audífonos solo cuentan si el perfil del equipo dice cómo llevarles el sonido.
     let con_audifonos = crate::perfil::actual().sonido.as_ref().is_some_and(|s| !s.audifonos.is_empty());
     let mut enchufados = false;
@@ -1134,7 +1137,7 @@ pub fn principal(mut o: Opciones) -> i32 {
         let tope = if o.control.is_some() { 250 } else { 1000 };
         let ms = espera.as_millis().min(tope) as i32;
         if ms > 0 {
-            let avisos: Vec<i32> = puerto.iter().map(|p| p.aviso).chain(archivos_usb.iter().map(|a| a.aviso)).chain(bluetooth.iter().filter_map(|b| b.aviso())).collect();
+            let avisos: Vec<i32> = puerto.iter().map(|p| p.aviso).chain(archivos_usb.iter().map(|a| a.aviso)).chain(bluetooth.iter().filter_map(|b| b.aviso())).chain(sensor.iter().map(|s| s.aviso)).collect();
             tactil::esperar(&entradas, ms, &avisos);
         }
         let ahora = inicio.elapsed().as_secs_f64();
@@ -1479,8 +1482,24 @@ pub fn principal(mut o: Opciones) -> i32 {
             motor.dibujante.repintar_todo = true;
             primero = true;
         }
-        if girar {
-            giro = giro.siguiente();
+        // El giro: a mano (un paso más), o solo, cuando el sensor de movimiento dice que otro
+        // borde quedó arriba. El sensor avisa solo cuando su decisión cambia: girar a mano se
+        // respeta hasta que el equipo se gire de verdad.
+        let mut nuevo_giro = girar.then(|| giro.siguiente());
+        if let Some(s) = &sensor {
+            s.vaciar_aviso();
+            let automatico = os.settings.autorotate && !dormida;
+            s.querer(automatico);
+            if let Some(lado) = s.cambio().filter(|_| automatico && nuevo_giro.is_none()) {
+                let pedido = Giro::con_arriba(lado);
+                if pedido != giro {
+                    registrar(&format!("sensor de movimiento: quedó arriba el borde «{}» del panel: se gira la pantalla", lado.nombre()));
+                    nuevo_giro = Some(pedido);
+                }
+            }
+        }
+        if let Some(pedido) = nuevo_giro {
+            giro = pedido;
             let _ = std::fs::write(&archivo_giro, match giro {
                 Giro::Normal => "0",
                 Giro::Derecha => "90",

@@ -57,6 +57,9 @@ pub struct Perfil {
     /// El chip de Bluetooth, sin Android. Sin esto, el equipo no ofrece Bluetooth.
     #[serde(default)]
     pub bluetooth: Option<ChipBluetooth>,
+    /// El sensor de movimiento, sin Android. Sin esto, la pantalla se gira solo a mano.
+    #[serde(default)]
+    pub movimiento: Option<Movimiento>,
     #[serde(default)]
     pub android: Android,
     /// Solo si se arma una imagen de arranque para este equipo.
@@ -228,6 +231,33 @@ pub struct ChipBluetooth {
     pub firmware: Option<Firmware>,
 }
 
+/// El sensor de movimiento (acelerómetro) cuando no hay Android: con él la pantalla gira sola.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Movimiento {
+    /// El nombre con que el kernel lo presenta entre sus dispositivos de entrada
+    /// (`/proc/bus/input/devices`): «accelerometer_sensor» en los kernel de Samsung.
+    pub entrada: String,
+    /// Cuánto marca por cada g (lo que marca en total con el equipo quieto).
+    pub por_g: f32,
+    /// De cuál eje del sensor sale cada eje del panel, en este orden: hacia el borde derecho,
+    /// hacia el borde de arriba y hacia afuera de la pantalla. Con un «-» delante si va al
+    /// revés: `["-y", "x", "z"]`. El panel se mira como lo numera el kernel.
+    #[serde(default = "ejes_derechos")]
+    pub ejes: Vec<String>,
+}
+
+fn ejes_derechos() -> Vec<String> {
+    vec!["x".into(), "y".into(), "z".into()]
+}
+
+impl Movimiento {
+    /// Los ejes, ya entendidos (al leer el perfil se comprobó que están bien escritos).
+    pub fn ejes(&self) -> crate::movimiento::Ejes {
+        crate::movimiento::Ejes::desde(&self.ejes).unwrap_or_default()
+    }
+}
+
 /// Dónde dejó el fabricante el firmware de sus chips: en qué partición y en qué carpetas.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -311,6 +341,12 @@ impl Perfil {
         if let (Some(a), Some(b)) = (p.sonido.as_ref().and_then(|s| s.firmware.as_ref()), p.bluetooth.as_ref().and_then(|b| b.firmware.as_ref())) {
             if a.particion != b.particion {
                 return Err(format!("sonido.firmware y bluetooth.firmware deben usar la misma partición (dicen «{}» y «{}»)", a.particion, b.particion));
+            }
+        }
+        if let Some(m) = &p.movimiento {
+            crate::movimiento::Ejes::desde(&m.ejes).map_err(|e| format!("movimiento.ejes: {e}"))?;
+            if m.entrada.is_empty() || !(m.por_g > 0.0) {
+                return Err("movimiento: hace falta el nombre del sensor (entrada) y cuánto marca por cada g (por_g, mayor que 0)".into());
             }
         }
         if !CaminoDePantalla::NOMBRES.contains(&p.sin_android.pantalla.as_str()) {

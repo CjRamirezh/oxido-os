@@ -366,6 +366,8 @@ mismo que las opciones del mismo nombre de `oxido-directo --ayuda` (`oxido.barra
 | En el administrador de archivos aparece, pero vacío | Está bloqueado, o espera que acepten en su pantalla | Desbloquearlo; aceptar la pregunta |
 | Música avanza pero no se oye nada | El perfil no describe el sonido, o el camino al parlante no es ese | `adb shell sonido`; ver «El sonido en otro equipo» |
 | Una canción no suena o va lenta y las demás sí | Está grabada a una frecuencia que la salida no acepta | Sacar esa frecuencia de `sonido.frecuencias`: el sistema la convierte |
+| La pantalla no gira sola | El perfil no anota el sensor de movimiento, o el kernel lo llama de otra forma | `adb shell movimiento`; ver «El sensor de movimiento en otro equipo» |
+| Gira sola, pero queda de lado o cabeza abajo | Los ejes del sensor no son los del panel | Corregir `movimiento.ejes` con las dos posiciones de esa sección |
 | «Archivos por USB» dice que el kernel no lo aceptó | Al kernel le falta FunctionFS, o no admite dos interfaces a la vez | `scripts/kernel.py revisar`; el motivo queda en `adb shell registro` |
 | El equipo se reinicia solo al copiar o cancelar por el cable | Un defecto del kernel en su parte USB (en la SM-T510 hubo uno) | Dejar un archivo `depurar-archivos-usb` en la carpeta de datos, repetir y leer `archivos-usb.log`: muestra lo último que hizo antes de caer |
 
@@ -416,8 +418,32 @@ la partición va en `bluetooth.firmware`: Óxido OS abre el chip desde una carpe
 esa partición. Un kernel con Bluetooth propio (`CONFIG_BT`) puede quedarse con el chip: ahí el
 dispositivo no estará libre.
 
+## El sensor de movimiento en otro equipo
+
+Con él la pantalla gira sola. Va en la sección `movimiento` del perfil; sin ella, se gira a mano.
+
+1. **¿Cómo se llama?** `adb shell ver /proc/bus/input/devices` lista los dispositivos de entrada.
+   En los kernel de Samsung es `accelerometer_sensor`. Ese nombre va en `movimiento.entrada`, con
+   `por_g` en 1 mientras tanto.
+2. **¿Entrega lecturas?** `adb shell movimiento 2` lo enciende dos segundos y lista lo que llega.
+   Óxido OS lo enciende escribiendo en sus archivos `enable` y `poll_delay`, como piden los kernel
+   de Samsung; si el del equipo no los tiene, lo lee tal cual. Si no llega nada, hay que mirar en
+   el código de su controlador cómo se enciende.
+3. **¿Cuánto marca por g?** Con el equipo quieto, el «en total» de cada lectura: va en `por_g`.
+4. **¿Cómo van los ejes?** Con el equipo parado en vertical (como lo numera el kernel: `--giro 0`
+   se ve derecho), el eje que marca casi todo es el «arriba» del panel; si marca negativo, lleva
+   un `-`. Girado un cuarto de vuelta, de modo que su borde derecho quede arriba, el eje que marca
+   es el «derecha». Acostado con la pantalla hacia el techo, el que marca es el «afuera». Los tres,
+   en ese orden (derecha, arriba, afuera), van en `movimiento.ejes`.
+5. **Probar**: girarlo hacia sus cuatro lados. `adb shell movimiento` dice qué borde da por puesto
+   arriba, y `adb shell registro` anota cada giro.
+
+Solo entiende sensores que el kernel entrega como dispositivo de entrada. Los kernels actuales
+suelen ofrecerlos por otro camino (`/sys/bus/iio`), que Óxido OS todavía no lee.
+
 ## Lo que falta
 
+- El sensor de movimiento por `/sys/bus/iio`, que es donde lo dejan los kernels actuales.
 - Sin Android no hay manejo del Wi-Fi. Los audífonos con cable están escritos, sin comprobar en un
   equipo real. El Bluetooth está probado en un solo equipo, con un solo parlante.
 - El Bluetooth de los chips que piden su firmware por el mismo canal (la mayoría de los Broadcom,
