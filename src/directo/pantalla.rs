@@ -252,12 +252,41 @@ impl Drop for BufferIon {
 /// La cuenta de dos imágenes que se alternan: una está en pantalla y en la otra se dibuja
 /// el fotograma siguiente. La de atrás siempre tiene dos fotogramas de atraso, así que hay
 /// que copiarle lo que cambió ahora y también lo que cambió en el fotograma anterior.
+/// Un rectángulo del panel, en sus píxeles: de `x0` a `x1` y de `y0` a `y1`, sin incluir los finales.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Zona {
+    pub x0: usize,
+    pub y0: usize,
+    pub x1: usize,
+    pub y1: usize,
+}
+
+impl Zona {
+    pub fn todo(w: usize, h: usize) -> Zona {
+        Zona { x0: 0, y0: 0, x1: w, y1: h }
+    }
+
+    /// El rectángulo más chico que contiene a los dos.
+    pub fn unir(self, o: Zona) -> Zona {
+        Zona { x0: self.x0.min(o.x0), y0: self.y0.min(o.y0), x1: self.x1.max(o.x1), y1: self.y1.max(o.y1) }
+    }
+
+    /// Recortada al panel.
+    pub fn dentro_de(self, w: usize, h: usize) -> Zona {
+        Zona { x0: self.x0.min(w), y0: self.y0.min(h), x1: self.x1.min(w), y1: self.y1.min(h) }
+    }
+
+    pub fn pixeles(self) -> usize {
+        self.x1.saturating_sub(self.x0) * self.y1.saturating_sub(self.y0)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct DosImagenes {
     /// Cuál se está dibujando ahora.
     pub atras: usize,
-    /// Filas que cambiaron en el fotograma anterior (hay que repetirlas en la otra imagen).
-    danio_previo: Option<(usize, usize)>,
+    /// Lo que cambió en el fotograma anterior (hay que repetirlo en la otra imagen).
+    danio_previo: Option<Zona>,
     /// Fotogramas enteros que faltan por copiar (los dos primeros, y tras un giro).
     completos: u8,
 }
@@ -271,12 +300,19 @@ impl DosImagenes {
     /// Dadas las filas del panel que cambiaron en este fotograma (`None` = todas), dice
     /// cuáles hay que copiar a la imagen de atrás (`None` = todas).
     pub fn filas_por_copiar(&mut self, ahora: Option<(usize, usize)>) -> Option<(usize, usize)> {
+        self.zona_por_copiar(ahora.map(|(y0, y1)| Zona { x0: 0, y0, x1: usize::MAX, y1 })).map(|z| (z.y0, z.y1))
+    }
+
+    /// Lo mismo con el rectángulo entero: dada la zona del panel que cambió en este fotograma
+    /// (`None` = todo), dice cuál hay que copiar a la imagen de atrás (`None` = todo). Es la
+    /// de ahora más la del fotograma anterior, que la imagen de atrás todavía no tiene.
+    pub fn zona_por_copiar(&mut self, ahora: Option<Zona>) -> Option<Zona> {
         let copiar = if self.completos > 0 {
             self.completos -= 1;
             None
         } else {
             match (ahora, self.danio_previo) {
-                (Some((a0, a1)), Some((p0, p1))) => Some((a0.min(p0), a1.max(p1))),
+                (Some(a), Some(p)) => Some(a.unir(p)),
                 _ => None,
             }
         };
@@ -358,6 +394,19 @@ impl Giro {
             Giro::Normal | Giro::Invertido => (ancho, alto),
             Giro::Derecha | Giro::Izquierda => (alto, ancho),
         }
+    }
+
+    /// Una zona de lo dibujado, llevada a píxeles del panel (de `w`×`h`).
+    pub fn zona_del_panel(self, d: Dano, w: usize, h: usize) -> Zona {
+        let z = match self {
+            Giro::Normal => Zona { x0: d.x0, y0: d.y0, x1: d.x1, y1: d.y1 },
+            Giro::Invertido => Zona { x0: w.saturating_sub(d.x1), y0: h.saturating_sub(d.y1), x1: w.saturating_sub(d.x0), y1: h.saturating_sub(d.y0) },
+            // Panel (x, y) ← dibujo (y, w-1-x).
+            Giro::Derecha => Zona { x0: w.saturating_sub(d.y1), y0: d.x0, x1: w.saturating_sub(d.y0), y1: d.x1 },
+            // Panel (x, y) ← dibujo (h-1-y, x).
+            Giro::Izquierda => Zona { x0: d.y0, y0: h.saturating_sub(d.x1), x1: d.y1, y1: h.saturating_sub(d.x0) },
+        };
+        z.dentro_de(w, h)
     }
 
     /// Un punto del panel (donde tocó el dedo) llevado a lo que se dibuja.
@@ -662,65 +711,34 @@ impl Pantalla {
             return Err(io::Error::other("lo dibujado no tiene el tamaño de la pantalla"));
         }
         let (w, h) = (self.ancho, self.alto);
-        // La zona que cambió, llevada a filas del panel según el giro.
-        let filas = dano.map(|d| match giro {
-            Giro::Normal => (d.y0, d.y1),
-            Giro::Invertido => (h.saturating_sub(d.y1), h.saturating_sub(d.y0)),
-            Giro::Derecha => (d.x0, d.x1),
-            Giro::Izquierda => (h.saturating_sub(d.x1), h.saturating_sub(d.x0)),
-        });
+        // La zona que cambió, llevada a píxeles del panel según el giro.
+        let zona = dano.map(|d| giro.zona_del_panel(d, w, h));
         // Destino: dónde se escribe, cuánto mide cada fila, dónde va cada color dentro del
-        // píxel (rojo, verde, azul y los bits de «opaco») y qué filas hay que copiar.
-        let (mem, paso, (sr, sg, sb, op), filas) = match &mut self.salida {
+        // píxel (rojo, verde, azul y los bits de «opaco») y qué zona hay que copiar.
+        let (mem, paso, formato, zona) = match &mut self.salida {
             // Con dos imágenes alternadas (Samsung y DRM/KMS) se dibuja en la de atrás.
             Salida::Decon(_, d) => {
-                let copiar = d.dos.filas_por_copiar(filas);
+                let copiar = d.dos.zona_por_copiar(zona);
                 (d.buffers[d.dos.atras].mem, w * 4, (0, 8, 16, 0xFF00_0000u32), copiar)
             }
             Salida::Kms(k) => {
                 let (mem, paso) = k.destino()?;
                 let f = k.formato;
-                (mem, paso, (f.rojo, f.verde, f.azul, f.opaco), k.dos.filas_por_copiar(filas))
+                (mem, paso, (f.rojo, f.verde, f.azul, f.opaco), k.dos.zona_por_copiar(zona))
             }
             // El framebuffer clásico es una sola imagen: la que está en pantalla.
             Salida::Clasico(fb) => {
                 if fb.paso * h > fb.mem_len {
                     return Err(io::Error::other("la memoria de la pantalla es más chica que la imagen"));
                 }
-                (fb.mem, fb.paso, (fb.rojo, fb.verde, fb.azul, fb.opaco), filas)
+                (fb.mem, fb.paso, (fb.rojo, fb.verde, fb.azul, fb.opaco), zona)
             }
         };
-        let conv = move |p: u32| pixel_de_pantalla(p, sr, sg, sb, op);
-        // Cada fila del panel se arma leyendo lo dibujado en la dirección que toca según el giro.
-        let fila = |y: usize, dst: &mut [u32]| fila_del_panel(lienzo, giro, w, h, y, dst, &conv);
-        let (y0, y1) = match filas {
-            Some((a, b)) => (a.min(h), b.min(h)),
-            None => (0, h),
-        };
-        let hilos = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 8);
-        let total = y1.saturating_sub(y0);
-        if total == 0 {
-            return Ok(());
+        let zona = zona.unwrap_or(Zona::todo(w, h)).dentro_de(w, h);
+        if zona.pixeles() > 0 {
+            // (La memoria de la pantalla mide al menos `paso` × `h` bytes: se pidió así.)
+            unsafe { copiar_zona(lienzo, giro, w, h, zona, mem, paso, formato) };
         }
-        let por_hilo = total.div_ceil(hilos);
-        let mem_dir = mem as usize;
-        std::thread::scope(|s| {
-            for i in 0..hilos {
-                let a = y0 + i * por_hilo;
-                let b = (a + por_hilo).min(y1);
-                if a >= b {
-                    break;
-                }
-                let fila = &fila;
-                s.spawn(move || {
-                    for y in a..b {
-                        // Cada hilo escribe filas distintas de la memoria de la pantalla.
-                        let dst = unsafe { std::slice::from_raw_parts_mut((mem_dir + y * paso) as *mut u32, w) };
-                        fila(y, dst);
-                    }
-                });
-            }
-        });
         self.presentar()
     }
 
@@ -797,7 +815,159 @@ fn presentar_decon(fd: i32, d: &mut Decon, w: u32, h: u32) -> io::Result<()> {
     Ok(())
 }
 
+/// De a cuántos píxeles por lado se copia una imagen girada (ver `copiar_zona`).
+const BALDOSA: usize = 32;
+/// Con menos píxeles que esto, repartir la copia entre hilos cuesta más de lo que ahorra.
+const POCOS_PIXELES: usize = 96 * 1024;
+
+/// Copia una zona del panel (de `w`×`h` píxeles) desde lo dibujado a la memoria de la
+/// pantalla, girándola si hace falta y pasando cada píxel a su formato.
+///
+/// Girada un cuarto de vuelta, cada fila del panel sale de una *columna* de lo dibujado, y
+/// leer una columna de punta a punta es saltar por toda la memoria: cada píxel queda lejos del
+/// anterior y el procesador no alcanza a tenerlo a mano. Por eso se copia de a baldosas chicas:
+/// dentro de una, lo que se lee y lo que se escribe cabe en la memoria más rápida del
+/// procesador. En la SM-T510, la pantalla entera girada pasó de 23 ms a unos pocos.
+///
+/// Las zonas grandes se reparten entre los núcleos, por franjas de filas del panel.
+///
+/// # Seguridad
+/// `mem` tiene que apuntar a por lo menos `paso` × `h` bytes escribibles, con `paso` ≥ `w` × 4,
+/// y `zona` tiene que caber en el panel.
+pub unsafe fn copiar_zona(lienzo: &Lienzo, giro: Giro, w: usize, h: usize, zona: Zona, mem: *mut u8, paso: usize, formato: (u32, u32, u32, u32)) {
+    let (rojo, verde, azul, opaco) = formato;
+    let hilos = if zona.pixeles() < POCOS_PIXELES { 1 } else { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 8) };
+    let filas = zona.y1 - zona.y0;
+    // Franjas de un múltiplo de la baldosa, para que cada hilo trabaje con baldosas enteras.
+    let por_hilo = filas.div_ceil(hilos).next_multiple_of(BALDOSA);
+    let mem_dir = mem as usize;
+    let franja = |y0: usize, y1: usize| {
+        let z = Zona { y0, y1, ..zona };
+        // El formato corriente (rojo en el byte bajo) no pide más que marcar el píxel como
+        // opaco: se trata aparte para que el compilador lo haga de a varios píxeles.
+        if (rojo, verde, azul) == (0, 8, 16) {
+            unsafe { copiar_franja(lienzo, giro, w, h, z, mem_dir as *mut u8, paso, |p| p | opaco) }
+        } else {
+            unsafe { copiar_franja(lienzo, giro, w, h, z, mem_dir as *mut u8, paso, |p| pixel_de_pantalla(p, rojo, verde, azul, opaco)) }
+        }
+    };
+    if hilos == 1 || filas <= por_hilo {
+        return franja(zona.y0, zona.y1);
+    }
+    std::thread::scope(|s| {
+        let franja = &franja;
+        let mut y = zona.y0;
+        while y < zona.y1 {
+            let fin = (y + por_hilo).min(zona.y1);
+            // Cada hilo escribe filas distintas de la memoria de la pantalla.
+            s.spawn(move || franja(y, fin));
+            y = fin;
+        }
+    });
+}
+
+/// La copia de una franja, en un solo hilo. (Ver `copiar_zona`.)
+#[inline(always)]
+unsafe fn copiar_franja(lienzo: &Lienzo, giro: Giro, w: usize, h: usize, z: Zona, mem: *mut u8, paso: usize, conv: impl Fn(u32) -> u32) {
+    let lw = lienzo.ancho;
+    let px = &lienzo.px;
+    let fila_de_destino = |y: usize| unsafe { std::slice::from_raw_parts_mut(mem.add(y * paso) as *mut u32, w) };
+    match giro {
+        Giro::Normal => {
+            for y in z.y0..z.y1 {
+                for (d, s) in fila_de_destino(y)[z.x0..z.x1].iter_mut().zip(&px[y * lw + z.x0..y * lw + z.x1]) {
+                    *d = conv(*s);
+                }
+            }
+        }
+        Giro::Invertido => {
+            // Panel (x, y) ← dibujo (w-1-x, h-1-y).
+            for y in z.y0..z.y1 {
+                let origen = &px[(h - 1 - y) * lw + (w - z.x1)..(h - 1 - y) * lw + (w - z.x0)];
+                for (d, s) in fila_de_destino(y)[z.x0..z.x1].iter_mut().zip(origen.iter().rev()) {
+                    *d = conv(*s);
+                }
+            }
+        }
+        Giro::Derecha | Giro::Izquierda => {
+            let mut yb = z.y0;
+            while yb < z.y1 {
+                let yf = (yb + BALDOSA).min(z.y1);
+                let mut xb = z.x0;
+                while xb < z.x1 {
+                    let xf = (xb + BALDOSA).min(z.x1);
+                    for x in xb..xf {
+                        // Una columna del panel sale de un trozo de una fila de lo dibujado, que
+                        // se lee de corrido; lo que se escribe salta de fila en fila, pero
+                        // dentro de la baldosa.
+                        if giro == Giro::Derecha {
+                            // Panel (x, y) ← dibujo (y, w-1-x).
+                            let origen = &px[(w - 1 - x) * lw + yb..(w - 1 - x) * lw + yf];
+                            for (i, s) in origen.iter().enumerate() {
+                                unsafe { *(mem.add((yb + i) * paso) as *mut u32).add(x) = conv(*s) };
+                            }
+                        } else {
+                            // Panel (x, y) ← dibujo (h-1-y, x).
+                            let origen = &px[x * lw + (h - yf)..x * lw + (h - yb)];
+                            for (i, s) in origen.iter().rev().enumerate() {
+                                unsafe { *(mem.add((yb + i) * paso) as *mut u32).add(x) = conv(*s) };
+                            }
+                        }
+                    }
+                    xb = xf;
+                }
+                yb = yf;
+            }
+        }
+    }
+}
+
+/// Mide cuánto tarda copiar a la pantalla un fotograma entero de `w`×`h` píxeles, con cada giro:
+/// de la manera simple (fila por fila, que es como se hacía) y como se hace ahora. No toca la
+/// pantalla: copia a una imagen en memoria. Devuelve, por giro, los milisegundos de cada manera.
+pub fn medir_copia(w: usize, h: usize, veces: u32) -> Vec<(Giro, f64, f64)> {
+    let veces = veces.max(1);
+    let formato = (0, 8, 16, 0xFF00_0000u32);
+    let mut destino = vec![0u32; w * h];
+    let hilos = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 8);
+    [Giro::Normal, Giro::Derecha, Giro::Invertido, Giro::Izquierda]
+        .into_iter()
+        .map(|giro| {
+            let (lw, lh) = giro.logico(w, h);
+            let mut lienzo = Lienzo::nuevo(lw, lh);
+            for (i, p) in lienzo.px.iter_mut().enumerate() {
+                *p = (i as u32).wrapping_mul(2_654_435_761);
+            }
+            let dir = destino.as_mut_ptr() as usize;
+            // La manera simple: cada hilo arma sus filas del panel, píxel por píxel.
+            let simple = std::time::Instant::now();
+            for _ in 0..veces {
+                let por_hilo = h.div_ceil(hilos);
+                std::thread::scope(|s| {
+                    for i in 0..hilos {
+                        let (a, b, lienzo) = (i * por_hilo, ((i + 1) * por_hilo).min(h), &lienzo);
+                        s.spawn(move || {
+                            let conv: &dyn Fn(u32) -> u32 = &|p| pixel_de_pantalla(p, formato.0, formato.1, formato.2, formato.3);
+                            for y in a..b {
+                                let fila = unsafe { std::slice::from_raw_parts_mut((dir + y * w * 4) as *mut u32, w) };
+                                fila_del_panel(lienzo, giro, w, h, y, fila, conv);
+                            }
+                        });
+                    }
+                });
+            }
+            let simple = simple.elapsed().as_secs_f64() * 1000.0 / veces as f64;
+            let ahora = std::time::Instant::now();
+            for _ in 0..veces {
+                unsafe { copiar_zona(&lienzo, giro, w, h, Zona::todo(w, h), dir as *mut u8, w * 4, formato) };
+            }
+            (giro, simple, ahora.elapsed().as_secs_f64() * 1000.0 / veces as f64)
+        })
+        .collect()
+}
+
 /// Arma la fila `y` del panel (de `w`×`h` píxeles) a partir de lo dibujado, según el giro.
+/// (La manera simple, fila por fila: hoy queda como referencia para probar `copiar_zona`.)
 /// `conv` pasa cada píxel al formato de la pantalla.
 pub fn fila_del_panel(lienzo: &Lienzo, giro: Giro, w: usize, h: usize, y: usize, dst: &mut [u32], conv: &dyn Fn(u32) -> u32) {
     let lw = lienzo.ancho;

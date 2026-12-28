@@ -910,6 +910,22 @@ fondos opacos. En la SM-T510, con Óxido OS como sistema: una pantalla quieta cu
 fotograma; con la app Monitor animando, unos 20 ms; y repintar la pantalla entera (1200×1920),
 31 ms, de los que 28 son pintar píxeles.
 
+Lo pintado hay que llevarlo además a la memoria de la pantalla, girado si la tablet está apaisada.
+Girada un cuarto de vuelta, cada fila de la pantalla sale de una columna de lo pintado, y leer una
+columna de punta a punta es saltar por toda la memoria: llevar así la pantalla entera tomaba 51 ms,
+más que pintarla. Ahora se copia de a baldosas de 32 píxeles, que le caben al procesador en su
+memoria más rápida, y solo el rectángulo que cambió (antes, apaisada, un cambio angosto a lo ancho
+obligaba a copiar todo). Medido en la SM-T510 (`adb shell medir copia`), la pantalla entera:
+
+| Giro | Antes | Ahora |
+|---|---|---|
+| Vertical (0° y 180°) | 9,8 ms | 2,9 a 3,9 ms |
+| Apaisada (90° y 270°) | 51 a 52 ms | 10 ms |
+
+Lo que no se usó: el procesador de la tablet trae un escalador y un motor 2D por hardware
+(`m2m1shot_scaler0`, `fimg2d`) que también saben girar. Con la copia en 10 ms dejaron de ser lo
+que más pesa; siguen ahí para cuando haga falta (video, por ejemplo).
+
 ## Licencia
 
 Óxido OS se publica bajo licencia doble, a elección de quien lo use:

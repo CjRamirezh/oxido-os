@@ -314,6 +314,129 @@ fn opciones_de_la_linea_de_ordenes() {
 
 // ---------- La pantalla por DRM/KMS ----------
 
+/// Números al azar repetibles, para las pruebas.
+fn azar_de(semilla: u32) -> impl FnMut(usize) -> usize {
+    let mut s = semilla;
+    move |n| {
+        s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        ((s >> 8) as usize) % n.max(1)
+    }
+}
+
+#[test]
+fn la_copia_por_zonas_da_lo_mismo_que_fila_por_fila() {
+    use crate::directo::pantalla::{copiar_zona, pixel_de_pantalla, Zona};
+    let mut azar = azar_de(2026);
+    // Un panel chico, que no calza con las baldosas, y otro lo bastante grande como para que la
+    // copia se reparta entre hilos. Dos formatos de pantalla: el corriente y uno con los colores
+    // en otro orden. Y una memoria de pantalla con filas más largas que la imagen.
+    for (w, h, zonas) in [(70usize, 100usize, 60), (410, 530, 6)] {
+        for giro in [Giro::Normal, Giro::Derecha, Giro::Invertido, Giro::Izquierda] {
+            for formato in [(0, 8, 16, 0xFF00_0000u32), (16, 8, 0, 0)] {
+                let (lw, lh) = giro.logico(w, h);
+                let mut l = Lienzo::nuevo(lw, lh);
+                for (i, p) in l.px.iter_mut().enumerate() {
+                    *p = (i as u32).wrapping_mul(2_654_435_761) & 0x00FF_FFFF;
+                }
+                let conv = |p: u32| pixel_de_pantalla(p, formato.0, formato.1, formato.2, formato.3);
+                let paso = w * 4 + 12;
+                for vez in 0..zonas {
+                    // La primera, la pantalla entera; las demás, rectángulos al azar (también vacíos).
+                    let zona = if vez == 0 {
+                        Zona::todo(w, h)
+                    } else {
+                        let (x0, y0) = (azar(w), azar(h));
+                        Zona { x0, y0, x1: (x0 + azar(w)).min(w), y1: (y0 + azar(h)).min(h) }
+                    };
+                    const MARCA: u32 = 0xDEAD_BEEF;
+                    let mut mem = vec![MARCA; paso / 4 * h];
+                    if zona.pixeles() > 0 {
+                        unsafe { copiar_zona(&l, giro, w, h, zona, mem.as_mut_ptr() as *mut u8, paso, formato) };
+                    }
+                    let mut fila = vec![0u32; w];
+                    for y in 0..h {
+                        fila_del_panel(&l, giro, w, h, y, &mut fila, &conv);
+                        for x in 0..paso / 4 {
+                            let dentro = x < w && (zona.x0..zona.x1).contains(&x) && (zona.y0..zona.y1).contains(&y);
+                            let esperado = if dentro { fila[x] } else { MARCA };
+                            assert_eq!(mem[y * (paso / 4) + x], esperado, "giro {giro:?}, formato {formato:?}, zona {zona:?}, panel ({x},{y})");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn lo_que_cambia_en_lo_dibujado_cae_en_su_zona_del_panel() {
+    use crate::raster::Dano;
+    let mut azar = azar_de(7);
+    let (w, h) = (36usize, 50usize);
+    for giro in [Giro::Normal, Giro::Derecha, Giro::Invertido, Giro::Izquierda] {
+        let (lw, lh) = giro.logico(w, h);
+        for _ in 0..200 {
+            let (x0, y0) = (azar(lw), azar(lh));
+            let d = Dano { x0, y0, x1: (x0 + 1 + azar(lw)).min(lw), y1: (y0 + 1 + azar(lh)).min(lh) };
+            let z = giro.zona_del_panel(d, w, h);
+            // La zona tiene los mismos píxeles que lo que cambió, ni más ni menos…
+            assert_eq!(z.pixeles(), (d.x1 - d.x0) * (d.y1 - d.y0), "giro {giro:?}, {d:?} → {z:?}");
+            // …y cada punto suyo viene de un punto de lo que cambió.
+            for (x, y) in [(z.x0, z.y0), (z.x1 - 1, z.y0), (z.x0, z.y1 - 1), (z.x1 - 1, z.y1 - 1)] {
+                let (lx, ly) = giro.panel_a_logico(x as f32 + 0.5, y as f32 + 0.5, w as f32, h as f32);
+                assert!((d.x0..d.x1).contains(&(lx as usize)) && (d.y0..d.y1).contains(&(ly as usize)), "giro {giro:?}, {d:?} → {z:?}: ({x},{y}) viene de ({lx},{ly})");
+            }
+        }
+        // Todo lo dibujado es todo el panel.
+        assert_eq!(giro.zona_del_panel(Dano::todo(lw, lh), w, h), crate::directo::pantalla::Zona::todo(w, h));
+    }
+}
+
+#[test]
+fn con_dos_imagenes_y_zonas_la_pantalla_siempre_queda_completa() {
+    use crate::directo::pantalla::{DosImagenes, Zona};
+    // Un panel de 24×40: cada punto guarda en qué fotograma se pintó por última vez.
+    const W: usize = 24;
+    const H: usize = 40;
+    let mut imagenes = [vec![u32::MAX; W * H], vec![u32::MAX; W * H]];
+    let mut dibujado = vec![0u32; W * H];
+    let mut dos = DosImagenes::nuevo(1);
+    let mut azar = azar_de(99);
+    for fotograma in 1..=800u32 {
+        // Cambia un rectángulo al azar; de vez en cuando cambia todo.
+        let zona = (azar(10) != 0).then(|| {
+            let (x0, y0) = (azar(W), azar(H));
+            Zona { x0, y0, x1: (x0 + 1 + azar(8)).min(W), y1: (y0 + 1 + azar(8)).min(H) }
+        });
+        let z = zona.unwrap_or(Zona::todo(W, H));
+        for y in z.y0..z.y1 {
+            dibujado[y * W + z.x0..y * W + z.x1].fill(fotograma);
+        }
+        // De vez en cuando, un giro o un despertar: hay que repintar las dos imágenes.
+        if azar(25) == 0 {
+            imagenes = [vec![u32::MAX; W * H], vec![u32::MAX; W * H]];
+            dos.repintar_todo();
+        }
+        let c = dos.zona_por_copiar(zona).unwrap_or(Zona::todo(W, H));
+        for y in c.y0..c.y1 {
+            imagenes[dos.atras][y * W + c.x0..y * W + c.x1].copy_from_slice(&dibujado[y * W + c.x0..y * W + c.x1]);
+        }
+        // La imagen de atrás es la que pasa a pantalla: tiene que ser igual a lo dibujado.
+        assert!(imagenes[dos.atras] == dibujado, "fotograma {fotograma}: quedaron puntos viejos en pantalla");
+        dos.alternar();
+    }
+}
+
+/// Cuánto tarda la copia a la pantalla en este computador, con cada giro (no comprueba nada: muestra).
+///   cargo test --release --lib cuanto_tarda_la_copia -- --ignored --nocapture
+#[test]
+#[ignore = "es una medida, no una prueba"]
+fn cuanto_tarda_la_copia_a_la_pantalla() {
+    for (giro, simple, ahora) in crate::directo::pantalla::medir_copia(1200, 1920, 20) {
+        println!("{giro:?}: {simple:.1} ms fila por fila → {ahora:.1} ms por baldosas");
+    }
+}
+
 #[test]
 fn con_dos_imagenes_alternadas_la_pantalla_siempre_queda_completa() {
     use crate::directo::pantalla::DosImagenes;

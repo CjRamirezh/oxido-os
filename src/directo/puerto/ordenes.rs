@@ -109,6 +109,7 @@ Look
   processes               how many programs are running and how much memory each one takes
   show <file>             a file from /proc or /sys, exactly as the kernel gives it
   bench [n]               how long it takes to draw n full frames, off screen (60)
+  bench copy [n]          how long it takes to bring a full frame to the screen, for each rotation
   screenshot              the screen, as a PNG:  adb exec-out screenshot > shot.png
 
 Drive (x and y are pixels of the screenshot)
@@ -176,6 +177,7 @@ Ver
   procesos                cuántos programas corren y cuánta memoria ocupa cada uno
   ver <archivo>           un archivo de /proc o de /sys, tal cual lo entrega el kernel
   medir [n]               cuánto tarda en dibujar n fotogramas completos, sin pantalla (60)
+  medir copia [n]         cuánto tarda en llevar un fotograma completo a la pantalla, con cada giro
   captura                 la pantalla, como PNG:  adb exec-out captura > foto.png
 
 Manejar (x e y son píxeles de la captura)
@@ -947,6 +949,27 @@ pub fn sin_el_sistema(orden: &str, entrada: Vec<u8>, datos: &Path, idioma: Idiom
                 }
                 Err(e) => Respuesta::mal(format!("{argumento}: {e}")),
             }
+        }
+        "medir" if verbo(argumento) == "copia" || verbo(argumento) == "copy" => {
+            // Cuánto cuesta llevar lo dibujado a la pantalla, con cada giro (sin tocar la pantalla).
+            let equipo = crate::perfil::actual();
+            let con_panel = if equipo.pantalla.ancho > 0 && equipo.pantalla.alto > 0 { equipo } else { crate::perfil::de_referencia() };
+            let (w, h) = (con_panel.pantalla.ancho as usize, con_panel.pantalla.alto as usize);
+            let veces = resto(argumento).parse::<u32>().ok().filter(|n| (1..=200).contains(n)).unwrap_or(20);
+            let mut t = match idioma {
+                Idioma::Es => format!("copiar a la pantalla un fotograma entero de {w}×{h}, promedio de {veces} (fila por fila → por baldosas):\n"),
+                Idioma::En => format!("copying a full {w}×{h} frame to the screen, average of {veces} (row by row → by tiles):\n"),
+            };
+            for (giro, simple, ahora) in crate::directo::pantalla::medir_copia(w, h, veces) {
+                let grados = match giro {
+                    crate::directo::pantalla::Giro::Normal => 0,
+                    crate::directo::pantalla::Giro::Derecha => 90,
+                    crate::directo::pantalla::Giro::Invertido => 180,
+                    crate::directo::pantalla::Giro::Izquierda => 270,
+                };
+                t += &format!("  {} {grados:>3}°: {simple:5.1} ms → {ahora:5.1} ms\n", idioma.t("giro", "rotation"));
+            }
+            Respuesta::bien(t)
         }
         "medir" => {
             let n = argumento.parse::<u32>().ok().filter(|n| (1..=2000).contains(n)).unwrap_or(60);
