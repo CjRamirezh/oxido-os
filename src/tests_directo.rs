@@ -740,6 +740,68 @@ fn el_puerto_de_diagnostico_ve_y_maneja_el_sistema() {
     }
     assert!(os.bluetooth.pedidos.is_empty());
 
+    // El Wi-Fi: lo mismo. Sin interfaz se dice; con ella, se pide lo que se pide en Ajustes.
+    {
+        use crate::wifi::{Conexion, Encendido, Enlace, Etapa, Pedido, RedVista, Seguridad};
+        assert_eq!(pedir("wifi", &mut os).codigo, 1);
+        os.wifi.disponible = true;
+        assert_eq!(texto(&pedir("wifi", &mut os)), "apagado\n");
+        assert_eq!(pedir("wifi buscar", &mut os).codigo, 1, "apagado no busca");
+        assert_eq!(texto(&pedir("wifi on", &mut os)), "done\n");
+        assert!(os.settings.wifi_directo, "queda encendido como lo dejaría la persona");
+        os.wifi.pedidos.clear();
+        let red = |nombre: &str, seguridad, guardada, enlace| RedVista { nombre: nombre.into(), barras: 3, seguridad, guardada, enlace, aviso: None };
+        os.wifi.vista.encendido = Encendido::Listo;
+        os.wifi.vista.redes = vec![
+            red("casa", Seguridad::Wpa2, true, Enlace::Conectada),
+            red("del lado", Seguridad::Wpa2, false, Enlace::Suelta),
+            red("cafe", Seguridad::Abierta, false, Enlace::Conectando(Etapa::Direccion)),
+            red("oficina", Seguridad::Empresa, false, Enlace::Suelta),
+        ];
+        os.wifi.vista.conexion = Some(Conexion {
+            nombre: "casa".into(),
+            ip: "192.168.1.23".parse().unwrap(),
+            mascara: "255.255.255.0".parse().unwrap(),
+            puerta: Some("192.168.1.1".parse().unwrap()),
+            dns: vec!["192.168.1.1".parse().unwrap(), "9.9.9.9".parse().unwrap()],
+            senal: Some(-58),
+            velocidad: Some(433.3),
+            frecuencia: 5540,
+        });
+        let t = texto(&pedir("wifi", &mut os));
+        assert!(t.starts_with("encendido\nconectado a «casa» · dirección 192.168.1.23 (máscara 255.255.255.0) · salida por 192.168.1.1 · nombres por 192.168.1.1, 9.9.9.9\n5 GHz · -58 dBm · 433 Mb/s\n"), "{t}");
+        assert!(t.contains("«casa» · WPA2 · guardada · conectada\n") && t.contains("«cafe» · abierta · pidiendo dirección…\n") && t.contains("«oficina» · de empresa\n"), "{t}");
+        assert!(texto(&pedir("wifi status", &mut os)).contains("«cafe» · open · connecting"));
+        // Cada orden pide lo suyo. La clave va después de « = » y puede traer espacios.
+        pedir("wifi conectar casa", &mut os);
+        pedir("wifi connect del lado = una clave larga", &mut os);
+        pedir("wifi conectar cafe", &mut os);
+        pedir("wifi desconectar", &mut os);
+        pedir("wifi forget casa", &mut os);
+        pedir("wifi buscar", &mut os);
+        assert_eq!(
+            std::mem::take(&mut os.wifi.pedidos),
+            [
+                Pedido::Conectar { nombre: "casa".into(), clave: None },
+                Pedido::Conectar { nombre: "del lado".into(), clave: Some("una clave larga".into()) },
+                Pedido::Conectar { nombre: "cafe".into(), clave: None },
+                Pedido::Desconectar,
+                Pedido::Olvidar("casa".into()),
+                Pedido::Buscar,
+            ]
+        );
+        // Lo que no se puede: una red que no está, una nueva sin clave, una clave que no puede
+        // ser, una seguridad que Óxido OS no habla, una orden que no existe.
+        for mala in ["wifi conectar", "wifi conectar otra", "wifi conectar del lado", "wifi conectar del lado = corta", "wifi conectar oficina", "wifi olvidar otra", "wifi bailar"] {
+            assert_eq!(pedir(mala, &mut os).codigo, 1, "{mala}");
+        }
+        assert!(os.wifi.pedidos.is_empty());
+        // En modo avión se dice por qué está apagado.
+        os.settings.airplane = true;
+        assert!(texto(&pedir("wifi", &mut os)).starts_with("apagado (modo avión)\n"));
+        os.settings.airplane = false;
+    }
+
     // Lo mal pedido se rechaza sin hacer nada.
     for orden in ["tocar 600", "deslizar 1 2 3", "abrir nada", "tecla f1", "volar"] {
         assert_eq!(pedir(orden, &mut os).codigo, 1, "{orden}");

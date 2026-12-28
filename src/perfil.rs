@@ -57,6 +57,9 @@ pub struct Perfil {
     /// El chip de Bluetooth, sin Android. Sin esto, el equipo no ofrece Bluetooth.
     #[serde(default)]
     pub bluetooth: Option<ChipBluetooth>,
+    /// El Wi-Fi, sin Android. Sin esto, el equipo no lo ofrece.
+    #[serde(default)]
+    pub wifi: Option<ChipWifi>,
     /// El sensor de movimiento, sin Android. Sin esto, la pantalla se gira solo a mano.
     #[serde(default)]
     pub movimiento: Option<Movimiento>,
@@ -231,6 +234,23 @@ pub struct ChipBluetooth {
     pub firmware: Option<Firmware>,
 }
 
+/// El Wi-Fi cuando no hay Android.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChipWifi {
+    /// La interfaz de red con que el kernel lo presenta (`adb shell ver /proc/net/dev`): «wlan0».
+    pub interfaz: String,
+    /// De dónde lee el controlador el firmware y los ajustes del chip, si los busca él mismo en
+    /// `/vendor` al encender la interfaz. La misma partición que las demás secciones.
+    #[serde(default)]
+    pub firmware: Option<Firmware>,
+    /// El archivo del kernel donde el controlador recibe la dirección física que debe usar, si
+    /// tiene uno (`/sys/wifi/mac_addr` en los de Samsung). Sin esto, se le cambia a la interfaz
+    /// con la orden corriente de Linux.
+    #[serde(default)]
+    pub direccion_en: String,
+}
+
 /// El sensor de movimiento (acelerómetro) cuando no hay Android: con él la pantalla gira sola.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -342,6 +362,14 @@ impl Perfil {
             if a.particion != b.particion {
                 return Err(format!("sonido.firmware y bluetooth.firmware deben usar la misma partición (dicen «{}» y «{}»)", a.particion, b.particion));
             }
+        }
+        if let (Some(a), Some(b)) = (p.sonido.as_ref().and_then(|s| s.firmware.as_ref()).or(p.bluetooth.as_ref().and_then(|b| b.firmware.as_ref())), p.wifi.as_ref().and_then(|w| w.firmware.as_ref())) {
+            if a.particion != b.particion {
+                return Err(format!("wifi.firmware debe usar la misma partición que las otras secciones (dicen «{}» y «{}»)", b.particion, a.particion));
+            }
+        }
+        if p.wifi.as_ref().is_some_and(|w| w.interfaz.is_empty()) {
+            return Err("wifi: hace falta el nombre de la interfaz (interfaz)".into());
         }
         if let Some(m) = &p.movimiento {
             crate::movimiento::Ejes::desde(&m.ejes).map_err(|e| format!("movimiento.ejes: {e}"))?;

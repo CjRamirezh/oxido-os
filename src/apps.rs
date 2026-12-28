@@ -104,6 +104,172 @@ pub(crate) fn padded(ui: &mut Ui, rect: Rect, id: impl std::hash::Hash + std::fm
 
 impl OsApp {
     // ---------------- Ajustes ----------------
+    /// El Wi-Fi que maneja Óxido OS: encenderlo, ver las redes, conectarse y olvidarlas.
+    fn tarjeta_wifi(&mut self, ui: &mut Ui, pal: Palette) {
+        use crate::wifi::{Encendido, Enlace, Pedido, Seguridad};
+        setting_row(ui, pal, "Wi-Fi", "Redes con clave (WPA2) y abiertas", &mut self.settings.wifi_directo);
+        if !self.settings.wifi_directo {
+            self.wifi.pidiendo_clave = None;
+            return;
+        }
+        let chico = |t: &str| RichText::new(t).size(13.0).color(pal.sub);
+        if self.settings.airplane {
+            card(ui, pal, |ui| ui.label(chico("Apagado mientras esté el modo avión.")));
+            return;
+        }
+        let v = self.wifi.vista.clone();
+        let rojizo = Color32::from_rgb(214, 96, 70);
+        let ahora = ui.ctx().input(|i| i.time);
+        let mut pedidos = Vec::new();
+        let mut escribiendo = self.wifi.pidiendo_clave.take();
+        let mut ver = self.wifi.ver_clave;
+        let mut enfocar = std::mem::take(&mut self.wifi.enfocar_clave);
+        card(ui, pal, |ui| {
+            match &v.encendido {
+                Encendido::Falla(e) => {
+                    ui.label(RichText::new("El Wi-Fi no partió").size(15.0).color(rojizo));
+                    ui.label(chico(&format!("Motivo: {}.", e.trim_end_matches('.'))));
+                    ui.add_space(4.0);
+                    if ui.add(egui::Button::new(RichText::new("Intentar de nuevo").size(15.0).color(pal.text)).fill(pal.panel2)).clicked() {
+                        pedidos.push(Pedido::Encender);
+                    }
+                    return;
+                }
+                Encendido::Listo => {}
+                _ => {
+                    ui.label(RichText::new("Encendiendo…").size(15.0).color(pal.sub));
+                    return;
+                }
+            }
+            if let Some(c) = &v.conexion {
+                let mut detalle = format!("Dirección {} · {}", c.ip, c.banda());
+                if let Some(s) = c.senal {
+                    detalle += &format!(" · {s} dBm");
+                }
+                if let Some(mb) = c.velocidad {
+                    detalle += &format!(" · {mb:.0} Mb/s");
+                }
+                ui.label(chico(&detalle));
+                ui.add_space(4.0);
+            }
+            let boton = |ui: &mut Ui, letrero: &str| ui.add(egui::Button::new(RichText::new(letrero).size(15.0).color(pal.text)).fill(pal.panel2)).clicked();
+            for r in &v.redes {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width((ui.available_width() - 250.0).max(160.0));
+                        ui.add(egui::Label::new(RichText::new(&r.nombre).size(16.0).color(pal.text)).truncate());
+                        let senal = ["muy débil", "débil", "regular", "buena", "excelente"][r.barras.min(4) as usize];
+                        let (estado, color) = match (r.enlace, r.guardada) {
+                            (Enlace::Conectada, _) => ("conectada".to_string(), pal.accent),
+                            (Enlace::Conectando(etapa), _) => (etapa.texto().to_lowercase(), pal.sub),
+                            (Enlace::Suelta, true) => ("guardada".to_string(), pal.sub),
+                            (Enlace::Suelta, false) if r.seguridad == Seguridad::Abierta => ("sin clave: lo que viaja no va cifrado".to_string(), pal.sub),
+                            (Enlace::Suelta, false) => (String::new(), pal.sub),
+                        };
+                        let mut linea = format!("{} · señal {senal}", r.seguridad.nombre());
+                        if !estado.is_empty() {
+                            linea += &format!(" · {estado}");
+                        }
+                        ui.label(RichText::new(linea).size(13.0).color(color));
+                        if let Some(aviso) = &r.aviso {
+                            ui.label(RichText::new(format!("No se conectó: {}.", aviso.trim_end_matches('.'))).size(13.0).color(rojizo));
+                        }
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if r.guardada && boton(ui, "Olvidar") {
+                            pedidos.push(Pedido::Olvidar(r.nombre.clone()));
+                        }
+                        match r.enlace {
+                            Enlace::Conectada => {
+                                if boton(ui, "Desconectar") {
+                                    pedidos.push(Pedido::Desconectar);
+                                }
+                            }
+                            Enlace::Conectando(_) => {
+                                if boton(ui, "Cancelar") {
+                                    pedidos.push(Pedido::Desconectar);
+                                }
+                            }
+                            Enlace::Suelta if !r.se_puede() => {
+                                ui.label(chico(match r.seguridad {
+                                    Seguridad::Wpa3 => "Solo WPA3: todavía no",
+                                    Seguridad::Empresa => "De empresa: todavía no",
+                                    _ => "Seguridad antigua: no",
+                                }));
+                            }
+                            Enlace::Suelta => {
+                                // Con una clave guardada que ya no sirve, se pide de nuevo.
+                                let pedir_clave = r.seguridad == Seguridad::Wpa2 && (!r.guardada || r.aviso.is_some());
+                                if boton(ui, if r.guardada && r.aviso.is_some() { "Cambiar clave" } else { "Conectar" }) {
+                                    if pedir_clave {
+                                        escribiendo = Some((r.nombre.clone(), String::new()));
+                                        enfocar = true;
+                                    } else {
+                                        pedidos.push(Pedido::Conectar { nombre: r.nombre.clone(), clave: None });
+                                    }
+                                }
+                            }
+                        }
+                    });
+                });
+                // El campo para la clave, debajo de la red elegida.
+                if let Some((_, clave)) = escribiendo.as_mut().filter(|(n, _)| *n == r.nombre) {
+                    let mut cerrar = false;
+                    ui.horizontal(|ui| {
+                        let campo = ui.add(egui::TextEdit::singleline(clave).password(!ver).hint_text("clave de la red").desired_width(260.0));
+                        // Recién abierto, el cursor va al campo: así aparece el teclado sin tener que tocarlo.
+                        if std::mem::take(&mut enfocar) {
+                            campo.request_focus();
+                        }
+                        let intro = campo.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        let sirve = crate::wifi::wpa::clave_valida(clave);
+                        if (boton(ui, "Conectar") || intro) && sirve {
+                            pedidos.push(Pedido::Conectar { nombre: r.nombre.clone(), clave: Some(clave.clone()) });
+                            cerrar = true;
+                        }
+                        if boton(ui, if ver { "Ocultar" } else { "Ver" }) {
+                            ver = !ver;
+                        }
+                        if boton(ui, "Cancelar") {
+                            cerrar = true;
+                        }
+                    });
+                    if !clave.is_empty() && !crate::wifi::wpa::clave_valida(clave) {
+                        ui.label(chico("La clave tiene entre 8 y 63 letras, números o signos."));
+                    }
+                    if cerrar {
+                        escribiendo = None;
+                    }
+                }
+                ui.add_space(6.0);
+            }
+            if v.redes.is_empty() && !v.buscando {
+                ui.label(chico("No se ve ninguna red."));
+                ui.add_space(4.0);
+            }
+            if v.buscando {
+                ui.label(chico("Buscando redes…"));
+            } else if boton(ui, "Buscar redes") {
+                pedidos.push(Pedido::Buscar);
+            }
+            ui.add_space(4.0);
+            ui.label(chico(
+                "De una red no se guarda la clave que escribes, sino una derivada que solo sirve para esa red. A una red abierta la tablet no vuelve a entrar sola. Las redes ocultas, las que solo aceptan WPA3 y las de empresa todavía no funcionan.",
+            ));
+        });
+        // Mientras se miran las redes, la lista se refresca sola cada tanto (no mientras se escribe
+        // una clave: la lista se reordenaría bajo los dedos).
+        if v.encendido == Encendido::Listo && !v.buscando && pedidos.is_empty() && escribiendo.is_none() && ahora - self.wifi.ultima_busqueda > 15.0 {
+            self.wifi.ultima_busqueda = ahora;
+            pedidos.push(Pedido::Buscar);
+        }
+        // Si la red para la que se escribía ya no está en la lista, el campo se cierra.
+        self.wifi.pidiendo_clave = escribiendo.filter(|(n, _)| v.redes.iter().any(|r| r.nombre == *n));
+        self.wifi.ver_clave = ver;
+        self.wifi.enfocar_clave = enfocar;
+        pedidos.into_iter().for_each(|p| self.wifi.pedir(p));
+    }
+
     /// El Bluetooth que maneja Óxido OS: encenderlo, buscar, conectar y olvidar.
     fn tarjeta_bluetooth(&mut self, ui: &mut Ui, pal: Palette) {
         use crate::bluetooth::{hci, Encendido, Enlace, Pedido};
@@ -195,6 +361,9 @@ impl OsApp {
                 let wifi = self.equipo.lectura.wifi;
                 let con_android = self.equipo.acciones().iter().any(|a| a.0 == "ajustes-android");
                 let mut abrir = false;
+                if self.wifi.disponible {
+                    self.tarjeta_wifi(ui, pal);
+                } else {
                 card(ui, pal, |ui| {
                     ui.label(RichText::new("Wi-Fi").size(16.0).color(pal.text));
                     let estado = match wifi {
@@ -215,11 +384,15 @@ impl OsApp {
                         abrir = ui.button(RichText::new("Abrir Ajustes de Android").size(15.0)).clicked();
                     }
                 });
+                }
                 if abrir {
                     self.equipo.accion("ajustes-android");
                 }
                 if self.bluetooth.disponible {
                     self.tarjeta_bluetooth(ui, pal);
+                }
+                if self.wifi.disponible || self.bluetooth.disponible {
+                    setting_row(ui, pal, "Modo avión", "Apaga el Wi-Fi y el Bluetooth", &mut self.settings.airplane);
                 }
                 if self.archivos_usb.disponible {
                     use crate::plataforma::PermisoUsb;

@@ -45,6 +45,8 @@ pub struct Estado {
 pub struct Ajustes {
     pub wifi: bool,
     pub red: Option<String>,
+    /// El Wi-Fi que maneja Óxido OS (sin Android): si la persona lo tiene encendido.
+    pub wifi_directo: bool,
     pub bluetooth: bool,
     pub avion: bool,
     pub oscuro: bool,
@@ -77,6 +79,7 @@ impl Default for Ajustes {
         Ajustes {
             wifi: true,
             red: Some("Casa".into()),
+            wifi_directo: false,
             bluetooth: false,
             avion: false,
             oscuro: true,
@@ -137,6 +140,7 @@ impl OsApp {
             ajustes: Ajustes {
                 wifi: s.wifi,
                 red: s.wifi_ssid.clone(),
+                wifi_directo: s.wifi_directo,
                 bluetooth: s.bluetooth,
                 avion: s.airplane,
                 oscuro: s.dark,
@@ -176,6 +180,7 @@ impl OsApp {
         self.settings = Settings {
             wifi: a.wifi,
             wifi_ssid: a.red,
+            wifi_directo: a.wifi_directo,
             bluetooth: a.bluetooth,
             airplane: a.avion,
             dark: a.oscuro,

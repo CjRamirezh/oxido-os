@@ -890,12 +890,23 @@ fn sin_android_el_monitor_muestra_lo_que_mide_el_kernel() {
     let _ = h.get_by_label("Conectada a una red Wi-Fi");
     assert!(h.query_by_label("Abrir Ajustes de Android").is_none());
 
-    // Sin Android, tocar «Wi-Fi» avisa que aún no se puede, en vez de fingir que lo apaga.
+    // Sin Android y sin un perfil que diga cuál es el Wi-Fi, tocar «Wi-Fi» avisa que no se puede,
+    // en vez de fingir que lo apaga.
     tap(&mut h, "Inicio");
     tap(&mut h, "Panel rápido");
     tap(&mut h, "Wi-Fi");
-    assert!(h.state().toast.as_ref().is_some_and(|t| t.0.contains("todavía no maneja las redes")));
+    assert!(h.state().toast.as_ref().is_some_and(|t| t.0.contains("no sabe manejar el Wi-Fi")));
     assert!(h.state().settings.wifi);
+    // Si el perfil lo dice, es un interruptor de verdad (y viene apagado).
+    h.state_mut().wifi.disponible = true;
+    h.run_steps(2);
+    assert!(!h.state().settings.wifi_directo);
+    tap(&mut h, "Wi-Fi");
+    assert!(h.state().settings.wifi_directo);
+    tap(&mut h, "Wi-Fi");
+    assert!(!h.state().settings.wifi_directo);
+    h.state_mut().wifi.disponible = false;
+    h.run_steps(2);
     // El Bluetooth tampoco, si el perfil no dice cómo; si lo dice, es un interruptor de verdad.
     let antes = h.state().settings.bluetooth;
     tap(&mut h, "Bluetooth");
@@ -1060,6 +1071,121 @@ fn ajustes_maneja_el_bluetooth() {
     tap(&mut h, "Intentar de nuevo");
     assert_eq!(h.state().bluetooth.pedidos, [Pedido::Encender]);
     assert!(h.query_by_label("Buscar aparatos").is_none());
+}
+
+// ---------- Wi-Fi ----------
+
+#[test]
+fn ajustes_maneja_el_wifi() {
+    use wifi::{Conexion, Encendido, Enlace, Etapa, Pedido, RedVista, Seguridad, Vista};
+    let mut app = fresh_app();
+    app.phase = Phase::Desktop;
+    app.equipo = plataforma::Equipo::con_puente(Box::new(KernelDePrueba));
+    let mut h = tablet_with(app, PORTRAIT);
+    h.run_steps(3);
+    tap(&mut h, "Ajustes");
+    h.run_steps(3);
+    assert!(h.query_by_label("Redes con clave (WPA2) y abiertas").is_none(), "sin una interfaz que manejar, no se ofrece");
+    h.state_mut().wifi.disponible = true;
+    h.run_steps(2);
+    // Viene apagado: está el interruptor y nada más.
+    let _ = h.get_by_label("Redes con clave (WPA2) y abiertas");
+    assert!(!h.state().settings.wifi_directo);
+    assert!(h.query_by_label("Buscar redes").is_none());
+    h.state_mut().settings.wifi_directo = true;
+    h.run_steps(2);
+    let _ = h.get_by_label("Encendiendo…");
+    let red = |nombre: &str, seguridad, guardada, enlace, aviso: Option<&str>| RedVista { nombre: nombre.into(), barras: 3, seguridad, guardada, enlace, aviso: aviso.map(String::from) };
+    h.state_mut().wifi.vista = Vista { encendido: Encendido::Listo, redes: vec![red("cafe", Seguridad::Abierta, false, Enlace::Suelta, None)], ..Default::default() };
+    // (Para que la pantalla no pida por su cuenta la búsqueda de cada tanto.)
+    h.state_mut().wifi.ultima_busqueda = f64::MAX;
+    h.run_steps(2);
+    tap(&mut h, "Buscar redes");
+    assert_eq!(std::mem::take(&mut h.state_mut().wifi.pedidos), [Pedido::Buscar]);
+    // A una red abierta se entra de un toque, y se avisa que no cifra.
+    let _ = h.get_by_label("abierta · señal buena · sin clave: lo que viaja no va cifrado");
+    tap(&mut h, "Conectar");
+    assert_eq!(std::mem::take(&mut h.state_mut().wifi.pedidos), [Pedido::Conectar { nombre: "cafe".into(), clave: None }]);
+
+    // Una red con clave la pide antes: aparece el campo, y «Conectar» manda lo escrito.
+    h.state_mut().wifi.vista.redes = vec![red("casa", Seguridad::Wpa2, false, Enlace::Suelta, None)];
+    h.run_steps(2);
+    tap(&mut h, "Conectar");
+    h.run_steps(2);
+    assert!(h.state().wifi.pedidos.is_empty(), "todavía no se pide nada");
+    assert_eq!(h.state().wifi.pidiendo_clave, Some(("casa".into(), String::new())));
+    // Con una clave demasiado corta se explica y no se manda.
+    h.state_mut().wifi.pidiendo_clave = Some(("casa".into(), "corta".into()));
+    h.run_steps(2);
+    let _ = h.get_by_label("La clave tiene entre 8 y 63 letras, números o signos.");
+    h.state_mut().wifi.pidiendo_clave = Some(("casa".into(), "la clave de casa".into()));
+    h.run_steps(2);
+    assert!(h.query_by_label("La clave tiene entre 8 y 63 letras, números o signos.").is_none());
+    // (Hay dos «Conectar»: el de la red y el del campo. El del campo es el de más abajo.)
+    let abajo = h.query_all_by_label("Conectar").map(|n| n.rect()).max_by(|a, b| a.center().y.total_cmp(&b.center().y)).unwrap();
+    tap_at(&mut h, abajo.center());
+    assert_eq!(std::mem::take(&mut h.state_mut().wifi.pedidos), [Pedido::Conectar { nombre: "casa".into(), clave: Some("la clave de casa".into()) }]);
+    assert_eq!(h.state().wifi.pidiendo_clave, None, "el campo se cierra");
+
+    // Cada estado muestra lo suyo y ofrece lo que corresponde.
+    for (seguridad, guardada, enlace, aviso, linea, boton, pedido) in [
+        (Seguridad::Wpa2, false, Enlace::Conectando(Etapa::Claves), None, "WPA2 · señal buena · comprobando la clave…", "Cancelar", Some(Pedido::Desconectar)),
+        (Seguridad::Wpa2, true, Enlace::Conectada, None, "WPA2 · señal buena · conectada", "Desconectar", Some(Pedido::Desconectar)),
+        (Seguridad::Wpa2, true, Enlace::Suelta, None, "WPA2 · señal buena · guardada", "Conectar", Some(Pedido::Conectar { nombre: "casa".into(), clave: None })),
+        (Seguridad::Wpa2, true, Enlace::Suelta, None, "WPA2 · señal buena · guardada", "Olvidar", Some(Pedido::Olvidar("casa".into()))),
+        // Una guardada cuya clave dejó de servir: se pide de nuevo en vez de insistir con la vieja.
+        (Seguridad::Wpa2, true, Enlace::Suelta, Some("La clave no es correcta"), "No se conectó: La clave no es correcta.", "Cambiar clave", None),
+        (Seguridad::Wpa3, false, Enlace::Suelta, None, "Solo WPA3: todavía no", "", None),
+        (Seguridad::Empresa, false, Enlace::Suelta, None, "De empresa: todavía no", "", None),
+        (Seguridad::Antigua, false, Enlace::Suelta, None, "Seguridad antigua: no", "", None),
+    ] {
+        h.state_mut().wifi.pidiendo_clave = None;
+        h.state_mut().wifi.vista.redes = vec![red("casa", seguridad, guardada, enlace, aviso)];
+        h.run_steps(2);
+        let _ = h.get_by_label(linea);
+        assert_eq!(h.query_by_label("Olvidar").is_some(), guardada, "solo se olvida lo guardado");
+        if boton.is_empty() {
+            assert!(h.query_by_label("Conectar").is_none(), "{linea}: no se ofrece entrar");
+            continue;
+        }
+        tap(&mut h, boton);
+        assert_eq!(std::mem::take(&mut h.state_mut().wifi.pedidos), pedido.clone().into_iter().collect::<Vec<_>>(), "{boton}");
+        if pedido.is_none() {
+            assert_eq!(h.state().wifi.pidiendo_clave, Some(("casa".into(), String::new())), "{boton} abre el campo de la clave");
+        }
+    }
+
+    // Conectada, se ve con qué dirección.
+    h.state_mut().wifi.vista.conexion = Some(Conexion {
+        nombre: "casa".into(),
+        ip: "192.168.1.23".parse().unwrap(),
+        mascara: "255.255.255.0".parse().unwrap(),
+        puerta: None,
+        dns: vec![],
+        senal: Some(-58),
+        velocidad: Some(433.3),
+        frecuencia: 5540,
+    });
+    h.run_steps(2);
+    let _ = h.get_by_label("Dirección 192.168.1.23 · 5 GHz · -58 dBm · 433 Mb/s");
+    // El modo avión lo apaga sin cambiar lo que la persona eligió.
+    h.state_mut().settings.airplane = true;
+    h.run_steps(2);
+    let _ = h.get_by_label("Apagado mientras esté el modo avión.");
+    assert!(h.state().settings.wifi_directo);
+    h.state_mut().settings.airplane = false;
+    // Una falla se explica en vez de mostrar una lista vacía.
+    h.state_mut().wifi.vista = Vista { encendido: Encendido::Falla("el chip no contestó".into()), ..Default::default() };
+    h.run_steps(2);
+    let _ = h.get_by_label("Motivo: el chip no contestó.");
+    tap(&mut h, "Intentar de nuevo");
+    assert_eq!(h.state().wifi.pedidos, [Pedido::Encender]);
+    // Lo elegido se recuerda de un arranque a otro, y de fábrica viene apagado.
+    let guardado = h.state().estado();
+    let mut otra = fresh_app();
+    assert!(!otra.settings.wifi_directo);
+    otra.aplicar_estado(guardado);
+    assert!(otra.settings.wifi_directo);
 }
 
 #[test]

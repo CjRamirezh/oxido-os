@@ -50,6 +50,9 @@ pub struct Opciones {
     /// simulado (el emulador) o `tcp:127.0.0.1:9000`. `None` = lo que diga el perfil del equipo,
     /// y solo cuando Óxido OS es el primer programa.
     pub bluetooth: Option<String>,
+    /// La interfaz de Wi-Fi, dicha a mano (`wlan0`). `None` = la que diga el perfil del equipo, y
+    /// solo cuando Óxido OS es el primer programa.
+    pub wifi: Option<String>,
     /// App que se abre al empezar (salta el arranque y el bloqueo).
     pub abrir: Option<AppId>,
     /// Solo mostrar barras de colores (para comprobar la pantalla) y salir.
@@ -86,6 +89,7 @@ impl Default for Opciones {
             formato: None,
             puerto: None,
             bluetooth: None,
+            wifi: None,
             abrir: None,
             prueba_pantalla: false,
             info: false,
@@ -146,6 +150,7 @@ impl Opciones {
                 }
                 "--puerto" => o.puerto = Some(valor(&mut i)?),
                 "--bluetooth" => o.bluetooth = Some(valor(&mut i)?),
+                "--wifi" => o.wifi = Some(valor(&mut i)?),
                 "--abrir" => {
                     let v = valor(&mut i)?;
                     o.abrir = Some(AppId::from_name(&v).ok_or_else(|| format!("no existe la app '{v}'"))?);
@@ -191,6 +196,8 @@ pub const AYUDA: &str = "Óxido OS directo sobre el kernel Linux (sin Android)
                         Óxido OS es el primer programa del equipo; lo abre la persona en Ajustes
   --bluetooth <ruta>    dónde está el chip de Bluetooth: un dispositivo, o un chip simulado en un
                         puerto serie (/dev/ttyS2) o en la red (tcp:127.0.0.1:9000)
+  --wifi <interfaz>     la interfaz de Wi-Fi que maneja Óxido OS (wlan0). Sin esto, la del perfil
+                        del equipo, y solo cuando Óxido OS es el primer programa
   --prueba-pantalla     mostrar barras de colores y salir
   --zona <nombre>       zona horaria, p. ej. America/Santiago (se recuerda para la próxima vez)
   --info                decir qué pantalla y entradas hay, y salir
@@ -736,6 +743,7 @@ pub fn orden_del_sistema(
             Respuesta::bien(format!("{}: {}\n", idioma.t("archivos por USB", "files over USB"), documentos_por_usb(&os.archivos_usb, idioma)))
         }
         "bluetooth" => puerto::ordenes::bluetooth(os, argumento, idioma),
+        "wifi" => puerto::ordenes::wifi(os, argumento, idioma),
         // Mientras alguien escribe su PIN no se mira: la tecla que toca se ilumina, y con
         // capturas seguidas un computador lo leería.
         "captura" if os.escribiendo_pin() => Respuesta::mal(idioma.t("alguien está escribiendo el PIN: la pantalla no se muestra\n", "someone is typing the PIN: the screen is not shown\n")),
@@ -857,6 +865,7 @@ pub fn principal(mut o: Opciones) -> i32 {
                 "barras" => o.prueba_pantalla = valor != "0",
                 "puerto" => o.puerto = Some(valor),
                 "bluetooth" => o.bluetooth = Some(valor),
+                "wifi" => o.wifi = Some(valor),
                 "abrir" => o.abrir = AppId::from_name(&valor),
                 "zona" => o.zona = Some(valor),
                 _ => registrar(&format!("opción del kernel desconocida: oxido.{nombre}")),
@@ -888,8 +897,10 @@ pub fn principal(mut o: Opciones) -> i32 {
         // eso se encarga quien lo sea.)
         if inicio::somos_init() {
             let del_sonido = equipo.sonido.as_ref().and_then(|s| s.firmware.as_ref());
-            // (El de Bluetooth lo lee solo su controlador; aquí basta con montar la partición.)
-            if let Some(f) = del_sonido.or(equipo.bluetooth.as_ref().and_then(|b| b.firmware.as_ref())) {
+            // (El de Bluetooth y el del Wi-Fi los leen solos sus controladores; aquí basta con
+            // montar la partición.)
+            let de_radios = equipo.bluetooth.as_ref().and_then(|b| b.firmware.as_ref()).or(equipo.wifi.as_ref().and_then(|w| w.firmware.as_ref()));
+            if let Some(f) = del_sonido.or(de_radios) {
                 firmware::atender(f.particion.clone(), f.carpetas.clone());
             }
         }
@@ -1119,6 +1130,19 @@ pub fn principal(mut o: Opciones) -> i32 {
     };
     let mut bluetooth = chip.map(|d| crate::bluetooth::hilo::Encargado::nuevo(d, o.datos.clone(), crate::bluetooth::tubo().clone()));
     os.bluetooth.disponible = bluetooth.is_some();
+    // El Wi-Fi: igual que el Bluetooth, es de Óxido OS solo cuando es el primer programa, o
+    // cuando se dice a mano cuál es la interfaz.
+    let donde_wifi = match (&o.wifi, &crate::perfil::actual().wifi) {
+        (Some(i), _) => Some(crate::wifi::hilo::Donde { interfaz: i.clone(), ..Default::default() }),
+        (None, Some(w)) if o.inicio && inicio::somos_init() => Some(crate::wifi::hilo::Donde {
+            interfaz: w.interfaz.clone(),
+            vendor: w.firmware.as_ref().map(|f| (PathBuf::from(firmware::MONTAJE), f.carpetas.first().cloned().unwrap_or_default())),
+            direccion_en: (!w.direccion_en.is_empty()).then(|| PathBuf::from(&w.direccion_en)),
+        }),
+        _ => None,
+    };
+    let mut wifi = donde_wifi.map(|d| crate::wifi::hilo::Encargado::nuevo(d, o.datos.clone()));
+    os.wifi.disponible = wifi.is_some();
     let mut volumen_comun = crate::bluetooth::VolumenComun::default();
     let mut primer_fotograma_anotado = false;
     // Un PC espera que la persona conteste en pantalla si lo deja pasar.
@@ -1137,7 +1161,7 @@ pub fn principal(mut o: Opciones) -> i32 {
         let tope = if o.control.is_some() { 250 } else { 1000 };
         let ms = espera.as_millis().min(tope) as i32;
         if ms > 0 {
-            let avisos: Vec<i32> = puerto.iter().map(|p| p.aviso).chain(archivos_usb.iter().map(|a| a.aviso)).chain(bluetooth.iter().filter_map(|b| b.aviso())).chain(sensor.iter().map(|s| s.aviso)).collect();
+            let avisos: Vec<i32> = puerto.iter().map(|p| p.aviso).chain(archivos_usb.iter().map(|a| a.aviso)).chain(bluetooth.iter().filter_map(|b| b.aviso())).chain(wifi.iter().filter_map(|w| w.aviso())).chain(sensor.iter().map(|s| s.aviso)).collect();
             tactil::esperar(&entradas, ms, &avisos);
         }
         let ahora = inicio.elapsed().as_secs_f64();
@@ -1194,7 +1218,11 @@ pub fn principal(mut o: Opciones) -> i32 {
         let mut botones = Vec::new();
         if let Some(b) = &mut bluetooth {
             let pedidos = std::mem::take(&mut os.bluetooth.pedidos);
-            (os.bluetooth.vista, botones) = b.atender(os.settings.bluetooth, os.music.playing, pedidos);
+            (os.bluetooth.vista, botones) = b.atender(os.settings.bluetooth && !os.settings.airplane, os.music.playing, pedidos);
+        }
+        if let Some(w) = &mut wifi {
+            let pedidos = std::mem::take(&mut os.wifi.pedidos);
+            os.wifi.vista = w.atender(os.settings.wifi_directo && !os.settings.airplane, pedidos);
         }
         // Por dónde sale el sonido: lo inalámbrico primero, porque conectarlo fue a propósito.
         let destino = if os.bluetooth.vista.con_sonido().is_some() {
@@ -1426,6 +1454,9 @@ pub fn principal(mut o: Opciones) -> i32 {
                     if let Some(b) = &mut bluetooth {
                         b.cerrar();
                     }
+                    if let Some(w) = &mut wifi {
+                        w.cerrar();
+                    }
                     inicio::terminar(match pedido.as_str() {
                         "apagar" => inicio::Final::Apagar,
                         "recuperacion" => inicio::Final::Recuperacion,
@@ -1592,6 +1623,9 @@ pub fn principal(mut o: Opciones) -> i32 {
     os.guardar_ahora();
     if let Some(b) = &mut bluetooth {
         b.cerrar();
+    }
+    if let Some(w) = &mut wifi {
+        w.cerrar();
     }
     luz.luz(os.settings.brightness.max(0.2));
     if o.inicio {

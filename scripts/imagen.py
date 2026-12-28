@@ -17,6 +17,7 @@ import hashlib
 import io
 import lzma
 import struct
+import os
 import sys
 
 PAGINA_ESPERADA = 2048
@@ -155,7 +156,9 @@ def main():
                 if c not in carpetas:
                     carpetas.add(c)
                     extras.append((c, 0o040755, b""))
-            extras.append(("/".join(partes), 0o100644, open(origen, "rb").read()))
+            # Un extra que en el PC es un programa, queda como programa.
+            modo = 0o100755 if os.access(origen, os.X_OK) else 0o100644
+            extras.append(("/".join(partes), modo, open(origen, "rb").read()))
         datos = disco_de_inicio(open(sys.argv[2], "rb").read(), extras)
         open(sys.argv[3], "wb").write(datos)
         print(f"{sys.argv[3]}: {len(datos)} bytes")

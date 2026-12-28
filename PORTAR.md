@@ -366,6 +366,8 @@ mismo que las opciones del mismo nombre de `oxido-directo --ayuda` (`oxido.barra
 | En el administrador de archivos aparece, pero vacío | Está bloqueado, o espera que acepten en su pantalla | Desbloquearlo; aceptar la pregunta |
 | Música avanza pero no se oye nada | El perfil no describe el sonido, o el camino al parlante no es ese | `adb shell sonido`; ver «El sonido en otro equipo» |
 | Una canción no suena o va lenta y las demás sí | Está grabada a una frecuencia que la salida no acepta | Sacar esa frecuencia de `sonido.frecuencias`: el sistema la convierte |
+| El Wi-Fi no parte | El controlador no encontró su firmware o sus ajustes | `adb shell kernel` dice qué archivo buscó; ver «El Wi-Fi sin Android» |
+| «La clave no es correcta» con la clave buena | La red usa una seguridad que Óxido OS no habla bien | `adb shell registro` y `adb shell kernel` dicen en qué mensaje quedó |
 | La pantalla no gira sola | El perfil no anota el sensor de movimiento, o el kernel lo llama de otra forma | `adb shell movimiento`; ver «El sensor de movimiento en otro equipo» |
 | Gira sola, pero queda de lado o cabeza abajo | Los ejes del sensor no son los del panel | Corregir `movimiento.ejes` con las dos posiciones de esa sección |
 | «Archivos por USB» dice que el kernel no lo aceptó | Al kernel le falta FunctionFS, o no admite dos interfaces a la vez | `scripts/kernel.py revisar`; el motivo queda en `adb shell registro` |
@@ -418,6 +420,27 @@ la partición va en `bluetooth.firmware`: Óxido OS abre el chip desde una carpe
 esa partición. Un kernel con Bluetooth propio (`CONFIG_BT`) puede quedarse con el chip: ahí el
 dispositivo no estará libre.
 
+## El Wi-Fi sin Android
+
+Óxido OS trae lo que hace falta para conectarse (acordar las claves, pedir dirección); del equipo
+necesita que el kernel tenga el controlador del chip y el Wi-Fi corriente de Linux (`cfg80211`), con
+enchufes de paquetes (`scripts/kernel.py revisar` lo dice).
+
+1. **¿Cómo se llama la interfaz?** `adb shell ver /proc/net/dev`: casi siempre `wlan0`. Va en
+   `wifi.interfaz`.
+2. **¿Enciende?** `adb shell wifi encender` y, si no parte, `adb shell kernel`: ahí el controlador
+   dice qué archivo buscó y no encontró. Si lee el firmware o sus ajustes desde `/vendor`, como el
+   de Samsung, la partición va en `wifi.firmware`: Óxido OS enciende la interfaz desde una carpeta
+   donde `/vendor` es esa partición.
+3. **¿Busca?** `adb shell wifi buscar` y `adb shell wifi`.
+4. **La dirección física.** `adb shell wifi` y `adb shell ver /sys/class/net/wlan0/address`: tiene
+   que ser la que Óxido OS eligió (empieza con un número cuyo segundo dígito es 2, 6, a o e), no la
+   de fábrica. Si el controlador no deja cambiarla con la orden corriente, o si cambiarla así lo
+   descompone, hay que ver en su código de dónde la lee: el de Samsung tiene un archivo para eso,
+   que va en `wifi.direccion_en`.
+5. **¿Conecta?** `adb shell "wifi conectar <red> = <clave>"`. Si falla al acordar las claves,
+   `adb shell registro` dice en qué paso.
+
 ## El sensor de movimiento en otro equipo
 
 Con él la pantalla gira sola. Va en la sección `movimiento` del perfil; sin ella, se gira a mano.
@@ -444,8 +467,9 @@ suelen ofrecerlos por otro camino (`/sys/bus/iio`), que Óxido OS todavía no le
 ## Lo que falta
 
 - El sensor de movimiento por `/sys/bus/iio`, que es donde lo dejan los kernels actuales.
-- Sin Android no hay manejo del Wi-Fi. Los audífonos con cable están escritos, sin comprobar en un
-  equipo real. El Bluetooth está probado en un solo equipo, con un solo parlante.
+- El Wi-Fi no se ha conectado todavía a una red real en ningún equipo (sí en el emulador). No
+  entiende WPA3, redes de empresa ni redes ocultas, y solo usa IPv4. Los audífonos con cable están
+  escritos, sin comprobar en un equipo real. El Bluetooth está probado en un solo equipo, con un solo parlante.
 - El Bluetooth de los chips que piden su firmware por el mismo canal (la mayoría de los Broadcom,
   Qualcomm y Realtek en un puerto serie): Óxido OS todavía no sabe cargárselo.
 - Imágenes de arranque con cabecera distinta de la versión 1, y equipos con el arranque

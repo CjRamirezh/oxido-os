@@ -27,6 +27,7 @@ pub mod movimiento;
 mod music;
 mod pin;
 mod tunes;
+pub mod wifi;
 // PDFCraft es un proyecto aparte: solo entra en la compilación «con PDFCraft»
 // (con-pdfcraft/Cargo.toml). Sin él, el sistema es el mismo con una app menos.
 #[cfg(feature = "pdfcraft")]
@@ -41,6 +42,8 @@ mod tests;
 mod tests_perfil;
 #[cfg(test)]
 mod tests_movimiento;
+#[cfg(test)]
+mod tests_wifi;
 #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
 mod tests_directo;
 #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
@@ -225,6 +228,9 @@ pub const WALLPAPERS: [(&str, Color32, Color32); 4] = [
 pub struct Settings {
     pub wifi: bool,
     pub wifi_ssid: Option<String>,
+    /// El Wi-Fi que maneja Óxido OS (sin Android): si la persona lo tiene encendido. Viene
+    /// apagado. (`wifi` es lo que informa el equipo, o lo que muestra el simulador.)
+    pub wifi_directo: bool,
     pub bluetooth: bool,
     pub airplane: bool,
     pub dark: bool,
@@ -322,6 +328,8 @@ pub struct OsApp {
     pub archivos_usb: plataforma::PuertoUsb,
     /// El Bluetooth, cuando lo maneja Óxido OS.
     pub bluetooth: bluetooth::Bluetooth,
+    /// El Wi-Fi, cuando lo maneja Óxido OS.
+    pub wifi: wifi::Wifi,
     pub charging: bool,
     pub battery: f32,
     pub boot_time: f64,
@@ -392,6 +400,7 @@ impl OsApp {
             puerto: plataforma::PuertoUsb::default(),
             archivos_usb: plataforma::PuertoUsb::default(),
             bluetooth: Default::default(),
+            wifi: Default::default(),
             charging: false,
             phase: if skip_intro { Phase::Desktop } else { Phase::Boot(0.0) },
             open: Vec::new(),
@@ -401,6 +410,7 @@ impl OsApp {
             settings: Settings {
                 wifi: true,
                 wifi_ssid: Some("Casa".into()),
+                wifi_directo: false,
                 bluetooth: false,
                 airplane: false,
                 dark: true,
@@ -1588,6 +1598,19 @@ impl OsApp {
         if self.settings.airplane {
             p.text(pos2(x, y), Align2::RIGHT_CENTER, "Avión", FontId::proportional(12.0), Color32::WHITE);
             x -= 44.0;
+        } else if self.wifi.disponible {
+            // Donde lo maneja Óxido OS: se ve si está encendido de verdad, y las barras dicen con
+            // cuánta fuerza llega la red (apagadas todas = encendido, sin conexión).
+            if self.wifi.vista.encendido == wifi::Encendido::Listo {
+                let barras = self.wifi.vista.conexion.as_ref().map(|c| c.barras().max(1)).unwrap_or(0);
+                for i in 0..4u8 {
+                    let h = 3.0 + i as f32 * 3.0;
+                    let bx = x - 17.0 + i as f32 * 4.5;
+                    let col = if i < barras { Color32::WHITE } else { Color32::from_white_alpha(70) };
+                    p.rect_filled(Rect::from_min_size(pos2(bx, y + 6.0 - h), vec2(3.2, h)), 1.0, col);
+                }
+                x -= 28.0;
+            }
         } else if self.settings.wifi {
             // Icono Wi-Fi: tres barras crecientes.
             for i in 0..3 {
@@ -1705,7 +1728,7 @@ impl OsApp {
         p.text(panel.left_top() + vec2(24.0, 22.0), Align2::LEFT_CENTER, format!("{} · {}", hora(), fecha_larga()), FontId::proportional(16.0), Color32::WHITE);
 
         let toggles: [(&str, bool); 6] = [
-            ("Wi-Fi", self.settings.wifi),
+            ("Wi-Fi", if self.wifi.disponible { self.settings.wifi_directo } else { self.settings.wifi }),
             ("Bluetooth", self.settings.bluetooth),
             ("Modo avión", self.settings.airplane),
             ("Modo oscuro", self.settings.dark),
@@ -1728,7 +1751,19 @@ impl OsApp {
             p.text(
                 r.center() + vec2(0.0, 32.0),
                 Align2::CENTER_CENTER,
-                if i == 1 && self.bluetooth.disponible { self.bluetooth.en_una_palabra(*on) } else if *on { "Activado" } else { "Desactivado" },
+                if i == 0 && self.wifi.disponible {
+                    let mut texto = self.wifi.en_una_palabra(*on && !self.settings.airplane);
+                    if texto.chars().count() > 15 {
+                        texto = texto.chars().take(14).chain(['…']).collect();
+                    }
+                    texto
+                } else if i == 1 && self.bluetooth.disponible {
+                    self.bluetooth.en_una_palabra(*on && !self.settings.airplane).to_string()
+                } else if *on {
+                    "Activado".to_string()
+                } else {
+                    "Desactivado".to_string()
+                },
                 FontId::proportional(10.5),
                 Color32::from_white_alpha(190),
             );
@@ -1740,19 +1775,26 @@ impl OsApp {
         // maneja Android (se abren sus ajustes), o Óxido OS (el Bluetooth, en los equipos cuyo
         // perfil dice cómo), o todavía no se pueden cambiar.
         if let (Some(i), true) = (flip, self.equipo.es_real()) {
-            if i <= 2 && !(i == 1 && self.bluetooth.disponible) {
+            let propio = match i {
+                0 => self.wifi.disponible,
+                1 => self.bluetooth.disponible,
+                // El modo avión apaga lo que Óxido OS maneja.
+                _ => self.wifi.disponible || self.bluetooth.disponible,
+            };
+            if i <= 2 && !propio {
                 flip = None;
                 if self.equipo.accion("ajustes-android") {
                     self.quick_panel = false;
                 } else {
                     let ctx = ui.ctx().clone();
-                    self.notify(&ctx, if i == 1 { "Óxido OS no sabe manejar el Bluetooth de este equipo" } else { "Sin Android, Óxido OS todavía no maneja las redes" });
+                    self.notify(&ctx, if i == 1 { "Óxido OS no sabe manejar el Bluetooth de este equipo" } else { "Óxido OS no sabe manejar el Wi-Fi de este equipo" });
                 }
             }
         }
         if let Some(i) = flip {
             let s = &mut self.settings;
             match i {
+                0 if self.wifi.disponible => s.wifi_directo = !s.wifi_directo,
                 0 => s.wifi = !s.wifi,
                 1 => s.bluetooth = !s.bluetooth,
                 2 => s.airplane = !s.airplane,

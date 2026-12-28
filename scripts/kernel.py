@@ -176,6 +176,7 @@ CONVIENE = [
     Pide("Lleva su configuración dentro, legible en /proc/config.gz", "CONFIG_IKCONFIG CONFIG_IKCONFIG_PROC"),
     Pide("Suspender el equipo (para cuando Óxido OS duerma de verdad)", "CONFIG_SUSPEND"),
     Pide("Sonido: tarjetas y salidas de ALSA", "CONFIG_SND CONFIG_SND_PCM"),
+    Pide("Wi-Fi: el del kernel (cfg80211), enchufes de paquetes y red IPv4 (además del controlador del chip)", "CONFIG_CFG80211 CONFIG_PACKET CONFIG_INET"),
     Pide("Pedirle el firmware de los chips a un programa, si no lo encuentra solo (así se lo entrega Óxido OS)", "CONFIG_FW_LOADER_USER_HELPER_FALLBACK", "CONFIG_FW_LOADER_USER_HELPER"),
 ]
 

@@ -141,6 +141,11 @@
       ["HP HP On", "1"]
     ]
   },
+  "wifi": {
+    "interfaz": "wlan0",
+    "firmware": { "particion": "vendor", "carpetas": ["etc/wifi"] },
+    "direccion_en": "/sys/wifi/mac_addr"
+  },
   "movimiento": {
     "entrada": "accelerometer_sensor",
     "por_g": 8192,

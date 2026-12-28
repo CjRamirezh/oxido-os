@@ -17,7 +17,7 @@ Lo que se vio funcionar en el equipo real, no lo que debería funcionar.
 
 | Equipo | Perfil | App de Android | Sin Android, sin reiniciar | Arranque solo | Como sistema del equipo | Notas |
 |---|---|---|---|---|---|---|
-| Samsung Galaxy Tab A 10.1 (2019), SM-T510 | `sm-t510` | Sí | Sí | Sí, desde la partición de recuperación | Sí, en la partición `system` | Pantalla por ION + DECON. Sin Android: sonido por los parlantes (audífonos con cable, sin comprobar), Bluetooth para parlantes y audífonos, giro automático con el sensor de movimiento, archivos y diagnóstico por USB; sin manejo del Wi-Fi. |
+| Samsung Galaxy Tab A 10.1 (2019), SM-T510 | `sm-t510` | Sí | Sí | Sí, desde la partición de recuperación | Sí, en la partición `system` | Pantalla por ION + DECON. Sin Android: sonido por los parlantes (audífonos con cable, sin comprobar), Bluetooth para parlantes y audífonos, giro automático con el sensor de movimiento, archivos y diagnóstico por USB. Wi-Fi: enciende y busca redes; conectarse con la clave de una red real, sin comprobar. |
 
 El camino completo para un equipo nuevo está en [PORTAR.md](../PORTAR.md).
 
@@ -60,6 +60,9 @@ reconoce el equipo solo, con las señas de `deteccion`; se le puede imponer uno 
 | `sonido.audifonos` | Los controles que arman el camino a los audífonos. Al cambiar de salida, lo que tocó el camino anterior vuelve antes a su valor de `sonido.inicial`. Si falta, el sonido sigue por el parlante aunque se enchufen. |
 | `bluetooth.dispositivo` | El dispositivo del kernel por el que se le habla al chip de Bluetooth (HCI sobre H4). Sin la sección `bluetooth`, el equipo no lo ofrece. |
 | `bluetooth.firmware` | Partición y carpeta donde el controlador del chip busca su firmware, si lo lee él mismo desde `/vendor`. La misma partición que `sonido.firmware`: se monta una sola vez. |
+| `wifi.interfaz` | La interfaz de red con que el kernel presenta el Wi-Fi (`adb shell ver /proc/net/dev`): `wlan0`. Sin la sección `wifi`, el equipo no lo ofrece. |
+| `wifi.firmware` | Partición y carpeta donde el controlador busca el firmware y los ajustes del chip, si los lee él mismo desde `/vendor` al encender la interfaz. La misma partición que las otras secciones. |
+| `wifi.direccion_en` | El archivo del kernel donde el controlador recibe la dirección física que debe usar, si tiene uno (`/sys/wifi/mac_addr` en los de Samsung). Si falta, Óxido OS se la cambia a la interfaz con la orden corriente de Linux. |
 | `movimiento.entrada` | El nombre con que el kernel presenta el sensor de movimiento entre sus dispositivos de entrada (`adb shell ver /proc/bus/input/devices`): `accelerometer_sensor` en los kernel de Samsung. Sin la sección `movimiento`, la pantalla se gira solo a mano. |
 | `movimiento.por_g` | Cuánto marca el sensor por cada g: el «en total» de `adb shell movimiento 2` con el equipo quieto. |
 | `movimiento.ejes` | De cuál eje del sensor sale cada eje del panel, en este orden: hacia su borde derecho, hacia su borde de arriba y hacia afuera de la pantalla; con un `-` delante si va al revés (`["-y", "x", "z"]`). Si falta: `["x", "y", "z"]`. |

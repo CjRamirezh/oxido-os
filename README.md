@@ -18,8 +18,9 @@ Música, Gestor de apps y, si está su código, PDFCraft) son las mismas en los 
 
 Sin Android el sistema hace él mismo lo que normalmente hace Android: pone los píxeles, lee el
 táctil, **saca el sonido** (le entrega su firmware a los chips de audio y le habla directo a
-la tarjeta de sonido del kernel) y **gira la pantalla** cuando la persona gira la tablet,
-leyendo su sensor de movimiento.
+la tarjeta de sonido del kernel), **gira la pantalla** cuando la persona gira la tablet,
+leyendo su sensor de movimiento, y **se conecta al Wi-Fi** (enciende el chip, acuerda las claves
+con la red y pide su dirección).
 
 Sin Android, además, la tablet se conecta a un computador por el cable USB de dos maneras, las
 dos hechas aquí y las dos cerradas mientras la persona no las abra: aparece en el administrador
@@ -93,6 +94,13 @@ Comprobado en la tablet real (SM-T510; el 25-12-2026 con LineageOS 21 de 32 bits
   registro del kernel consta que el sensor se apaga al dormirse la pantalla y se enciende al
   despertar. Ver «El giro automático».
 
+- **El Wi-Fi, hasta donde se puede sin la clave de una red** (28-12-2026): el chip enciende en
+  0,2 segundos, con una dirección física propia en vez de la de fábrica (consta en el registro del
+  kernel), y encuentra las redes de las dos bandas. Contra un router de verdad y con una clave
+  falsa a propósito: la red deja entrar, manda su primer mensaje de claves, el chip transmite la
+  respuesta de Óxido OS tres veces, el router corta, y la pantalla dice «La clave no es correcta».
+  La lista de redes y el campo de la clave se vieron en la pantalla de la tablet. Ver «El Wi-Fi».
+
 Comprobado solo en el emulador (26-12-2026, QEMU con un kernel Linux 7.0):
 
 - **La pantalla por DRM/KMS**, el camino de los kernels actuales, con tres controladores
@@ -104,6 +112,11 @@ Comprobado solo en el emulador (26-12-2026, QEMU con un kernel Linux 7.0):
 - **El Bluetooth completo** (28-12-2026), con un chip y un parlante simulados con una pila ajena
   ([Bumble](https://github.com/google/bumble)): buscar, emparejar, tocar una canción, los botones
   del parlante, que se vaya a mitad de un tema y que vuelva solo. Ver «El Bluetooth».
+- **El Wi-Fi completo** (28-12-2026), con dos radios simuladas por el kernel y, del otro lado, un
+  punto de acceso WPA2 y un servidor de direcciones que no se escribieron aquí (`wpa_supplicant` y
+  `busybox`): buscar, rechazar una clave equivocada, entrar con la correcta, recibir dirección y
+  ruta de salida, volver sola a la red guardada tras apagar y encender, renovar la dirección y
+  olvidar la red. Son los 25 pasos de `scripts/prueba_wifi.sh`. Ver «El Wi-Fi».
 - En un PC real solo se comprobó la parte que mira —qué salidas y resoluciones hay—, sin tomar
   la pantalla.
 
@@ -111,7 +124,11 @@ No comprobado:
 
 - **Ningún equipo real ha mostrado imagen por DRM/KMS**: ni un PC arrancando Óxido OS, ni un
   teléfono o tablet con ese tipo de kernel.
-- Sin Android no hay manejo del Wi-Fi (se ve si hay conexión, nada más).
+- **Del Wi-Fi en la tablet: conectarse de verdad.** Con la clave correcta de una red real faltan
+  por ver los dos últimos mensajes del acuerdo, que el chip acepte las claves y que el router
+  entregue una dirección (todo eso, solo en el emulador, con otro controlador). Tampoco: redes
+  abiertas, redes mixtas con cifrado antiguo, que el chip cambie solo de punto de acceso, sesiones
+  largas, alcance ni consumo. Y ningún programa de Óxido OS usa la red todavía.
 - **Los audífonos** (escrito el 28-12-2026): nadie los ha enchufado todavía a la tablet con
   Óxido OS. Probado solo en el PC: la detección, con los avisos que manda ese controlador; y el
   cambio de salida a mitad de una canción, contra una tarjeta de sonido real, pero de PC.
@@ -408,6 +425,7 @@ intérprete de Unix: entiende sus propias órdenes y nada más.
 | Saber cómo está | `adb shell estado` |
 | Leer lo que anotó el sistema, o el kernel | `adb shell registro` · `adb shell kernel` |
 | Ver qué lee el sensor de movimiento | `adb shell movimiento` · `adb shell movimiento 2` |
+| Manejar el Wi-Fi | `adb shell wifi` · `adb shell wifi buscar` · `adb shell "wifi conectar casa = la clave"` |
 | Ver la pantalla | `adb exec-out captura > foto.png` |
 | Tocarla | `adb shell tocar 600 960` · `adb shell deslizar 600 1500 600 400` |
 | Escribir | `adb shell texto hola` · `adb shell intro` |
@@ -664,6 +682,74 @@ segundos de silencio antes de la música.
 **Probarlo sin radio.** `scripts/parlante_virtual.py` simula el chip y un parlante. Con él,
 `PARLANTE=1 PUERTO=1 scripts/emulador.sh correr` arranca el sistema completo con un parlante cerca.
 
+## El Wi-Fi
+
+Sin Android, Óxido OS enciende el chip, busca redes, entra a la que la persona elija y pide su
+dirección de internet. El kernel trae el controlador del chip y sabe cifrar; lo demás —lo que en
+otros Linux hacen `wpa_supplicant` y un cliente de DHCP— está hecho aquí, en Rust, en `src/wifi/`.
+
+Se maneja en Ajustes › Conexiones, y el interruptor también está en el panel rápido. Al tocar una
+red con clave aparece el campo para escribirla; después queda guardada y la tablet vuelve a entrar
+sola cuando la tenga al alcance. El modo avión apaga el Wi-Fi y el Bluetooth sin cambiar lo que
+estaba elegido. En la barra de arriba, las barras dicen con cuánta fuerza llega la red.
+
+Por el puerto de diagnóstico: `adb shell wifi` dice cómo está, y `wifi encender`, `apagar`,
+`buscar`, `conectar <red> [= <clave>]`, `desconectar` y `olvidar <red>` hacen lo mismo que Ajustes.
+
+**Qué redes.** Las de clave compartida WPA2, que son las de las casas (también las mixtas con WPA3
+o con la primera WPA), y las abiertas. No las que solo aceptan WPA3, ni las de empresa (usuario y
+clave por persona), ni las ocultas. Tampoco WEP ni la primera WPA sola: ya no protegen nada.
+
+**Seguridad y privacidad.** Viene apagado. Encendido:
+
+- **La tablet no se presenta con su dirección física de fábrica**, que la identifica para siempre
+  y sale por el aire en cada búsqueda. Usa una al azar que elige la primera vez (queda en
+  `wifi-direccion`, en la carpeta de datos: borrándola, pasa a ser otro equipo).
+- **No se guarda la clave que se escribe**, sino la clave maestra que sale de ella y del nombre de
+  la red: sirve para esa red y ninguna otra. Queda en `wifi.json`, que el puerto de diagnóstico no
+  entrega ni deja cambiar.
+- **A una red abierta no se vuelve a entrar sola**: cualquiera puede levantar una con el mismo
+  nombre. Y en la lista se avisa que lo que viaja por ella no va cifrado.
+- Al acordar las claves, la red repite qué seguridad ofrece: si no es lo mismo que anunciaba
+  cuando se la encontró (alguien tratando de rebajarla), no se sigue. Un mensaje repetido no hace
+  poner de nuevo una clave ya puesta (el ataque KRACK), y uno sin firma a mitad de conexión no bota
+  las claves vigentes.
+- Al pedir dirección la tablet dice lo mínimo: su dirección física y nada más. No manda su nombre
+  ni qué sistema es.
+- Solo IPv4: el kernel armaría solo direcciones IPv6 con la dirección física adentro, y por ahora
+  se le dice que no. Ningún programa de Óxido OS escucha en la red.
+
+**Cómo se averiguó**, en la SM-T510. El kernel ofrece la interfaz `wlan0`, apagada. Lo que hacía
+Android para encenderla está en programas cerrados del fabricante, pero el controlador (`scsc`, de
+Samsung) es código abierto, y leyéndolo:
+
+- Encender la interfaz basta para que el chip parta: el controlador le carga sus ajustes él mismo.
+  Los busca en rutas fijas pensadas para Android (`/vendor/etc/wifi/…`) y las resuelve para el
+  programa que da la orden, así que se da desde un hilo que por un instante ve la partición del
+  fabricante como `/vendor`. Es el mismo arreglo que ya usaba el Bluetooth: es el mismo chip.
+- La dirección física la saca de tres lugares, en orden: un archivo del kernel
+  (`/sys/wifi/mac_addr`), un archivo de fábrica (`/efs/wifi/.mac.info`) y, si no hay ninguno, una
+  que arma con el número de serie del procesador. Android usaba el segundo. Óxido OS escribe en el
+  primero la suya; sin eso, saldrían por el aire tres bytes del número de serie.
+- De ahí en adelante es el Wi-Fi corriente del kernel (`nl80211`), el mismo de cualquier Linux. Lo
+  que el chip no hace es acordar las claves: le pasa los mensajes al sistema y espera que le
+  entreguen el resultado.
+
+Lo que anota el kernel al conectarse (`adb shell kernel`) dice qué mensaje de claves llegó y cuál
+salió: así se vio que el chip transmite los que arma Óxido OS.
+
+**Probarlo sin red.** `scripts/prueba_wifi.sh` arranca el emulador con dos radios simuladas
+(`mac80211_hwsim`): una es el Wi-Fi de Óxido OS, y en la otra se levanta un punto de acceso WPA2 con
+el `wpa_supplicant` y el `busybox` del PC, que no comparten una línea con este código. Después
+maneja a Óxido OS por su puerto de diagnóstico y revisa cada paso. `WIFI=1 PUERTO=1
+scripts/emulador.sh correr` deja lo mismo andando para probar a mano (red «oxido-prueba», clave
+«clave de prueba 1»).
+
+**Lo que falta.** Que alguien entre con la clave de una red de verdad en la tablet. Y darle uso:
+conectarse es la base, pero todavía ningún programa de Óxido OS usa la red (ni siquiera para poner
+la hora). Tampoco hay WPA3, redes ocultas ni IPv6, y la dirección física es una por equipo, no una
+por red.
+
 ## El giro automático
 
 La pantalla gira sola cuando se gira la tablet. Sin Android, eso es leer el sensor de movimiento
@@ -744,6 +830,9 @@ src/directo/        sin Android: pantalla (pantalla.rs elige entre DRM/KMS —km
                     sensor de movimiento)
 src/sonido/         el sonido sin Android: alsa.rs (mezclador, salidas y entradas, hablándole al
                     kernel), remuestreo.rs (cambiar de frecuencia) y el hilo que decodifica y toca
+src/wifi/           el Wi-Fi: netlink.rs y nl80211.rs (hablarle al Wi-Fi del kernel), wpa.rs
+                    (acordar las claves con la red), dhcp.rs (pedir dirección), interfaz.rs,
+                    radio.rs y paquetes.rs (los enchufes) y hilo.rs (el hilo que lo une)
 src/bluetooth/      el Bluetooth: hci.rs (hablarle al chip), pila.rs (conexiones, emparejar y
                     cifrar), avdtp.rs (la música), mando.rs (los botones), sdp.rs (la ficha con que
                     se presenta), sbc.rs (comprimir) y hilo.rs (el hilo que lo atiende)
@@ -808,7 +897,7 @@ Lo que la tabla no muestra, y donde Android gana:
   peor caso). No se midió la fluidez de Android para compararla.
 - **Batería.** Android suspende el procesador cuando la pantalla se apaga; Óxido OS todavía no.
   No está medido: hacen falta horas con el cable desenchufado.
-- **Todo lo que Óxido OS aún no tiene sin Android:** manejo del Wi-Fi y las apps de Android.
+- **Todo lo que Óxido OS aún no tiene sin Android:** programas que usen la red y las apps de Android.
 
 Se repite con `scripts/medir.sh tomar` en cada sistema (en Óxido OS, por el puerto de
 diagnóstico) y `scripts/medir.sh tabla`. El disco se midió aparte, con `df`.

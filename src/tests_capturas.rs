@@ -148,6 +148,35 @@ fn genera_las_capturas() {
     e.os.settings.page = 4;
     e.guardar(c, "seguridad");
 
+    // El Wi-Fi, en un equipo que lo maneja: conectado a una red, con otras al alcance.
+    let mut e = Escena::con(AppId::Settings);
+    e.os.equipo = crate::plataforma::Equipo::con_puente(Box::new(crate::tests::KernelDePrueba));
+    e.os.settings.wifi_directo = true;
+    e.os.wifi.disponible = true;
+    e.os.wifi.ultima_busqueda = f64::MAX;
+    e.os.wifi.vista = {
+        use crate::wifi::{Conexion, Encendido, Enlace, RedVista, Seguridad, Vista};
+        let red = |nombre: &str, barras, seguridad, guardada, enlace| RedVista { nombre: nombre.into(), barras, seguridad, guardada, enlace, aviso: None };
+        let redes = vec![
+            red("Casa", 4, Seguridad::Wpa2, true, Enlace::Conectada),
+            red("Taller", 3, Seguridad::Wpa2, true, Enlace::Suelta),
+            red("Biblioteca", 2, Seguridad::Abierta, false, Enlace::Suelta),
+            red("Oficina del frente", 1, Seguridad::Empresa, false, Enlace::Suelta),
+        ];
+        let conexion = Conexion {
+            nombre: "Casa".into(),
+            ip: "192.168.1.23".parse().unwrap(),
+            mascara: "255.255.255.0".parse().unwrap(),
+            puerta: "192.168.1.1".parse().ok(),
+            dns: vec![],
+            senal: Some(-52),
+            velocidad: Some(433.0),
+            frecuencia: 5540,
+        };
+        Vista { encendido: Encendido::Listo, redes, conexion: Some(conexion), ..Default::default() }
+    };
+    e.guardar(c, "wifi");
+
     // El Bluetooth, en un equipo que lo maneja: un audífono sonando y otros aparatos cerca.
     let mut e = Escena::con(AppId::Settings);
     e.os.equipo = crate::plataforma::Equipo::con_puente(Box::new(crate::tests::KernelDePrueba));

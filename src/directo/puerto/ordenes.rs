@@ -59,6 +59,7 @@ const NOMBRES: &[(&str, &[&str])] = &[
     ("suma", &["checksum"]),
     ("sonido", &["sound"]),
     ("movimiento", &["motion"]),
+    ("wifi", &[]),
     ("bluetooth", &[]),
     ("reiniciar", &["reboot", "restart"]),
     ("apagar", &["poweroff", "shutdown"]),
@@ -75,11 +76,11 @@ const BLUETOOTH: &[(&str, &str)] =
 pub fn interpretar(orden: &str) -> (String, Idioma) {
     let limpia = sin_comillas(orden);
     let pedido = verbo(&limpia);
-    // Esta se llama igual en los dos idiomas: lo que dice el idioma es la palabra que sigue.
-    if pedido == "bluetooth" {
+    // Estas se llaman igual en los dos idiomas: lo que dice el idioma es la palabra que sigue.
+    if pedido == "bluetooth" || pedido == "wifi" {
         let que = verbo(resto(&limpia));
         if let Some((propia, _)) = BLUETOOTH.iter().find(|(_, ingles)| *ingles == que) {
-            return (format!("bluetooth {propia} {}", resto(resto(&limpia))).trim_end().to_string(), Idioma::En);
+            return (format!("{pedido} {propia} {}", resto(resto(&limpia))).trim_end().to_string(), Idioma::En);
         }
     }
     let Some((propio, _)) = NOMBRES.iter().find(|(_, ingles)| ingles.contains(&pedido)) else {
@@ -143,6 +144,13 @@ Motion (the sensor that tells which way the device is held; with it the screen t
                           to be up; with seconds (up to 4), it turns the sensor on for that
                           long and lists every reading that arrives
 
+Wi-Fi (without Android the system turns the chip on, joins networks and gets an address itself)
+  wifi status             whether it is on, the networks in range and the connection
+  wifi on|off|search
+  wifi connect <network>  join a saved or an open network
+  wifi connect <network> = <password>   join a WPA2 network for the first time
+  wifi disconnect · wifi forget <network>
+
 Bluetooth
   bluetooth status        whether it is on, and the devices paired or found
   bluetooth on|off|search
@@ -202,6 +210,13 @@ Movimiento (el sensor que dice cómo está puesto el equipo; con él la pantalla
   movimiento [segundos]   el sensor, su última lectura y qué borde de la pantalla da por
                           puesto arriba; con segundos (hasta 4), lo enciende ese rato y
                           lista cada lectura que llega
+
+Wi-Fi (sin Android, el sistema enciende el chip, entra a las redes y pide dirección él mismo)
+  wifi                    si está encendido, las redes al alcance y la conexión
+  wifi encender|apagar|buscar
+  wifi conectar <red>     entrar a una red guardada o a una abierta
+  wifi conectar <red> = <clave>   entrar por primera vez a una red WPA2
+  wifi desconectar · wifi olvidar <red>
 
 Bluetooth
   bluetooth               si está encendido, y los aparatos emparejados o hallados
@@ -279,7 +294,7 @@ pub fn lee_entrada(orden: &str) -> bool {
 pub fn es_del_sistema(orden: &str) -> bool {
     matches!(
         verbo(orden),
-        "estado" | "captura" | "tocar" | "deslizar" | "texto" | "intro" | "tecla" | "abrir" | "inicio" | "atras" | "bloquear" | "desbloquear" | "dormir" | "despertar" | "girar" | "compartir" | "bluetooth"
+        "estado" | "captura" | "tocar" | "deslizar" | "texto" | "intro" | "tecla" | "abrir" | "inicio" | "atras" | "bloquear" | "desbloquear" | "dormir" | "despertar" | "girar" | "compartir" | "bluetooth" | "wifi"
     )
 }
 
@@ -637,6 +652,104 @@ fn sonido(argumento: &str, datos: &Path, idioma: Idioma) -> Respuesta {
     }
 }
 
+/// El Wi-Fi que maneja Óxido OS: lo mismo que se puede hacer en Ajustes › Conexiones.
+pub fn wifi(os: &mut crate::OsApp, argumento: &str, idioma: Idioma) -> Respuesta {
+    use crate::wifi::{Encendido, Enlace, Pedido, Seguridad};
+    if !os.wifi.disponible {
+        return Respuesta::mal(idioma.t("Óxido OS no maneja el Wi-Fi de este equipo\n", "Óxido OS does not handle this device's Wi-Fi\n"));
+    }
+    let hecho = |es: &str, en: &str| Respuesta::bien(format!("{}\n", idioma.t(es, en)));
+    let v = &os.wifi.vista;
+    let que = verbo(argumento);
+    match que {
+        "" | "estado" => {
+            let mut t = match &v.encendido {
+                _ if os.settings.airplane => idioma.t("apagado (modo avión)", "off (airplane mode)").to_string(),
+                Encendido::Apagado => idioma.t("apagado", "off").to_string(),
+                Encendido::Encendiendo => idioma.t("encendiendo", "starting").to_string(),
+                Encendido::Listo if v.buscando => idioma.t("encendido, buscando", "on, searching").to_string(),
+                Encendido::Listo => idioma.t("encendido", "on").to_string(),
+                Encendido::Falla(e) => format!("{}: {e}", idioma.t("no partió", "failed")),
+            };
+            t.push('\n');
+            if let Some(c) = &v.conexion {
+                let o_nada = |d: Option<String>| d.unwrap_or_else(|| idioma.t("ninguna", "none").to_string());
+                t += &match idioma {
+                    Idioma::Es => format!("conectado a «{}» · dirección {} (máscara {}) · salida por {} · nombres por {}\n", c.nombre, c.ip, c.mascara, o_nada(c.puerta.map(|p| p.to_string())), o_nada((!c.dns.is_empty()).then(|| c.dns.iter().map(|d| d.to_string()).collect::<Vec<_>>().join(", ")))),
+                    Idioma::En => format!("connected to «{}» · address {} (mask {}) · gateway {} · name servers {}\n", c.nombre, c.ip, c.mascara, o_nada(c.puerta.map(|p| p.to_string())), o_nada((!c.dns.is_empty()).then(|| c.dns.iter().map(|d| d.to_string()).collect::<Vec<_>>().join(", ")))),
+                };
+                let mut detalle = c.banda().to_string();
+                if let Some(s) = c.senal {
+                    detalle += &format!(" · {s} dBm");
+                }
+                if let Some(mb) = c.velocidad {
+                    detalle += &format!(" · {mb:.0} Mb/s");
+                }
+                t += &format!("{detalle}\n");
+            }
+            for r in &v.redes {
+                let enlace = match r.enlace {
+                    Enlace::Suelta => String::new(),
+                    Enlace::Conectando(etapa) => format!(" · {}", match idioma {
+                        Idioma::Es => etapa.texto().to_lowercase(),
+                        Idioma::En => format!("connecting ({etapa:?})"),
+                    }),
+                    Enlace::Conectada => idioma.t(" · conectada", " · connected").to_string(),
+                };
+                let guardada = if r.guardada { idioma.t(" · guardada", " · saved") } else { "" };
+                let aviso = r.aviso.as_ref().map(|e| format!(" · {e}")).unwrap_or_default();
+                t += &format!("  {} «{}» · {}{guardada}{enlace}{aviso}\n", "▂▄▆█".chars().take(r.barras.max(1) as usize).collect::<String>(), r.nombre, idioma.t(r.seguridad.nombre(), r.seguridad.nombre_en()));
+            }
+            Respuesta::bien(t)
+        }
+        "encender" | "apagar" => {
+            os.settings.wifi_directo = que == "encender";
+            if os.settings.wifi_directo {
+                os.wifi.pedir(Pedido::Encender);
+            }
+            hecho("hecho", "done")
+        }
+        _ if v.encendido != Encendido::Listo => Respuesta::mal(idioma.t("está apagado: primero «wifi encender»\n", "it is off: «wifi on» first\n")),
+        "buscar" => {
+            os.wifi.pedir(Pedido::Buscar);
+            hecho("buscando unos segundos. Lo que aparezca: adb shell wifi", "searching for a few seconds. What shows up: adb shell wifi status")
+        }
+        "desconectar" => {
+            os.wifi.pedir(Pedido::Desconectar);
+            hecho("pedido", "requested")
+        }
+        "conectar" | "olvidar" => {
+            // «red = clave»: la clave es lo que sigue al último « = ».
+            let (nombre, clave) = match resto(argumento).rsplit_once(" = ").filter(|_| que == "conectar") {
+                Some((n, c)) => (n.trim(), Some(c.trim().to_string())),
+                None => (resto(argumento), None),
+            };
+            let Some(red) = v.redes.iter().find(|r| r.nombre == nombre) else {
+                return Respuesta::mal(idioma.t("esa red no está en la lista: primero «wifi buscar»\n", "that network is not on the list: «wifi search» first\n"));
+            };
+            if que == "olvidar" {
+                os.wifi.pedir(Pedido::Olvidar(red.nombre.clone()));
+                return hecho("olvidada", "forgotten");
+            }
+            if !red.se_puede() {
+                return Respuesta::mal(idioma.t("Óxido OS no sabe entrar a una red con esa seguridad\n", "Óxido OS cannot join a network with that security\n"));
+            }
+            if red.seguridad == Seguridad::Wpa2 && clave.is_none() && !red.guardada {
+                return Respuesta::mal(idioma.t("falta la clave: wifi conectar <red> = <clave>\n", "the password is missing: wifi connect <network> = <password>\n"));
+            }
+            if clave.as_ref().is_some_and(|c| !crate::wifi::wpa::clave_valida(c)) {
+                return Respuesta::mal(idioma.t("la clave tiene entre 8 y 63 letras, números o signos\n", "the password is 8 to 63 letters, digits or symbols\n"));
+            }
+            os.wifi.pedir(Pedido::Conectar { nombre: red.nombre.clone(), clave });
+            hecho("pedido. Cómo va: adb shell wifi", "requested. How it goes: adb shell wifi status")
+        }
+        _ => Respuesta::mal(idioma.t(
+            "uso: wifi [encender | apagar | buscar | conectar <red> [= <clave>] | desconectar | olvidar <red>]\n",
+            "usage: wifi status | on | off | search | connect <network> [= <password>] | disconnect | forget <network>\n",
+        )),
+    }
+}
+
 /// El sensor de movimiento: qué es, qué está leyendo y qué entiende de eso. Con segundos, lo
 /// deja encendido ese rato (aunque el giro automático esté desactivado) y lista las lecturas
 /// crudas: sirve para averiguar, en un equipo nuevo, cuánto marca por cada g y cómo van sus ejes.
@@ -761,7 +874,7 @@ pub fn ruta_segura(datos: &Path, pedida: &str) -> Option<PathBuf> {
     }
     // El PIN no se lee, no se cambia ni se borra por aquí: eso se hace en Ajustes, sabiéndolo. Y
     // las claves de los aparatos Bluetooth no salen del equipo: con ellas, otro pasaría por él.
-    let reservado = ruta.parent() == Some(datos) && ruta.file_name().is_some_and(|n| [crate::bloqueo::ARCHIVO, crate::bluetooth::ARCHIVO].iter().any(|r| n.to_string_lossy().starts_with(r)));
+    let reservado = ruta.parent() == Some(datos) && ruta.file_name().is_some_and(|n| [crate::bloqueo::ARCHIVO, crate::bluetooth::ARCHIVO, crate::wifi::ARCHIVO].iter().any(|r| n.to_string_lossy().starts_with(r)));
     (!reservado).then_some(ruta)
 }
 

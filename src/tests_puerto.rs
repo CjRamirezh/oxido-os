@@ -401,7 +401,7 @@ fn cada_orden_tiene_nombre_en_espanol_y_en_ingles() {
     assert!(salida("read ../x").0.contains("inside the data folder"));
     assert!(salida("leer ../x").0.contains("dentro de la carpeta de datos"));
     // Las dos ayudas nombran las mismas órdenes: ninguna quedó sin su par.
-    for (es, en) in [("estado", "status"), ("captura", "screenshot"), ("tocar", "tap"), ("deslizar", "swipe"), ("escribir", "write"), ("actualizar", "update"), ("apagar", "poweroff"), ("movimiento", "motion")] {
+    for (es, en) in [("estado", "status"), ("captura", "screenshot"), ("tocar", "tap"), ("deslizar", "swipe"), ("escribir", "write"), ("actualizar", "update"), ("apagar", "poweroff"), ("movimiento", "motion"), ("wifi conectar", "wifi connect")] {
         assert!(AYUDA.contains(es) && HELP.contains(en), "{es} / {en}");
     }
 }
@@ -457,6 +457,17 @@ fn las_ordenes_de_medicion() {
         assert_eq!(interpretar(pedida), (queda.to_string(), idioma), "{pedida}");
     }
     assert!(crate::directo::puerto::ordenes::es_del_sistema("bluetooth buscar"));
+    // Lo mismo «wifi».
+    for (pedida, queda, idioma) in [
+        ("wifi", "wifi", Idioma::Es),
+        ("wifi status", "wifi estado", Idioma::En),
+        ("wifi on", "wifi encender", Idioma::En),
+        ("wifi connect la casa = una clave", "wifi conectar la casa = una clave", Idioma::En),
+        ("wifi olvidar la casa", "wifi olvidar la casa", Idioma::Es),
+    ] {
+        assert_eq!(interpretar(pedida), (queda.to_string(), idioma), "{pedida}");
+    }
+    assert!(crate::directo::puerto::ordenes::es_del_sistema("wifi buscar"));
 }
 
 #[test]
@@ -470,7 +481,7 @@ fn bloqueado_con_pin_el_puerto_no_deja_mas_que_el_dedo() {
     // Lo que no: leer, escribir, abrir o cambiar algo sin pasar por la pantalla.
     for no in [
         "registro", "kernel", "dmesg", "memoria", "procesos", "ver /proc/mounts", "medir", "abrir notas", "inicio", "atras", "desbloquear", "compartir siempre", "archivos", "ls", "leer estado.json",
-        "cat estado.json", "escribir a", "borrar a", "suma a", "sonido oir", "actualizar 1 2", "bluetooth", "bluetooth conectar AB:CD:EF:12:34:56", "cualquier cosa",
+        "cat estado.json", "escribir a", "borrar a", "suma a", "sonido oir", "actualizar 1 2", "bluetooth", "bluetooth conectar AB:CD:EF:12:34:56", "wifi", "wifi conectar casa = clave", "movimiento", "cualquier cosa",
     ] {
         assert!(!ordenes::permitida_con_pin(no), "{no}");
     }
