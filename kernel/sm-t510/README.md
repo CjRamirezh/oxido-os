@@ -119,7 +119,7 @@ No se excluyen: lo primero es corto y no rompe nada; lo segundo es un porte.
    kernel/sm-t510/compilar.sh <árbol> <carpeta del compilador>
    ```
 
-   Compila fuera del árbol, sin modificarlo (8 núcleos: unos 25 minutos), y deja
+   Compila fuera del árbol, sin modificarlo (con 8 núcleos, unos 3 minutos), y deja
    `dist/kernel-sm-t510.Image` y `dist/boot-sm-t510.img`. Lo que hace, y lo que costó saber:
 
    - **La configuración** no hace falta encontrarla: es la del kernel que funciona, sacada del
@@ -176,5 +176,5 @@ No se excluyen: lo primero es corto y no rompe nada; lo segundo es un porte.
   pero no es el mismo código.
 - Si el defecto del USB (arriba) sigue estando: entre la 4.4.177 y la 4.4.302 hubo arreglos en
   esa parte del kernel.
-- Si arranca con los cambios de `oxido.config`.
+- Si arranca con los cambios de `oxido.config`. Compilar, compila (`OXIDO=1`, 28-12-2026).
 - Cuánto cuesta llevar Óxido OS al kernel actual del otro camino.
