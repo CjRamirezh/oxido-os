@@ -439,7 +439,11 @@ enchufes de paquetes (`scripts/kernel.py revisar` lo dice).
    descompone, hay que ver en su código de dónde la lee: el de Samsung tiene un archivo para eso,
    que va en `wifi.direccion_en`.
 5. **¿Conecta?** `adb shell "wifi conectar <red> = <clave>"`. Si falla al acordar las claves,
-   `adb shell registro` dice en qué paso.
+   `adb shell registro` dice en qué paso. `adb shell wifi probar` manda un eco al router.
+6. **¿Qué se ve desde afuera?** `adb shell registro` tiene que decir «cortafuegos puesto». Desde
+   otro equipo de la misma red, `nmap -Pn <dirección>` no debería obtener ninguna respuesta. Si el
+   kernel no trae cortafuegos (`CONFIG_IP_NF_IPTABLES` y el seguimiento de conexiones), el equipo
+   igual no tiene puertos abiertos, pero contesta «cerrado» a quien pregunte.
 
 ## El sensor de movimiento en otro equipo
 
@@ -467,8 +471,8 @@ suelen ofrecerlos por otro camino (`/sys/bus/iio`), que Óxido OS todavía no le
 ## Lo que falta
 
 - El sensor de movimiento por `/sys/bus/iio`, que es donde lo dejan los kernels actuales.
-- El Wi-Fi no se ha conectado todavía a una red real en ningún equipo (sí en el emulador). No
-  entiende WPA3, redes de empresa ni redes ocultas, y solo usa IPv4. Los audífonos con cable están
+- El Wi-Fi está probado en un solo equipo, con un solo router. No entiende WPA3, redes de empresa
+  ni redes ocultas, y solo usa IPv4. Los audífonos con cable están
   escritos, sin comprobar en un equipo real. El Bluetooth está probado en un solo equipo, con un solo parlante.
 - El Bluetooth de los chips que piden su firmware por el mismo canal (la mayoría de los Broadcom,
   Qualcomm y Realtek en un puerto serie): Óxido OS todavía no sabe cargárselo.

@@ -9,6 +9,8 @@ pub struct Paquetes {
     fd: OwnedFd,
     indice: u32,
     tipo: u16,
+    /// Cuántos paquetes llegaron dirigidos a una dirección física que no es la de la interfaz.
+    pub para_otro: std::cell::Cell<u32>,
 }
 
 impl Paquetes {
@@ -18,7 +20,7 @@ impl Paquetes {
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
-        let p = Paquetes { fd: unsafe { OwnedFd::from_raw_fd(fd) }, indice, tipo };
+        let p = Paquetes { fd: unsafe { OwnedFd::from_raw_fd(fd) }, indice, tipo, para_otro: std::cell::Cell::new(0) };
         let d = p.direccion(&[0; 6]);
         if unsafe { libc::bind(p.fd(), &d as *const _ as *const libc::sockaddr, std::mem::size_of::<libc::sockaddr_ll>() as u32) } != 0 {
             return Err(io::Error::last_os_error());
@@ -64,6 +66,10 @@ impl Paquetes {
             // (PACKET_OUTGOING = 4; la biblioteca de C de Android no trae el nombre.)
             if d.sll_pkttype == 4 {
                 continue;
+            }
+            // (PACKET_OTHERHOST = 3.)
+            if d.sll_pkttype == 3 {
+                self.para_otro.set(self.para_otro.get() + 1);
             }
             buf.truncate(n as usize);
             let mut origen = [0u8; 6];

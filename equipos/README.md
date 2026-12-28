@@ -17,7 +17,7 @@ Lo que se vio funcionar en el equipo real, no lo que debería funcionar.
 
 | Equipo | Perfil | App de Android | Sin Android, sin reiniciar | Arranque solo | Como sistema del equipo | Notas |
 |---|---|---|---|---|---|---|
-| Samsung Galaxy Tab A 10.1 (2019), SM-T510 | `sm-t510` | Sí | Sí | Sí, desde la partición de recuperación | Sí, en la partición `system` | Pantalla por ION + DECON. Sin Android: sonido por los parlantes (audífonos con cable, sin comprobar), Bluetooth para parlantes y audífonos, giro automático con el sensor de movimiento, archivos y diagnóstico por USB. Wi-Fi: enciende y busca redes; conectarse con la clave de una red real, sin comprobar. |
+| Samsung Galaxy Tab A 10.1 (2019), SM-T510 | `sm-t510` | Sí | Sí | Sí, desde la partición de recuperación | Sí, en la partición `system` | Pantalla por ION + DECON. Sin Android: sonido por los parlantes (audífonos con cable, sin comprobar), Bluetooth para parlantes y audífonos, giro automático con el sensor de movimiento, archivos y diagnóstico por USB. Wi-Fi con WPA2, comprobado con un router. |
 
 El camino completo para un equipo nuevo está en [PORTAR.md](../PORTAR.md).
 

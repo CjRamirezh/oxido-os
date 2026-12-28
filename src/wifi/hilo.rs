@@ -199,6 +199,8 @@ struct Intento {
     acuerdo: Option<Acuerdo>,
     /// Mensajes de acuerdo de claves que llegaron antes de saber que la red dejó entrar.
     en_espera: Vec<([u8; 6], Vec<u8>)>,
+    /// El elemento RSN con que el chip dice haberse presentado a la red, si lo dijo.
+    presentacion: Option<Vec<u8>>,
     dhcp: Option<Dhcp>,
     concesion: Option<Concesion>,
     renovar: Option<Instant>,
@@ -267,9 +269,13 @@ fn correr(mesa: Arc<Mesa>, donde: Donde, datos: PathBuf) {
     let _ = std::fs::write(&marca, "");
     let inicio = Instant::now();
     let abierto = (|| -> io::Result<(Radio, Paquetes, [u8; 6])> {
-        // Por ahora, solo IPv4: que el kernel no arme por su cuenta direcciones IPv6 (que además
-        // llevarían adentro la dirección física del equipo).
-        let _ = std::fs::write(format!("/proc/sys/net/ipv6/conf/{nombre}/disable_ipv6"), "1");
+        // Antes que nada: que el kernel conteste lo menos posible en la red, y sin IPv6; y que
+        // descarte lo que llegue sin que el equipo lo haya pedido.
+        interfaz::endurecer(&nombre);
+        match super::cortafuegos::poner() {
+            Ok(_) => registrar("wifi: cortafuegos puesto: se descarta lo que llegue sin haberlo pedido"),
+            Err(e) => registrar(&format!("wifi: el kernel no aceptó el cortafuegos ({e}): queda sin él")),
+        }
         // Antes de encender: la dirección física propia en vez de la de fábrica. Si el
         // controlador no deja cambiarla, se sigue con la que tenga.
         if !interfaz::encendida(&nombre).unwrap_or(false) {
@@ -354,6 +360,11 @@ impl Hilo {
                 self.aviso(a);
             }
             while let Some((origen, trama)) = self.eapol.recibir() {
+                // Si la red le habla a otra dirección física que la de la interfaz, el chip se
+                // presentó con otra: las claves no van a calzar nunca. Que quede dicho.
+                if self.eapol.para_otro.replace(0) > 0 {
+                    registrar("wifi: la red contesta a una dirección física que no es la de la interfaz: el chip está usando otra");
+                }
                 self.trama(origen, trama);
             }
             self.direccion();
@@ -499,6 +510,7 @@ impl Hilo {
             desde: ahora,
             acuerdo: None,
             en_espera: Vec::new(),
+            presentacion: None,
             dhcp: None,
             concesion: None,
             renovar: None,
@@ -542,7 +554,7 @@ impl Hilo {
                 self.buscando = None;
                 self.leer_redes();
             }
-            Aviso::Conexion { bssid, estado, sin_respuesta } => {
+            Aviso::Conexion { bssid, estado, sin_respuesta, presentacion } => {
                 let Some(i) = self.intento.as_mut().filter(|i| i.etapa == Some(Etapa::Entrando)) else { return };
                 if estado != 0 {
                     let motivo = if sin_respuesta { "La red no contestó".to_string() } else { format!("La red no dejó entrar (código {estado})") };
@@ -558,9 +570,15 @@ impl Hilo {
                     }
                 }
                 i.desde = Instant::now();
+                // Al acordar las claves hay que repetir, letra por letra, cómo se presentó el equipo:
+                // si el chip le cambió algo a lo pedido, vale lo que el chip mandó.
+                if let Some(p) = presentacion.filter(|p| p[..] != nl::rsn_para(&i.red)[..]) {
+                    registrar("wifi: el chip se presentó a la red con su propia versión de los datos de seguridad: se usa esa");
+                    i.presentacion = Some(p);
+                }
                 self.entro();
             }
-            Aviso::Cambio { bssid } => {
+            Aviso::Cambio { bssid, presentacion } => {
                 // El chip se pasó solo a otro punto de acceso de la misma red: con él hay que
                 // acordar claves de nuevo (la dirección de internet se conserva).
                 let Some(i) = self.intento.as_mut() else { return };
@@ -568,8 +586,12 @@ impl Hilo {
                     let anuncio = self.redes.iter().find(|r| r.bssid == b).and_then(|r| r.anuncio.clone());
                     i.red.bssid = b;
                     i.red.anuncio = anuncio;
+                    if presentacion.is_some() {
+                        i.presentacion = presentacion;
+                    }
                     if let Some(m) = i.maestra {
-                        i.acuerdo = Some(Acuerdo::nuevo(m, self.fisica, b, &nl::rsn_para(&i.red), i.red.anuncio.clone(), al_azar()));
+                        let propio = i.presentacion.clone().unwrap_or_else(|| nl::rsn_para(&i.red).to_vec());
+                        i.acuerdo = Some(Acuerdo::nuevo(m, self.fisica, b, &propio, i.red.anuncio.clone(), al_azar()));
                     }
                 }
             }
@@ -598,7 +620,8 @@ impl Hilo {
         match i.maestra {
             Some(m) => {
                 i.etapa = Some(Etapa::Claves);
-                i.acuerdo = Some(Acuerdo::nuevo(m, self.fisica, i.red.bssid, &nl::rsn_para(&i.red), i.red.anuncio.clone(), al_azar()));
+                let propio = i.presentacion.clone().unwrap_or_else(|| nl::rsn_para(&i.red).to_vec());
+                i.acuerdo = Some(Acuerdo::nuevo(m, self.fisica, i.red.bssid, &propio, i.red.anuncio.clone(), al_azar()));
                 for (origen, trama) in std::mem::take(&mut i.en_espera) {
                     self.trama(origen, trama);
                 }

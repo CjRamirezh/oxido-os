@@ -1141,6 +1141,7 @@ pub fn principal(mut o: Opciones) -> i32 {
         }),
         _ => None,
     };
+    os.wifi.interfaz = donde_wifi.as_ref().map(|d| d.interfaz.clone());
     let mut wifi = donde_wifi.map(|d| crate::wifi::hilo::Encargado::nuevo(d, o.datos.clone()));
     os.wifi.disponible = wifi.is_some();
     let mut volumen_comun = crate::bluetooth::VolumenComun::default();

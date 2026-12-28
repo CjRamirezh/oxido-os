@@ -38,6 +38,7 @@ pub const ATTR_CIPHER_SUITES_PAIRWISE: u16 = 73;
 pub const ATTR_CIPHER_SUITE_GROUP: u16 = 74;
 pub const ATTR_WPA_VERSIONS: u16 = 75;
 pub const ATTR_AKM_SUITES: u16 = 76;
+pub const ATTR_REQ_IE: u16 = 77;
 pub const ATTR_KEY: u16 = 80;
 pub const ATTR_TIMED_OUT: u16 = 65;
 
@@ -263,9 +264,11 @@ pub enum Aviso {
     BusquedaLista,
     BusquedaAbortada,
     /// Resultado de un intento de conexión. `estado` 0 = aceptado (falta acordar las claves).
-    Conexion { bssid: Option<[u8; 6]>, estado: u16, sin_respuesta: bool },
-    /// El equipo cambió de punto de acceso dentro de la misma red.
-    Cambio { bssid: Option<[u8; 6]> },
+    /// `presentacion`: el elemento RSN con que el chip dice haberse presentado a la red, que
+    /// puede no ser letra por letra el que se le pidió (hay chips que le agregan lo suyo).
+    Conexion { bssid: Option<[u8; 6]>, estado: u16, sin_respuesta: bool, presentacion: Option<Vec<u8>> },
+    /// El equipo cambió de punto de acceso dentro de la misma red. `presentacion`: como en `Conexion`.
+    Cambio { bssid: Option<[u8; 6]>, presentacion: Option<Vec<u8>> },
     Desconexion { razon: u16, por_la_red: bool },
 }
 
@@ -275,11 +278,18 @@ pub fn leer_aviso(orden: u8, a: &[u8], indice: u32) -> Option<Aviso> {
         return None;
     }
     let bssid = || atributo(a, ATTR_MAC).and_then(|m| m.get(..6)).and_then(|m| <[u8; 6]>::try_from(m).ok());
+    // De los datos con que el chip se presentó, su elemento RSN entero.
+    let presentacion = || atributo(a, ATTR_REQ_IE).and_then(|ies| elementos(ies).find(|(id, _)| *id == 48).map(|(_, v)| [&[48, v.len() as u8][..], v].concat()));
     Some(match orden {
         CMD_NEW_SCAN_RESULTS => Aviso::BusquedaLista,
         CMD_SCAN_ABORTED => Aviso::BusquedaAbortada,
-        CMD_CONNECT => Aviso::Conexion { bssid: bssid(), estado: atributo(a, ATTR_STATUS_CODE).and_then(a_u16).unwrap_or(1), sin_respuesta: atributo(a, ATTR_TIMED_OUT).is_some() },
-        CMD_ROAM => Aviso::Cambio { bssid: bssid() },
+        CMD_CONNECT => Aviso::Conexion {
+            bssid: bssid(),
+            estado: atributo(a, ATTR_STATUS_CODE).and_then(a_u16).unwrap_or(1),
+            sin_respuesta: atributo(a, ATTR_TIMED_OUT).is_some(),
+            presentacion: presentacion(),
+        },
+        CMD_ROAM => Aviso::Cambio { bssid: bssid(), presentacion: presentacion() },
         CMD_DISCONNECT => Aviso::Desconexion { razon: atributo(a, ATTR_REASON_CODE).and_then(a_u16).unwrap_or(0), por_la_red: atributo(a, ATTR_DISCONNECTED_BY_AP).is_some() },
         _ => return None,
     })

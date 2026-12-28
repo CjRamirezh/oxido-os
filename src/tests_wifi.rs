@@ -166,8 +166,14 @@ fn los_avisos_del_kernel_se_entienden() {
     let base = || Atributos::nuevo().u32(nl::ATTR_IFINDEX, 3);
     assert_eq!(de(nl::CMD_NEW_SCAN_RESULTS, base()), Some(Aviso::BusquedaLista));
     assert_eq!(de(nl::CMD_SCAN_ABORTED, base()), Some(Aviso::BusquedaAbortada));
-    assert_eq!(de(nl::CMD_CONNECT, base().bytes(nl::ATTR_MAC, &[2, 0, 0, 0, 0, 1]).u16(nl::ATTR_STATUS_CODE, 0)), Some(Aviso::Conexion { bssid: Some([2, 0, 0, 0, 0, 1]), estado: 0, sin_respuesta: false }));
-    assert_eq!(de(nl::CMD_CONNECT, base().u16(nl::ATTR_STATUS_CODE, 15).bandera(nl::ATTR_TIMED_OUT)), Some(Aviso::Conexion { bssid: None, estado: 15, sin_respuesta: true }));
+    assert_eq!(de(nl::CMD_CONNECT, base().bytes(nl::ATTR_MAC, &[2, 0, 0, 0, 0, 1]).u16(nl::ATTR_STATUS_CODE, 0)), Some(Aviso::Conexion { bssid: Some([2, 0, 0, 0, 0, 1]), estado: 0, sin_respuesta: false, presentacion: None }));
+    assert_eq!(de(nl::CMD_CONNECT, base().u16(nl::ATTR_STATUS_CODE, 15).bandera(nl::ATTR_TIMED_OUT)), Some(Aviso::Conexion { bssid: None, estado: 15, sin_respuesta: true, presentacion: None }));
+    // Si el kernel cuenta con qué datos se presentó el chip, se saca de ahí su elemento RSN.
+    let enviados = [elemento(0, b"casa"), nl::RSN_PROPIO.to_vec(), elemento(45, &[1, 2, 3])].concat();
+    assert_eq!(
+        de(nl::CMD_CONNECT, base().u16(nl::ATTR_STATUS_CODE, 0).bytes(nl::ATTR_REQ_IE, &enviados)),
+        Some(Aviso::Conexion { bssid: None, estado: 0, sin_respuesta: false, presentacion: Some(nl::RSN_PROPIO.to_vec()) })
+    );
     assert_eq!(de(nl::CMD_DISCONNECT, base().u16(nl::ATTR_REASON_CODE, 2).bandera(nl::ATTR_DISCONNECTED_BY_AP)), Some(Aviso::Desconexion { razon: 2, por_la_red: true }));
     // Los de otra interfaz, y las órdenes que no interesan, se dejan pasar.
     assert_eq!(nl::leer_aviso(nl::CMD_NEW_SCAN_RESULTS, &Atributos::nuevo().u32(nl::ATTR_IFINDEX, 9).0, 3), None);
@@ -662,4 +668,90 @@ fn la_direccion_fisica_propia_se_elige_una_vez() {
         assert_eq!(direccion_privada(&dir, [0x10, 2, 3, 4, 5, 6]), [0x12, 2, 3, 4, 5, 6], "{malo:?}");
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn el_eco_se_arma_y_se_reconoce_su_respuesta() {
+    use crate::wifi::eco;
+    let pedido = eco::pedido(0x1234, 7);
+    assert_eq!((pedido[0], pedido[1], &pedido[4..8]), (8, 0, &[0x12, 0x34, 0, 7][..]));
+    // La respuesta es el mismo mensaje con tipo 0, dentro de un paquete de IP que viene del otro equipo.
+    let mut respuesta = pedido.clone();
+    respuesta[0] = 0;
+    respuesta[2..4].copy_from_slice(&[0, 0]);
+    let s = {
+        let mut t = 0u32;
+        for par in respuesta.chunks(2) {
+            t += u16::from_be_bytes([par[0], *par.get(1).unwrap_or(&0)]) as u32;
+        }
+        while t > 0xffff {
+            t = (t & 0xffff) + (t >> 16);
+        }
+        !(t as u16)
+    };
+    respuesta[2..4].copy_from_slice(&s.to_be_bytes());
+    let mut paquete = vec![0x45, 0, 0, 0, 0, 0, 0, 0, 64, 1, 0, 0, 192, 168, 1, 1, 192, 168, 1, 23];
+    paquete.extend_from_slice(&respuesta);
+    assert_eq!(eco::es_respuesta(&paquete, 0x1234, 7), Some(Ipv4Addr::new(192, 168, 1, 1)));
+    // De otro pedido, con un byte dañado, un pedido en vez de una respuesta, u otro protocolo: no.
+    assert_eq!(eco::es_respuesta(&paquete, 0x1234, 8), None);
+    assert_eq!(eco::es_respuesta(&paquete, 0x4321, 7), None);
+    let mut danado = paquete.clone();
+    *danado.last_mut().unwrap() ^= 1;
+    assert_eq!(eco::es_respuesta(&danado, 0x1234, 7), None);
+    let mut eco_ajeno = vec![0x45, 0, 0, 0, 0, 0, 0, 0, 64, 1, 0, 0, 192, 168, 1, 1, 192, 168, 1, 23];
+    eco_ajeno.extend_from_slice(&pedido);
+    assert_eq!(eco::es_respuesta(&eco_ajeno, 0x1234, 7), None);
+    let mut otro = paquete.clone();
+    otro[9] = 17;
+    assert_eq!(eco::es_respuesta(&otro, 0x1234, 7), None);
+    assert_eq!(eco::es_respuesta(&paquete[..22], 0x1234, 7), None);
+}
+
+#[test]
+fn la_tabla_del_cortafuegos_tiene_la_forma_que_espera_el_kernel() {
+    use crate::wifi::cortafuegos::{cuantas_reglas, tabla};
+    let n = |t: &[u8], en: usize| u32::from_ne_bytes(t[en..en + 4].try_into().unwrap());
+    let corto = |t: &[u8], en: usize| u16::from_ne_bytes(t[en..en + 2].try_into().unwrap()) as usize;
+    let t = tabla(4, 0x1122_3344_5566_7788);
+    assert_eq!(&t[..7], b"filter\0");
+    // Las tres cadenas de la tabla (entra, pasa, sale), seis reglas, y el cuerpo después de la cabecera.
+    assert_eq!((n(&t, 32), n(&t, 36), n(&t, 40) as usize), (0b1110, 6, t.len() - 96));
+    assert_eq!((n(&t, 84), u64::from_ne_bytes(t[88..96].try_into().unwrap())), (4, 0x1122_3344_5566_7788));
+    let cuerpo = &t[96..];
+    // Las reglas se encadenan por su largo, cada una múltiplo de ocho, y llenan justo el cuerpo.
+    let mut inicios = Vec::new();
+    let mut p = 0;
+    while p < cuerpo.len() {
+        inicios.push(p);
+        let (destino, total) = (corto(cuerpo, p + 88), corto(cuerpo, p + 90));
+        assert!(destino >= 112 && total > destino && total % 8 == 0, "regla en {p}");
+        p += total;
+    }
+    assert_eq!((p, inicios.len()), (cuerpo.len(), 6));
+    // Qué hace cada una: su veredicto está tras la cabecera de su destino.
+    let veredicto = |i: usize| i32::from_ne_bytes(cuerpo[inicios[i] + corto(cuerpo, inicios[i] + 88) + 32..][..4].try_into().unwrap());
+    assert_eq!([veredicto(0), veredicto(1), veredicto(2), veredicto(3), veredicto(4)], [-2, -2, -1, -1, -2], "aceptar es −2 y descartar es −1");
+    // 1: lo del propio equipo, por «lo» (se compara el nombre entero, con su cero final).
+    assert_eq!((&cuerpo[16..19], &cuerpo[48..52]), (&b"lo\0"[..], &[0xff, 0xff, 0xff, 0][..]));
+    // 2: lo que es respuesta a algo que salió («state», con los bits de establecida y ligada).
+    let r = &cuerpo[inicios[1]..];
+    assert_eq!((corto(r, 112), &r[114..120], n(r, 144)), (40, &b"state\0"[..], 0x6));
+    assert_eq!(corto(r, 88), 152);
+    // Cada cadena empieza donde le toca y termina en su regla sin condiciones.
+    let i = |k: usize| inicios[k] as u32;
+    assert_eq!([n(&t, 48), n(&t, 68)], [i(0), i(2)], "lo que entra");
+    assert_eq!([n(&t, 52), n(&t, 72)], [i(3), i(3)], "lo que pasa de largo");
+    assert_eq!([n(&t, 56), n(&t, 76)], [i(4), i(4)], "lo que sale");
+    for k in [2, 3, 4] {
+        assert!(cuerpo[inicios[k]..inicios[k] + 84].iter().all(|b| *b == 0), "la regla final de una cadena no pone condiciones");
+    }
+    // La marca del final.
+    let f = &cuerpo[inicios[5]..];
+    assert_eq!((corto(f, 112), &f[114..119], &f[144..149], f.len()), (64, &b"ERROR"[..], &b"ERROR"[..], 176));
+    // Y de lo que contesta el kernel se saca cuántas reglas había.
+    let mut informe = [0u8; 84];
+    informe[76..80].copy_from_slice(&9u32.to_ne_bytes());
+    assert_eq!(cuantas_reglas(&informe), Some(9));
+    assert_eq!(cuantas_reglas(&informe[..70]), None);
 }

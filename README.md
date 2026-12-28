@@ -94,12 +94,17 @@ Comprobado en la tablet real (SM-T510; el 25-12-2026 con LineageOS 21 de 32 bits
   registro del kernel consta que el sensor se apaga al dormirse la pantalla y se enciende al
   despertar. Ver «El giro automático».
 
-- **El Wi-Fi, hasta donde se puede sin la clave de una red** (28-12-2026): el chip enciende en
-  0,2 segundos, con una dirección física propia en vez de la de fábrica (consta en el registro del
-  kernel), y encuentra las redes de las dos bandas. Contra un router de verdad y con una clave
-  falsa a propósito: la red deja entrar, manda su primer mensaje de claves, el chip transmite la
-  respuesta de Óxido OS tres veces, el router corta, y la pantalla dice «La clave no es correcta».
-  La lista de redes y el campo de la clave se vieron en la pantalla de la tablet. Ver «El Wi-Fi».
+- **El Wi-Fi, con una red de verdad** (28-12-2026, un router doméstico, WPA2, en 5 GHz): el chip
+  enciende en 0,2 a 0,4 segundos con una dirección física propia en vez de la de fábrica, encuentra
+  las redes de las dos bandas, entra con la clave, completa los cuatro mensajes del acuerdo (consta
+  en el registro del kernel) y recibe dirección, todo en menos de medio segundo. El router contesta
+  el eco en unos 15 ms y un servidor público en 44. Con una clave falsa, la pantalla dice «La clave
+  no es correcta». Vuelve sola a la red guardada al encender el equipo y al apagar y encender el
+  Wi-Fi, y sigue conectada con la pantalla dormida. Ver «El Wi-Fi».
+- **Lo que se ve de la tablet desde la red** (28-12-2026), revisado con `nmap` desde otro equipo de
+  la misma red: sin cortafuegos, los 65 535 puertos TCP cerrados y sin respuesta al eco; con el
+  cortafuegos, ninguna respuesta a nada (300 puertos probados), mientras la tablet sigue pudiendo
+  salir.
 
 Comprobado solo en el emulador (26-12-2026, QEMU con un kernel Linux 7.0):
 
@@ -124,11 +129,11 @@ No comprobado:
 
 - **Ningún equipo real ha mostrado imagen por DRM/KMS**: ni un PC arrancando Óxido OS, ni un
   teléfono o tablet con ese tipo de kernel.
-- **Del Wi-Fi en la tablet: conectarse de verdad.** Con la clave correcta de una red real faltan
-  por ver los dos últimos mensajes del acuerdo, que el chip acepte las claves y que el router
-  entregue una dirección (todo eso, solo en el emulador, con otro controlador). Tampoco: redes
-  abiertas, redes mixtas con cifrado antiguo, que el chip cambie solo de punto de acceso, sesiones
-  largas, alcance ni consumo. Y ningún programa de Óxido OS usa la red todavía.
+- **Del Wi-Fi en la tablet**: se probó con un solo router. Sin comprobar: redes abiertas, redes
+  mixtas con cifrado antiguo, que el router cambie la clave del grupo, que el chip cambie solo de
+  punto de acceso, renovar la dirección (en el emulador sí), sesiones largas, alcance y consumo.
+  Lo que se ve desde la red se revisó por TCP y con eco, no por UDP. Y ningún programa de Óxido OS
+  usa la red todavía.
 - **Los audífonos** (escrito el 28-12-2026): nadie los ha enchufado todavía a la tablet con
   Óxido OS. Probado solo en el PC: la detección, con los avisos que manda ese controlador; y el
   cambio de salida a mitad de una canción, contra una tarjeta de sonido real, pero de PC.
@@ -695,6 +700,8 @@ estaba elegido. En la barra de arriba, las barras dicen con cuánta fuerza llega
 
 Por el puerto de diagnóstico: `adb shell wifi` dice cómo está, y `wifi encender`, `apagar`,
 `buscar`, `conectar <red> [= <clave>]`, `desconectar` y `olvidar <red>` hacen lo mismo que Ajustes.
+`wifi probar` manda un eco («ping») a la salida de la red, o a la dirección que se le diga, y dice
+cuánto tardó en volver.
 
 **Qué redes.** Las de clave compartida WPA2, que son las de las casas (también las mixtas con WPA3
 o con la primera WPA), y las abiertas. No las que solo aceptan WPA3, ni las de empresa (usuario y
@@ -717,7 +724,19 @@ clave por persona), ni las ocultas. Tampoco WEP ni la primera WPA sola: ya no pr
 - Al pedir dirección la tablet dice lo mínimo: su dirección física y nada más. No manda su nombre
   ni qué sistema es.
 - Solo IPv4: el kernel armaría solo direcciones IPv6 con la dirección física adentro, y por ahora
-  se le dice que no. Ningún programa de Óxido OS escucha en la red.
+  se le dice que no.
+- **Desde la red, la tablet no dice nada.** Ningún programa de Óxido OS escucha en la red, así que
+  lo único que se alcanza desde afuera es el kernel. Antes de encender el Wi-Fi se le pone un
+  cortafuegos (`src/wifi/cortafuegos.rs`): lo que llega sin que la tablet lo haya pedido se bota
+  sin contestar, y solo pasan las respuestas a lo que ella mandó. Además se le dice al kernel que
+  no conteste el eco, que no acepte que otro equipo le cambie la ruta y que descarte lo que llegue
+  con remitente falso. Si el kernel de un equipo no trae cortafuegos, queda lo demás y se anota.
+
+**Lo que esto no cubre.** El kernel de la tablet es un Linux 4.4 que su fabricante dejó de
+mantener: los errores que tenga en lo que sí mira de cada paquete (y los del firmware del chip,
+que oye todo lo que hay en el aire) siguen ahí, igual que cuando la tablet tenía Android. Lo que
+cambia es que arriba del kernel no hay casi nada que atacar: ni servicios, ni navegador, ni
+programas que abran lo que llega por la red.
 
 **Cómo se averiguó**, en la SM-T510. El kernel ofrece la interfaz `wlan0`, apagada. Lo que hacía
 Android para encenderla está en programas cerrados del fabricante, pero el controlador (`scsc`, de
@@ -735,6 +754,12 @@ Samsung) es código abierto, y leyéndolo:
   que el chip no hace es acordar las claves: le pasa los mensajes al sistema y espera que le
   entreguen el resultado.
 
+- Al presentarse a la red, el chip no manda letra por letra los datos de seguridad que se le
+  piden: les cambia algo. Y al acordar las claves hay que repetir exactamente lo que se mandó, o
+  el router rechaza la firma como si la clave estuviera mala. Costó una conexión fallida con la
+  clave correcta. El kernel cuenta qué mandó el chip: se usa eso (lo mismo que hace
+  `wpa_supplicant`). En el emulador no aparece, porque ese otro controlador no cambia nada.
+
 Lo que anota el kernel al conectarse (`adb shell kernel`) dice qué mensaje de claves llegó y cuál
 salió: así se vio que el chip transmite los que arma Óxido OS.
 
@@ -745,9 +770,8 @@ maneja a Óxido OS por su puerto de diagnóstico y revisa cada paso. `WIFI=1 PUE
 scripts/emulador.sh correr` deja lo mismo andando para probar a mano (red «oxido-prueba», clave
 «clave de prueba 1»).
 
-**Lo que falta.** Que alguien entre con la clave de una red de verdad en la tablet. Y darle uso:
-conectarse es la base, pero todavía ningún programa de Óxido OS usa la red (ni siquiera para poner
-la hora). Tampoco hay WPA3, redes ocultas ni IPv6, y la dirección física es una por equipo, no una
+**Lo que falta.** Darle uso: conectarse es la base, pero todavía ningún programa de Óxido OS usa
+la red (ni siquiera para poner la hora). Tampoco hay WPA3, redes ocultas ni IPv6, y la dirección física es una por equipo, no una
 por red.
 
 ## El giro automático
@@ -831,8 +855,9 @@ src/directo/        sin Android: pantalla (pantalla.rs elige entre DRM/KMS —km
 src/sonido/         el sonido sin Android: alsa.rs (mezclador, salidas y entradas, hablándole al
                     kernel), remuestreo.rs (cambiar de frecuencia) y el hilo que decodifica y toca
 src/wifi/           el Wi-Fi: netlink.rs y nl80211.rs (hablarle al Wi-Fi del kernel), wpa.rs
-                    (acordar las claves con la red), dhcp.rs (pedir dirección), interfaz.rs,
-                    radio.rs y paquetes.rs (los enchufes) y hilo.rs (el hilo que lo une)
+                    (acordar las claves con la red), dhcp.rs (pedir dirección), cortafuegos.rs
+                    (botar lo que llega sin pedirlo), eco.rs (el «ping»), interfaz.rs, radio.rs
+                    y paquetes.rs (los enchufes) y hilo.rs (el hilo que lo une)
 src/bluetooth/      el Bluetooth: hci.rs (hablarle al chip), pila.rs (conexiones, emparejar y
                     cifrar), avdtp.rs (la música), mando.rs (los botones), sdp.rs (la ficha con que
                     se presenta), sbc.rs (comprimir) y hilo.rs (el hilo que lo atiende)

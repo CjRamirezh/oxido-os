@@ -24,7 +24,9 @@
 //! maestra que sale de ella (sirve para esa red y ninguna otra), en un archivo que el puerto de
 //! diagnóstico no entrega. Al pedir dirección el equipo no dice su nombre ni qué sistema es.
 
+pub mod cortafuegos;
 pub mod dhcp;
+pub mod eco;
 pub mod netlink;
 pub mod nl80211;
 pub mod wpa;
@@ -183,6 +185,8 @@ impl std::fmt::Debug for Pedido {
 pub struct Wifi {
     /// Este equipo lo puede manejar Óxido OS.
     pub disponible: bool,
+    /// La interfaz de red por la que va (`wlan0`).
+    pub interfaz: Option<String>,
     pub vista: Vista,
     pub pedidos: Vec<Pedido>,
     /// La red para la que se está escribiendo la clave en Ajustes, y lo escrito.

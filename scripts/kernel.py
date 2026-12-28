@@ -177,6 +177,7 @@ CONVIENE = [
     Pide("Suspender el equipo (para cuando Óxido OS duerma de verdad)", "CONFIG_SUSPEND"),
     Pide("Sonido: tarjetas y salidas de ALSA", "CONFIG_SND CONFIG_SND_PCM"),
     Pide("Wi-Fi: el del kernel (cfg80211), enchufes de paquetes y red IPv4 (además del controlador del chip)", "CONFIG_CFG80211 CONFIG_PACKET CONFIG_INET"),
+    Pide("Cortafuegos: botar lo que llega por la red sin haberlo pedido", "CONFIG_IP_NF_IPTABLES CONFIG_IP_NF_FILTER CONFIG_NF_CONNTRACK_IPV4 CONFIG_NETFILTER_XT_MATCH_STATE", "CONFIG_IP_NF_IPTABLES CONFIG_IP_NF_FILTER CONFIG_NF_CONNTRACK CONFIG_NETFILTER_XT_MATCH_STATE"),
     Pide("Pedirle el firmware de los chips a un programa, si no lo encuentra solo (así se lo entrega Óxido OS)", "CONFIG_FW_LOADER_USER_HELPER_FALLBACK", "CONFIG_FW_LOADER_USER_HELPER"),
 ]
 
@@ -186,7 +187,6 @@ SEGURIDAD = [
     Pide("Protección de pila reforzada", "CONFIG_STACKPROTECTOR_STRONG", "CONFIG_CC_STACKPROTECTOR_STRONG"),
     Pide("Copias entre el kernel y los programas, vigiladas", "CONFIG_HARDENED_USERCOPY"),
     Pide("Aislar programas (seccomp): para sacar del proceso principal lo que lee archivos ajenos", "CONFIG_SECCOMP"),
-    Pide("Cortafuegos (netfilter): para el día que haya red", "CONFIG_NETFILTER"),
 ]
 
 # Series que ya no reciben parches (kernel.org). Para las demás hay que mirar allá: cambia.

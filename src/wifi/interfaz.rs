@@ -107,6 +107,29 @@ pub fn encender(nombre: &str, si: bool, vendor: Option<&Path>) -> io::Result<()>
     hilo.join().map_err(|_| io::Error::other("el hilo que enciende la interfaz falló"))?
 }
 
+/// Le pide al kernel que se cuide en la red, antes de conectarse a ninguna. Son ajustes suyos
+/// (`/proc/sys/net`); los que este kernel no tenga, se saltan.
+///
+/// Ningún programa de Óxido OS escucha en la red, así que desde afuera solo se le puede hablar
+/// al kernel. Con esto contesta lo menos posible y no se deja redirigir:
+/// - sin IPv6 (el kernel armaría solo direcciones con la dirección física adentro);
+/// - no contesta «ping», ni a preguntas de direcciones (ARP) que no sean por la suya;
+/// - no acepta que otro equipo le cambie por dónde salir (redirecciones) ni rutas impuestas;
+/// - descarta lo que llega con un remitente que no podría venir por esa interfaz;
+/// - no reenvía paquetes de otros, y no delata hace cuánto está encendido.
+pub fn endurecer(nombre: &str) {
+    let ajustes: [(&str, &str); 6] = [("net/ipv4/icmp_echo_ignore_all", "1"), ("net/ipv4/icmp_echo_ignore_broadcasts", "1"), ("net/ipv4/icmp_ignore_bogus_error_responses", "1"), ("net/ipv4/ip_forward", "0"), ("net/ipv4/tcp_timestamps", "0"), ("net/ipv4/tcp_syncookies", "1")];
+    for (ajuste, valor) in ajustes {
+        let _ = std::fs::write(format!("/proc/sys/{ajuste}"), valor);
+    }
+    for cual in ["all", "default", nombre] {
+        for (ajuste, valor) in [("accept_redirects", "0"), ("secure_redirects", "0"), ("send_redirects", "0"), ("accept_source_route", "0"), ("rp_filter", "1"), ("arp_ignore", "1"), ("arp_announce", "2")] {
+            let _ = std::fs::write(format!("/proc/sys/net/ipv4/conf/{cual}/{ajuste}"), valor);
+        }
+        let _ = std::fs::write(format!("/proc/sys/net/ipv6/conf/{cual}/disable_ipv6"), "1");
+    }
+}
+
 /// La dirección física (MAC) de la interfaz.
 pub fn direccion_fisica(nombre: &str) -> io::Result<[u8; 6]> {
     let (s, mut p) = (enchufe()?, pedido(nombre)?);

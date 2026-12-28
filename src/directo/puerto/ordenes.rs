@@ -69,7 +69,7 @@ const NOMBRES: &[(&str, &[&str])] = &[
 
 /// Lo que se le puede pedir al Bluetooth, en español y en inglés.
 const BLUETOOTH: &[(&str, &str)] =
-    &[("estado", "status"), ("encender", "on"), ("apagar", "off"), ("buscar", "search"), ("conectar", "connect"), ("desconectar", "disconnect"), ("olvidar", "forget"), ("tono", "tone")];
+    &[("estado", "status"), ("encender", "on"), ("apagar", "off"), ("buscar", "search"), ("conectar", "connect"), ("desconectar", "disconnect"), ("olvidar", "forget"), ("tono", "tone"), ("probar", "test")];
 
 /// Deja una orden lista para atenderla: sin las comillas que agrega `adb` y con su nombre en
 /// español, venga en el idioma que venga. Devuelve también en qué idioma se pidió.
@@ -151,6 +151,7 @@ Wi-Fi (without Android the system turns the chip on, joins networks and gets an 
   wifi connect <network>  join a saved or an open network
   wifi connect <network> = <password>   join a WPA2 network for the first time
   wifi disconnect · wifi forget <network>
+  wifi test [address]     a ping: whether the network's gateway (or that address) answers, and how fast
 
 Bluetooth
   bluetooth status        whether it is on, and the devices paired or found
@@ -219,6 +220,7 @@ Wi-Fi (sin Android, el sistema enciende el chip, entra a las redes y pide direcc
   wifi conectar <red>     entrar a una red guardada o a una abierta
   wifi conectar <red> = <clave>   entrar por primera vez a una red WPA2
   wifi desconectar · wifi olvidar <red>
+  wifi probar [dirección] un «ping»: si contesta la salida de la red (o esa dirección) y en cuánto
 
 Bluetooth
   bluetooth               si está encendido, y los aparatos emparejados o hallados
@@ -720,6 +722,25 @@ pub fn wifi(os: &mut crate::OsApp, argumento: &str, idioma: Idioma) -> Respuesta
             os.wifi.pedir(Pedido::Desconectar);
             hecho("pedido", "requested")
         }
+        "probar" => {
+            // Un «ping»: por defecto a la salida de la red (no sale de la casa); o a la dirección que se diga.
+            let Some(c) = &v.conexion else { return Respuesta::mal(idioma.t("no hay conexión\n", "there is no connection\n")) };
+            let destino = match resto(argumento) {
+                "" => match c.puerta {
+                    Some(p) => p,
+                    None => return Respuesta::mal(idioma.t("la red no dio una salida: wifi probar <dirección>\n", "the network gave no gateway: wifi test <address>\n")),
+                },
+                texto => match texto.parse::<std::net::Ipv4Addr>() {
+                    Ok(d) => d,
+                    Err(_) => return Respuesta::mal(idioma.t("eso no es una dirección (como 192.168.1.1)\n", "that is not an address (like 192.168.1.1)\n")),
+                },
+            };
+            let Some(interfaz) = os.wifi.interfaz.clone() else { return Respuesta::mal("sin interfaz\n") };
+            match crate::wifi::eco::probar(&interfaz, destino, std::time::Duration::from_millis(2500)) {
+                Ok(t) => Respuesta::bien(format!("{destino}: {} {:.1} ms\n", idioma.t("contestó en", "answered in"), t.as_secs_f64() * 1000.0)),
+                Err(e) => Respuesta::mal(format!("{destino}: {}: {e}\n", idioma.t("no contestó", "no answer"))),
+            }
+        }
         "conectar" | "olvidar" => {
             // «red = clave»: la clave es lo que sigue al último « = ».
             let (nombre, clave) = match resto(argumento).rsplit_once(" = ").filter(|_| que == "conectar") {
@@ -746,8 +767,8 @@ pub fn wifi(os: &mut crate::OsApp, argumento: &str, idioma: Idioma) -> Respuesta
             hecho("pedido. Cómo va: adb shell wifi", "requested. How it goes: adb shell wifi status")
         }
         _ => Respuesta::mal(idioma.t(
-            "uso: wifi [encender | apagar | buscar | conectar <red> [= <clave>] | desconectar | olvidar <red>]\n",
-            "usage: wifi status | on | off | search | connect <network> [= <password>] | disconnect | forget <network>\n",
+            "uso: wifi [encender | apagar | buscar | conectar <red> [= <clave>] | desconectar | olvidar <red> | probar [dirección]]\n",
+            "usage: wifi status | on | off | search | connect <network> [= <password>] | disconnect | forget <network> | test [address]\n",
         )),
     }
 }
