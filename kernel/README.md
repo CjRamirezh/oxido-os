@@ -24,6 +24,7 @@ llevan dentro:
 ```sh
 scripts/kernel.py revisar boot.img       # una imagen de arranque (también recovery.img, Image, .config)
 scripts/kernel.py revisar                # el equipo conectado por adb: Android, una recuperación u Óxido OS
+scripts/kernel.py comparar a.img b.img   # qué cambia en la configuración de un kernel a otro
 adb shell zcat /proc/config.gz | scripts/kernel.py revisar -
 ```
 
@@ -52,7 +53,7 @@ La lista completa, con el nombre de cada opción, está en `scripts/kernel.py`. 
 
 | Equipo | Kernel que usa | Receta | Estado |
 |---|---|---|---|
-| Samsung SM-T510 | El de la ROM instalada: Linux 4.4.177 del fabricante, compilado por terceros | [sm-t510/](sm-t510/README.md) | Código y compilador conseguidos; sin compilar ni probar todavía |
+| Samsung SM-T510 | El de la ROM instalada: Linux 4.4.177 del fabricante, compilado por terceros | [sm-t510/](sm-t510/README.md) | Compilado el 4.4.302 con la misma configuración; sin probar en la tablet todavía |
 
 ## Sumar un equipo
 

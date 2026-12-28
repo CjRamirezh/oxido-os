@@ -3,6 +3,7 @@
 
     scripts/kernel.py revisar [archivo]    dice qué tiene y qué le falta
     scripts/kernel.py config  [archivo]    muestra la configuración tal cual (para guardarla)
+    scripts/kernel.py comparar <a> <b>     qué cambia en la configuración de b respecto de a
     scripts/kernel.py autoprueba           se revisa a sí mismo con kernels de mentira
 
 El archivo puede ser una imagen de arranque de Android (boot.img, recovery.img), un kernel
@@ -260,6 +261,36 @@ def informe(texto, notas):
     return "\n".join(lineas), alcanza
 
 
+# ---------- Comparar dos kernels ----------
+
+
+def diferencias(antes, despues):
+    """Lo que cambia entre dos configuraciones: (opción, valor antes, valor después), con None
+    donde la opción no está encendida."""
+    a, b = opciones(antes), opciones(despues)
+    return [(op, a.get(op), b.get(op)) for op in sorted(set(a) | set(b)) if a.get(op) != b.get(op)]
+
+
+def comparacion(antes, notas_antes, despues, notas_despues):
+    def version(notas):
+        return next((n for n in notas if "Linux version" in n), "versión desconocida")
+
+    lineas = [f"Antes:   {version(notas_antes)}", f"Después: {version(notas_despues)}"]
+    cambios = diferencias(antes, despues)
+    if not cambios:
+        lineas.append(f"La misma configuración: {len(opciones(antes))} opciones encendidas, ninguna distinta.")
+    for op, a, b in cambios:
+        if a is None:
+            lineas.append(f"  + {op}={b}")
+        elif b is None:
+            lineas.append(f"  - {op} (antes: {a})")
+        else:
+            lineas.append(f"  ~ {op}: {a} → {b}")
+    if cambios:
+        lineas.append(f"{len(cambios)} opciones distintas: + se enciende · - se apaga · ~ cambia de valor")
+    return "\n".join(lineas)
+
+
 # ---------- Autoprueba ----------
 
 
@@ -309,6 +340,12 @@ def autoprueba():
     # Una configuración en texto, y la misma comprimida.
     assert configuracion_de(config(*base).encode())[0].startswith("# Linux/arm64")
     assert "CONFIG_ARM64=y" in configuracion_de(gzip.compress(config(*base).encode()))[0]
+    # Comparar: lo que se enciende, lo que se apaga y lo que cambia de valor.
+    assert diferencias(config("CONFIG_A", "CONFIG_B", modulo=["CONFIG_C"]), config("CONFIG_B", "CONFIG_C", "CONFIG_D")) == [
+        ("CONFIG_A", "y", None), ("CONFIG_C", "m", "y"), ("CONFIG_D", None, "y")]
+    texto = comparacion(config("CONFIG_A"), ["Linux version 1 (a@b)"], config("CONFIG_A"), ["Linux version 2 (a@b)"])
+    assert "Antes:   Linux version 1" in texto and "Después: Linux version 2" in texto and "ninguna distinta" in texto, texto
+    assert "- CONFIG_A (antes: y)" in comparacion(config("CONFIG_A"), [], config(), [])
     print("autoprueba: bien")
 
 
@@ -321,6 +358,10 @@ def main():
         sys.exit(0 if alcanza else 1)
     if orden == "config":
         sys.stdout.write(leer(resto)[0])
+        return
+    if orden == "comparar" and len(resto) == 2:
+        (antes, notas_antes), (despues, notas_despues) = leer(resto[:1]), leer(resto[1:])
+        print(comparacion(antes, notas_antes, despues, notas_despues))
         return
     if orden == "autoprueba":
         autoprueba()

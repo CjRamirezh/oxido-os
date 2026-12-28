@@ -1,10 +1,11 @@
 # Kernel de la Samsung Galaxy Tab A 10.1 (2019), SM-T510
 
-**Estado: código y compilador conseguidos; sin compilar ni probar todavía** (28-12-2026). Lo de
-«El kernel que trae hoy» está leído de la imagen de arranque y del equipo (26-12-2026). De la
-receta está hecho: encontrar el código (con los parches de la serie ya juntados), bajar el
-compilador y comprobar que corre, y la herramienta que arma la imagen de arranque con un kernel
-nuevo. Falta compilarlo, compararlo con el actual y probarlo en la tablet.
+**Estado: compilado; sin probar en la tablet todavía** (28-12-2026). Lo de «El kernel que trae
+hoy» está leído de la imagen de arranque y del equipo (26-12-2026). De la receta está hecho:
+encontrar el código (con los parches de la serie ya juntados), compilarlo con la misma
+configuración del kernel que funciona y armar su imagen de arranque. Sale un Linux 4.4.302 con
+los mismos controladores. Falta lo que importa: arrancarlo en la tablet y ver que todo siga
+andando.
 
 Hay además otro camino que esta receta no contemplaba: un kernel Linux actual para esta misma
 tablet (ver «Los dos caminos»).
@@ -104,53 +105,76 @@ No se excluyen: lo primero es corto y no rompe nada; lo segundo es un porte.
    oddhap). Bajado el 28-12-2026 a una carpeta fuera de este repositorio: 1,1 GB.
    Samsung publica además el original de cada modelo y versión en su centro de código abierto
    (opensource.samsung.com, buscando SM-T510); ese no se ha bajado.
-2. **La configuración.** No hace falta encontrar la original: se usa la del kernel que funciona.
-
-   ```sh
-   scripts/kernel.py config respaldo/boot.img > <árbol>/.config
-   cd <árbol>
-   scripts/kconfig/merge_config.sh -m .config <óxido>/kernel/sm-t510/oxido.config
-   make ARCH=arm64 olddefconfig
-   ```
-
-3. **Compilar**, con el compilador que pide este kernel (GCC 4.9 de Android para ARM de 64 bits,
-   el mismo con que está hecho el actual):
-
-   ```sh
-   export PLATFORM_VERSION=11 ANDROID_MAJOR_VERSION=r
-   make ARCH=arm64 CROSS_COMPILE=aarch64-linux-android- -j"$(nproc)" Image
-   ```
-
-   El compilador sale del repositorio de Android
+2. **El compilador.** El que pide este kernel: GCC 4.9 de Android para ARM de 64 bits, el mismo
+   con que está hecho el actual. Sale del repositorio de Android
    (`platform/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-android-4.9`, en una versión que
    todavía lo traiga: la etiqueta `android-9.0.0_r61` sirve; pesa 30 MB). Su
    `aarch64-linux-android-gcc` es un programa en Python 2 que solo llama al de verdad
-   (`real-aarch64-linux-android-gcc`); en un PC sin Python 2 basta con apuntar a ese. Comprobado:
-   corre en un Ubuntu actual y se presenta igual que el del kernel de la tablet
-   («4.9.x 20150123»).
-
-4. **Revisar** lo que salió: `scripts/kernel.py revisar arch/arm64/boot/Image`.
-5. **Empaquetar.** La imagen es la cabecera de `respaldo/boot.img` con el kernel nuevo en lugar
-   del viejo:
+   (`real-aarch64-linux-android-gcc`); en un PC sin Python 2 basta una carpeta con enlaces a los
+   programas de `bin/`, donde `aarch64-linux-android-gcc` apunte a ese. Comprobado: corre en un
+   Ubuntu actual y se presenta igual que el del kernel de la tablet («4.9.x 20150123»).
+3. **Compilar y empaquetar.** Lo hace un script; no escribe nada en la tablet:
 
    ```sh
-   scripts/imagen.py --kernel <árbol>/arch/arm64/boot/Image respaldo/boot.img dist/boot-nuevo.img
+   kernel/sm-t510/compilar.sh <árbol> <carpeta del compilador>
    ```
 
-   Comprobado con el kernel del propio respaldo: sale la imagen original, byte por byte. El
-   kernel no puede pasar de lo que cabe en la partición (32 MiB; el actual pesa 26).
-6. **Probar sin arriesgar el arranque normal.** Primero en la partición de **recuperación**,
-   junto al disco de inicio de Óxido OS, entrando con las teclas: si el kernel nuevo no
-   arranca, encender normal sigue funcionando. Recién después, en `boot`.
-7. **Volver atrás.** `respaldo/boot.img` y `respaldo/recovery.img`, desde TWRP o, si nada
-   arranca, desde el modo descarga con Heimdall (ver el README del repositorio).
+   Compila fuera del árbol, sin modificarlo (8 núcleos: unos 25 minutos), y deja
+   `dist/kernel-sm-t510.Image` y `dist/boot-sm-t510.img`. Lo que hace, y lo que costó saber:
+
+   - **La configuración** no hace falta encontrarla: es la del kernel que funciona, sacada del
+     respaldo (`scripts/kernel.py config respaldo/boot.img`). Con `OXIDO=1` se le suma
+     [`oxido.config`](oxido.config).
+   - **El árbol espera la versión de Android en el ambiente**, y por dos lados. Para la
+     configuración, `ANDROID_VERSION=110000`: sin ella se pierden en silencio la protección de
+     pila y una opción de la pantalla (`CONFIG_DPU_20`). Para el código C,
+     `KCFLAGS=-DANDROID_VERSION=110000`: sin ella no compila. Además,
+     `PLATFORM_VERSION=11 ANDROID_MAJOR_VERSION=r`.
+   - **Dos archivos del fabricante** (`init/uh.elf` y `firmware/exynos7885_acpm_fvp.fw`) se
+     buscan con la ruta relativa a la carpeta de trabajo: hay que enlazarlos ahí.
+   - **La imagen** es la cabecera de `respaldo/boot.img` con el kernel nuevo en lugar del viejo
+     (`scripts/imagen.py --kernel`). Comprobado con el kernel del propio respaldo: sale la imagen
+     original, byte por byte. El kernel no puede pasar de lo que cabe en la partición (32 MiB).
+   - El kernel sale firmado «oxido@oxido», no con el nombre de quien lo compiló.
+4. **Revisar** lo que salió. El script termina comparando el kernel nuevo con el del respaldo
+   (`scripts/kernel.py comparar`). Lo que dio el 28-12-2026:
+
+   | | Actual | Nuevo |
+   |---|---|---|
+   | Versión | 4.4.177 | 4.4.302 |
+   | Configuración | 1628 opciones encendidas | las mismas 1628, ninguna distinta |
+   | Tamaño | 27,3 MB | 25,3 MB |
+
+   Los 2 MB de menos están repartidos parejo por todo el código, no en un lugar: lo más
+   probable es que el actual esté compilado con `-O3` (su configuración lo pide, con
+   `CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE_O3_OFAST_SUB_OPTIONS`) y este árbol compila siempre con
+   `-O2`, que es lo corriente en el kernel. Los controladores que Óxido OS usa están todos
+   (se buscaron sus nombres en las dos imágenes: pantalla, táctil, sensor de movimiento, sonido,
+   Wi-Fi, Bluetooth, USB, decodificador de video, cortafuegos).
+5. **Probar.** En la partición `boot`, con la tablet en su recuperación:
+
+   ```sh
+   scripts/usb.sh recuperacion              # la tablet reinicia en TWRP
+   kernel/sm-t510/instalar.sh instalar      # comprueba que lo que hay es el respaldo; pide confirmación
+   adb reboot
+   ```
+
+   La recuperación (TWRP) no se toca: es el camino de vuelta. Antes esta receta decía probar
+   primero en la partición de recuperación; es peor idea, porque ahí el kernel nuevo reemplaza
+   a TWRP, y Óxido OS no sabe escribir particiones para devolverlo.
+6. **Volver atrás.** Si el kernel nuevo no arranca: Encendido + Volumen arriba con el cable
+   puesto entra a TWRP, y `kernel/sm-t510/instalar.sh restaurar` devuelve `respaldo/boot.img`.
+   Si tampoco eso, el modo descarga con Heimdall (ver el README del repositorio).
 
 ## Lo que no se sabe todavía
 
-- Si el árbol con los parches compila con esta configuración sin cambios.
-- Si un kernel rehecho arranca. Con el cargador desbloqueado la tablet ya arranca un kernel
-  compilado por terceros, así que debería; no está probado aquí.
-- Si el kernel con los parches se porta igual que el actual en todo lo que Óxido OS usa (pantalla,
-  sonido, Wi-Fi, Bluetooth, USB, decodificador de video): son los mismos controladores, pero no
-  es el mismo código.
+- Si el kernel nuevo arranca. Con el cargador desbloqueado la tablet ya arranca un kernel
+  compilado por terceros, y quien mantiene este árbol lo usa en esta misma tablet con Android,
+  así que debería; no está probado aquí.
+- Si se porta igual que el actual en todo lo que Óxido OS usa (pantalla, sonido, Wi-Fi,
+  Bluetooth, USB, sensor de movimiento, decodificador de video): son los mismos controladores,
+  pero no es el mismo código.
+- Si el defecto del USB (arriba) sigue estando: entre la 4.4.177 y la 4.4.302 hubo arreglos en
+  esa parte del kernel.
+- Si arranca con los cambios de `oxido.config`.
 - Cuánto cuesta llevar Óxido OS al kernel actual del otro camino.
