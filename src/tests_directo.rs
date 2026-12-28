@@ -134,7 +134,12 @@ fn saltarse_lo_tapado_no_cambia_la_imagen() {
             }
             desde_cero(&mut motor, &mut os, 0.1)
         };
-        let (con, sin) = (pintar(false), pintar(true));
+        let (mut con, sin) = (pintar(false), pintar(true));
+        // Las dos imágenes se pintan en momentos distintos, y la pantalla muestra la hora: si
+        // justo cambió el minuto entre una y otra, se repite la primera.
+        if distintos(&con, &sin) != 0 {
+            con = pintar(false);
+        }
         assert_eq!(distintos(&con, &sin), 0, "con {app:?} abierta, ocultar lo tapado no debe cambiar ningún píxel");
     }
 }

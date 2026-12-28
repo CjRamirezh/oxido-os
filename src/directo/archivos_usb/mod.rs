@@ -19,10 +19,13 @@
 //! escucha lo que el kernel cuenta del cable y otro que manda los avisos.
 //!
 //! **Cancelar una copia.** Cuando el computador cancela, manda un pedido de control con seis
-//! bytes de datos. En el kernel 4.4 de la SM-T510, leer esos seis bytes mientras hay una copia
-//! a medio recibir cuelga el equipo entero (se reinicia por el perro guardián). Se vio en la
-//! tablet, con la bitácora de más abajo: lo último anotado antes de cada caída era esa lectura.
-//! Por eso aquí:
+//! bytes de datos. En el kernel 4.4 de la SM-T510 (el 4.4.177 y el 4.4.302), leer esos seis
+//! bytes puede botar el equipo entero: se reinicia sin dejar rastro. La causa está en el
+//! controlador USB del kernel (`dwc3`), que al terminar un pedido de control con pocos datos
+//! «desmapea» una memoria que nunca mapeó; si por el control de esta interfaz todavía no salió
+//! ningún dato hacia el computador, la dirección que usa es cero y el kernel se cae. El arreglo
+//! es un parche del kernel (`kernel/sm-t510/parches/`). Mientras no se sepa que el kernel lo
+//! lleva, aquí:
 //!
 //! - El pedido de cancelar no se lee: se rechaza (al computador le llega un error en lugar de
 //!   un «cancelado») y se toma nota de que quiso cancelar.
@@ -32,7 +35,7 @@
 //!   que quedó a medio mandar: se le da un momento y, si sigue pendiente, se retira el equipo
 //!   del cable y se vuelve a anunciar (el computador lo ve desenchufarse y enchufarse).
 //!
-//! Es lo prudente para un kernel que no se conoce. En uno sano se podría cancelar al vuelo.
+//! Para probar un kernel hay una lectura de un solo uso: ver `PRUEBA_DE_CANCELAR`.
 
 pub mod mtp;
 
@@ -54,7 +57,26 @@ use std::time::Duration;
 /// lo anotado queda en `archivos-usb.log`, ahí mismo. Apagada no cuesta nada.
 static BITACORA: std::sync::OnceLock<Option<Mutex<std::fs::File>>> = std::sync::OnceLock::new();
 
+/// Para probar un kernel: si en la carpeta de datos hay un archivo `leer-cancelar`, el próximo
+/// pedido de cancelar se atiende como manda el protocolo, leyendo sus seis bytes, que es lo que
+/// cuelga el kernel 4.4.177 de la SM-T510 (ver arriba). Vale una sola vez: el archivo se borra
+/// antes de leer, para que un equipo que se caiga vuelva prudente. Conviene encender también la
+/// bitácora.
+static PRUEBA_DE_CANCELAR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// ¿Se pidió la prueba? Preguntarlo la gasta.
+fn toca_leer_el_cancelar() -> bool {
+    let Some(marca) = PRUEBA_DE_CANCELAR.get().filter(|m| m.exists()) else { return false };
+    let borrada = std::fs::remove_file(marca).is_ok();
+    // Que el borrado quede en el disco antes de arriesgar el equipo.
+    if let Some(carpeta) = marca.parent().and_then(|c| std::fs::File::open(c).ok()) {
+        let _ = carpeta.sync_all();
+    }
+    borrada
+}
+
 fn abrir_bitacora(datos: &std::path::Path) {
+    let _ = PRUEBA_DE_CANCELAR.set(datos.join("leer-cancelar"));
     BITACORA.get_or_init(|| {
         if !datos.join("depurar-archivos-usb").exists() {
             return None;
@@ -604,6 +626,15 @@ fn escuchar_el_control(extremos: Arc<Extremos>, c: Arc<Compartido>) {
                     // Cancelar lo que se está haciendo. Sus seis bytes de datos NO se leen (ver
                     // arriba: leerlos con una copia a medio recibir cuelga el kernel de la
                     // SM-T510). El pedido se rechaza y se toma nota de que quiso cancelar.
+                    (0x21, 0x64) if toca_leer_el_cancelar() => {
+                        registrar("archivos por USB: prueba pedida: se leen los datos del pedido de cancelar");
+                        bitacora(|| format!("control: cancelar, PRUEBA: leyendo sus {largo} bytes"));
+                        let mut datos = [0u8; 6];
+                        let leido = control.read(&mut datos[..largo.min(6)]);
+                        bitacora(|| format!("control: cancelar leído -> {leido:?} {datos:02x?}"));
+                        registrar(&format!("archivos por USB: prueba: datos del pedido de cancelar leídos ({leido:?}); el kernel sigue en pie"));
+                        c.pedir_cancelar();
+                    }
                     (0x21, 0x64) => {
                         let rechazo = control.write(&[]);
                         bitacora(|| format!("control: cancelar, rechazado -> {rechazo:?}"));

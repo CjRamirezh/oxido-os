@@ -1,18 +1,18 @@
 # Kernel de la Samsung Galaxy Tab A 10.1 (2019), SM-T510
 
-**Estado: compilado; sin probar en la tablet todavía** (28-12-2026). Lo de «El kernel que trae
-hoy» está leído de la imagen de arranque y del equipo (26-12-2026). De la receta está hecho:
-encontrar el código (con los parches de la serie ya juntados), compilarlo con la misma
-configuración del kernel que funciona y armar su imagen de arranque. Sale un Linux 4.4.302 con
-los mismos controladores. Falta lo que importa: arrancarlo en la tablet y ver que todo siga
-andando.
+**Estado: la tablet corre un kernel compilado aquí** (28-12-2026): Linux 4.4.302, con los mismos
+controladores y la misma configuración del que traía (4.4.177). Además se
+encontró la causa del defecto que botaba el equipo por USB, y hay un parche que lo corrige; el
+kernel con el parche está compilado, pero todavía no se ha puesto en la tablet.
 
 Hay además otro camino que esta receta no contemplaba: un kernel Linux actual para esta misma
 tablet (ver «Los dos caminos»).
 
-## El kernel que trae hoy
+## El kernel que traía, y el de ahora
 
-Se lee con `scripts/kernel.py revisar respaldo/boot.img`, o con la tablet conectada.
+El que traía se lee con `scripts/kernel.py revisar respaldo/boot.img`; el que corre, con la
+tablet conectada (`scripts/kernel.py revisar`). Lo que sigue es del que traía; el de ahora es
+el mismo código con los parches de la serie hasta la 4.4.302 (ver «La receta»).
 
 | | |
 |---|---|
@@ -51,30 +51,59 @@ Cómo arranca:
 
 ## Defectos conocidos
 
-- **Leer el dato de un pedido de control con una transferencia a medio recibir cuelga el
-  kernel.** Visto el 26-12-2026 con los documentos por USB: el computador cancela una copia
-  hacia la tablet y manda el pedido de control «cancelar», que trae 6 bytes; cuando Óxido OS
-  lee esos 6 bytes (una lectura corriente por el control de FunctionFS) con la copia a medias,
-  el equipo deja de responder y lo reinicia el perro guardián. El cargador lo anota como
-  «Safe Kernel PANIC» con `WDT_RST`, y el registro del kernel no alcanza a decir nada. El mismo
-  pedido, sin una copia a medias, no hace nada malo (probado); tampoco contestar, en reposo, un
-  pedido de control que lleva datos hacia el computador. No se sabe en qué parte del kernel está: la del controlador USB
-  (`dwc3`) o la de FunctionFS.
+- **Leer por el control de FunctionFS un dato corto que manda el computador puede botar el
+  equipo.** Se vio el 26-12-2026 con los documentos por USB: el computador cancela una copia y
+  manda el pedido de control «cancelar», que trae 6 bytes; cuando Óxido OS los leía, el equipo
+  se reiniciaba sin dejar nada en el registro del kernel (el cargador lo anota como «Safe
+  Kernel PANIC»). Está en los dos kernels, el 4.4.177 y el 4.4.302.
+
+  **La causa** (28-12-2026) está en el controlador USB, `drivers/usb/dwc3`. Un pedido de
+  control con datos hacia el equipo, cuyo largo no es múltiplo del paquete, pasa por un búfer
+  intermedio. El código de Samsung solo prepara para el chip («mapea») la memoria del pedido
+  cuando no cabe en ese búfer (más de 512 bytes), pero al terminar la suelta («desmapea»)
+  siempre. Con un pedido chico suelta una dirección que quedó de un uso anterior, o cero si el
+  pedido es nuevo: con cero, la dirección no existe y el kernel se cae; con una vieja, le borra
+  la caché a memoria que ya es de otro.
+
+  **Comprobado en la tablet**, con el kernel 4.4.302 y una lectura de prueba de un solo uso:
+
+  | Antes del «cancelar» | Al leer sus 6 bytes |
+  |---|---|
+  | Ningún dato había salido hacia el computador por ese control (2 veces) | El equipo se reinicia |
+  | Se contestó un «¿cómo estás?» (4 bytes hacia el computador, que sí se mapean) (1 vez) | Se leen bien; el equipo sigue en pie |
+
+  Lo de la «copia a medio recibir», que era como se describía antes, resultó no ser la
+  condición: lo que importa es si por ese control ya había salido algún dato.
+
+  **El arreglo** es [`parches/0001-…`](parches/): lo que cabe en el búfer no se desmapea nunca,
+  y lo que no cabe, una sola vez. Compila; **no está probado en la tablet todavía**.
 
   Óxido OS lo esquiva sin tocar el kernel: no lee ese dato y rechaza el pedido
-  (`src/directo/archivos_usb/`). Con un kernel corregido podría aceptarlo, y cancelar sería más
-  limpio. Para reproducirlo hace falta el código de antes de esa corrección; cómo se dio con él
-  está en el README, en «Los documentos por USB».
+  (`src/directo/archivos_usb/`). Con el kernel corregido podría aceptarlo, y cancelar sería más
+  limpio.
+
+  **Para reproducirlo** (bota el equipo: vuelve solo en medio minuto): dejar en la
+  carpeta de datos un archivo `leer-cancelar` (`echo 1 | adb shell -T escribir leer-cancelar`),
+  reiniciar, y cancelar desde el computador una copia hacia la tablet. El archivo vale una vez:
+  se borra antes de leer. Con `depurar-archivos-usb` al lado queda una bitácora en
+  `archivos-usb.log`.
+
+- **El kernel no guarda nada de sus caídas.** Reserva memoria para el final del registro del
+  arranque anterior (pstore; Óxido OS lo muestra con `adb shell kernel anterior`), pero después
+  de las dos caídas provocadas quedó vacía. No se sabe si el kernel no alcanza a anotar o si el
+  cargador borra esa memoria. Por eso el defecto de arriba se encontró leyendo el código.
+
+- **Un aviso al arrancar el 4.4.302**: `WARNING` en `drivers/cpufreq/cpufreq_stats.c:88`, una
+  vez, a los 0,03 s. Es una cuenta de consumo por proceso que corre antes de que exista la
+  tabla de frecuencias; no se le vio consecuencia. No se sabe si el 4.4.177 también lo da.
 
 ## Qué le cambiaríamos
 
 Por orden de provecho:
 
-1. **El defecto de arriba**, si aparece dónde está: es de los que botan el equipo entero.
-2. **Los parches de la serie 4.4 que le faltan** (de la 4.4.177 a la 4.4.302, la última). Es
-   juntar el código del fabricante con la rama estable `linux-4.4.y`; donde el fabricante tocó
-   lo mismo habrá que resolver a mano. Después de la 4.4.302 no hay más: esta serie no se
-   mantiene, y el chip no tiene soporte útil en un kernel actual.
+1. **El defecto del USB**: encontrado y con parche; falta probar el parche en la tablet.
+2. **Los parches de la serie 4.4 que le faltaban** (de la 4.4.177 a la 4.4.302, la última):
+   hecho, con un árbol que ya los traía juntados. Después de la 4.4.302 no hay más.
 3. **La configuración** de [`oxido.config`](oxido.config): que monte `/dev` solo y que proteja su
    propia memoria contra escritura.
 4. **Quitar lo que solo sirve a Android**, de a poco y midiendo: cada controlador que no se usa
@@ -119,7 +148,7 @@ No se excluyen: lo primero es corto y no rompe nada; lo segundo es un porte.
    kernel/sm-t510/compilar.sh <árbol> <carpeta del compilador>
    ```
 
-   Compila fuera del árbol, sin modificarlo (con 8 núcleos, unos 3 minutos), y deja
+   Compila en una copia del árbol, sin modificar el original (con 8 núcleos, unos 3 minutos), y deja
    `dist/kernel-sm-t510.Image` y `dist/boot-sm-t510.img`. Lo que hace, y lo que costó saber:
 
    - **La configuración** no hace falta encontrarla: es la del kernel que funciona, sacada del
@@ -131,10 +160,17 @@ No se excluyen: lo primero es corto y no rompe nada; lo segundo es un porte.
      `KCFLAGS=-DANDROID_VERSION=110000`: sin ella no compila. Además,
      `PLATFORM_VERSION=11 ANDROID_MAJOR_VERSION=r`.
    - **Dos archivos del fabricante** (`init/uh.elf` y `firmware/exynos7885_acpm_fvp.fw`) se
-     buscan con la ruta relativa a la carpeta de trabajo: hay que enlazarlos ahí.
+     buscan con la ruta relativa a donde se compila.
    - **La imagen** es la cabecera de `respaldo/boot.img` con el kernel nuevo en lugar del viejo
      (`scripts/imagen.py --kernel`). Comprobado con el kernel del propio respaldo: sale la imagen
      original, byte por byte. El kernel no puede pasar de lo que cabe en la partición (32 MiB).
+   - **Se compila dentro de una copia del árbol**, como lo hace el fabricante. Compilando en
+     carpeta aparte (`O=…`) el kernel queda con la ruta completa de cada archivo escrita en sus
+     mensajes, o sea con la carpeta personal de quien lo compiló; y los dos archivos de arriba
+     no se encuentran.
+   - **Los parches** de [`parches/`](parches/) se aplican sobre la copia, en orden. Con
+     parches, la versión del kernel termina en `-oxido` y cuántos lleva (`PARCHES=0` compila el
+     árbol tal cual).
    - El kernel sale firmado «oxido@oxido», no con el nombre de quien lo compiló.
 4. **Revisar** lo que salió. El script termina comparando el kernel nuevo con el del respaldo
    (`scripts/kernel.py comparar`). Lo que dio el 28-12-2026:
@@ -151,30 +187,45 @@ No se excluyen: lo primero es corto y no rompe nada; lo segundo es un porte.
    `-O2`, que es lo corriente en el kernel. Los controladores que Óxido OS usa están todos
    (se buscaron sus nombres en las dos imágenes: pantalla, táctil, sensor de movimiento, sonido,
    Wi-Fi, Bluetooth, USB, decodificador de video, cortafuegos).
-5. **Probar.** En la partición `boot`, con la tablet en su recuperación:
+5. **Instalar.** En la partición `boot`, con la tablet en su recuperación:
 
    ```sh
    scripts/usb.sh recuperacion              # la tablet reinicia en TWRP
    kernel/sm-t510/instalar.sh instalar      # comprueba que lo que hay es el respaldo; pide confirmación
-   adb reboot
+   scripts/sistema.sh probar 300            # arranca 5 minutos y vuelve sola a la recuperación
    ```
 
    La recuperación (TWRP) no se toca: es el camino de vuelta. Antes esta receta decía probar
    primero en la partición de recuperación; es peor idea, porque ahí el kernel nuevo reemplaza
-   a TWRP, y Óxido OS no sabe escribir particiones para devolverlo.
-6. **Volver atrás.** Si el kernel nuevo no arranca: Encendido + Volumen arriba con el cable
+   a TWRP, y Óxido OS no sabe escribir particiones para devolverlo. El primer arranque conviene
+   hacerlo con `sistema.sh probar`: si el kernel arranca pero el USB no, la tablet vuelve sola
+   a la recuperación. Si el kernel no arranca del todo, hacen falta las teclas (paso 7).
+6. **Comprobar.** Lo que se probó el 28-12-2026 con el 4.4.302, todo por el puerto de
+   diagnóstico:
+
+   | | |
+   |---|---|
+   | Arranque | Primer fotograma a los 1,9 s de partir el kernel; el firmware del sonido, entregado |
+   | Pantalla | El sistema dibuja, duerme y despierta sin que el kernel reclame; copiar un fotograma cuesta lo mismo que antes |
+   | Puerto de diagnóstico y documentos por USB | Andan; se copió y se canceló una copia |
+   | Sonido | Un tono de 880 Hz por los parlantes, grabado por el micrófono: se oye |
+   | Wi-Fi | Se unió sola a la red guardada, con cortafuegos; el router contesta en 17 ms |
+   | Bluetooth | El chip abre y queda listo (no había parlante encendido para oír) |
+   | Sensor de movimiento | Da la gravedad y el lado correcto |
+   | Decodificador de video | 120 de 120 imágenes de 720p, a 219 por segundo (se contaron; no se compararon) |
+   | Batería | Se lee |
+
+   Sin comprobar, porque piden ojos, manos u oídos: que la imagen se vea bien en el panel
+   (nadie lo miró; se sabe por lo que el sistema dibujó), el panel táctil y los botones con el
+   dedo, el despertar con dos toques, los audífonos, una canción entera por Bluetooth. Tampoco el uso
+   largo: lleva minutos, no días.
+7. **Volver atrás.** Si el kernel nuevo no arranca: Encendido + Volumen arriba con el cable
    puesto entra a TWRP, y `kernel/sm-t510/instalar.sh restaurar` devuelve `respaldo/boot.img`.
    Si tampoco eso, el modo descarga con Heimdall (ver el README del repositorio).
 
 ## Lo que no se sabe todavía
 
-- Si el kernel nuevo arranca. Con el cargador desbloqueado la tablet ya arranca un kernel
-  compilado por terceros, y quien mantiene este árbol lo usa en esta misma tablet con Android,
-  así que debería; no está probado aquí.
-- Si se porta igual que el actual en todo lo que Óxido OS usa (pantalla, sonido, Wi-Fi,
-  Bluetooth, USB, sensor de movimiento, decodificador de video): son los mismos controladores,
-  pero no es el mismo código.
-- Si el defecto del USB (arriba) sigue estando: entre la 4.4.177 y la 4.4.302 hubo arreglos en
-  esa parte del kernel.
-- Si arranca con los cambios de `oxido.config`. Compilar, compila (`OXIDO=1`, 28-12-2026).
+- Si el parche del USB arregla el defecto en la tablet (compila; la causa está comprobada).
+- Cómo se porta el 4.4.302 con el uso de días: lleva minutos.
+- Si arranca con los cambios de `oxido.config`. Compilar, compila (`OXIDO=1`).
 - Cuánto cuesta llevar Óxido OS al kernel actual del otro camino.

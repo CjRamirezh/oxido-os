@@ -106,6 +106,7 @@ Look
   status                  what the system is doing (screen, app, battery, memory)
   log [n]                 the last n lines the system wrote down (200)
   kernel [n]              the last n lines of the kernel log (200)
+  kernel previous [n]     what the kernel kept from the previous boot (the end of its log: why it died)
   memory                  the device's memory, as the kernel reports it
   processes               how many programs are running and how much memory each one takes
   show <file>             a file from /proc or /sys, exactly as the kernel gives it
@@ -178,6 +179,7 @@ Ver
   estado                  qué está haciendo el sistema (pantalla, app, batería, memoria)
   registro [n]            las últimas n líneas que anotó el sistema (200)
   kernel [n]              las últimas n líneas del registro del kernel (200)
+  kernel anterior [n]     lo que el kernel guardó del arranque anterior (el final de su registro: por qué se cayó)
   memoria                 la memoria del equipo, según el kernel
   procesos                cuántos programas corren y cuánta memoria ocupa cada uno
   ver <archivo>           un archivo de /proc o de /sys, tal cual lo entrega el kernel
@@ -942,6 +944,23 @@ fn registro_del_kernel() -> Result<String, String> {
     Err("aquí no hay kernel Linux".into())
 }
 
+/// Lo que el kernel guardó del arranque anterior, si el equipo le reserva memoria para eso
+/// (pstore; lo monta `inicio`): el final de su registro y, si alcanzó a anotarla, su caída.
+pub(crate) fn registro_del_arranque_anterior(carpeta: &Path) -> Result<String, String> {
+    let mut archivos: Vec<_> = std::fs::read_dir(carpeta).map_err(|e| format!("{}: {e}", carpeta.display()))?.flatten().map(|a| a.path()).collect();
+    archivos.sort();
+    let mut texto = String::new();
+    for archivo in archivos {
+        let Ok(bytes) = std::fs::read(&archivo) else { continue };
+        let nombre = archivo.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        texto += &format!("=== {nombre} ({} bytes) ===\n{}\n", bytes.len(), String::from_utf8_lossy(&bytes));
+    }
+    if texto.is_empty() {
+        return Err("el kernel no guardó nada del arranque anterior".into());
+    }
+    Ok(texto)
+}
+
 /// Atiende una orden que no necesita al sistema. `datos` es la carpeta de datos de Óxido OS.
 /// La orden llega con su nombre en español (ver `interpretar`); `idioma` dice cómo contestar.
 pub fn sin_el_sistema(orden: &str, entrada: Vec<u8>, datos: &Path, idioma: Idioma) -> Respuesta {
@@ -953,6 +972,10 @@ pub fn sin_el_sistema(orden: &str, entrada: Vec<u8>, datos: &Path, idioma: Idiom
         "registro" => match std::fs::read_to_string(datos.join("registro.txt")) {
             Ok(t) => Respuesta::bien(ultimas_lineas(&t, cuantas(orden))),
             Err(e) => Respuesta::mal(format!("{}: {e}", idioma.t("no hay registro en el disco de datos", "there is no log on the data disk"))),
+        },
+        "kernel" | "dmesg" if matches!(verbo(argumento), "anterior" | "previous") => match registro_del_arranque_anterior(Path::new("/sys/fs/pstore")) {
+            Ok(t) => Respuesta::bien(ultimas_lineas(&t, resto(argumento).parse::<usize>().ok().filter(|n| *n > 0).unwrap_or(400))),
+            Err(e) => Respuesta::mal(e),
         },
         "kernel" | "dmesg" => match registro_del_kernel() {
             Ok(t) => Respuesta::bien(ultimas_lineas(&t, cuantas(orden))),

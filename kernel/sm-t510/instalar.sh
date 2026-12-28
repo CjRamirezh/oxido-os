@@ -3,7 +3,9 @@
 # tablet en su recuperación (TWRP), que no se toca y es el camino de vuelta.
 #
 #   kernel/sm-t510/instalar.sh estado      qué kernel hay en la partición «boot» (solo lee)
-#   kernel/sm-t510/instalar.sh instalar    ESCRIBE dist/boot-sm-t510.img en «boot» (pide confirmación)
+#   kernel/sm-t510/instalar.sh instalar [imagen]
+#                                          ESCRIBE la imagen en «boot» (pide confirmación); sin
+#                                          nombre, dist/boot-sm-t510.img
 #   kernel/sm-t510/instalar.sh restaurar   devuelve respaldo/boot.img
 #
 # Para llegar a la recuperación: scripts/usb.sh recuperacion, o Encendido + Volumen arriba con
@@ -12,7 +14,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 ADB=(adb ${SERIE:+-s "$SERIE"})
-IMAGEN=dist/boot-sm-t510.img
+IMAGEN="${2:-dist/boot-sm-t510.img}"
 RESPALDO=respaldo/boot.img
 PARTICION=/dev/block/by-name/boot
 
@@ -28,10 +30,14 @@ comprobar() {
   [ "$dice" = gta3xlwifi ] || { echo "Esto es para la SM-T510 (gta3xlwifi) y el equipo conectado dice ser: $dice." >&2; exit 1; }
 }
 
-cual() {  # qué hay hoy en «boot»: respaldo, nuevo u otro
-  if [ "$(suma_tablet "$(stat -c %s "$RESPALDO")")" = "$(suma_local "$RESPALDO")" ]; then echo respaldo
-  elif [ -f "$IMAGEN" ] && [ "$(suma_tablet "$(stat -c %s "$IMAGEN")")" = "$(suma_local "$IMAGEN")" ]; then echo nuevo
-  else echo otro; fi
+cual() {  # qué hay hoy en «boot»: «respaldo», el nombre de una de las imágenes de dist/ u «otro»
+  local imagen
+  if [ "$(suma_tablet "$(stat -c %s "$RESPALDO")")" = "$(suma_local "$RESPALDO")" ]; then echo respaldo; return; fi
+  for imagen in dist/boot-sm-t510*.img; do
+    [ -f "$imagen" ] || continue
+    if [ "$(suma_tablet "$(stat -c %s "$imagen")")" = "$(suma_local "$imagen")" ]; then echo "$imagen"; return; fi
+  done
+  echo otro
 }
 
 escribir() {  # escribir <archivo local>
@@ -52,16 +58,17 @@ escribir() {  # escribir <archivo local>
 case "${1:-}" in
   estado)
     comprobar
-    case "$(cual)" in
+    hay="$(cual)"
+    case "$hay" in
       respaldo) echo "En «boot» está el kernel del respaldo." ;;
-      nuevo) echo "En «boot» está el kernel nuevo ($IMAGEN)." ;;
-      *) echo "En «boot» hay otra cosa (ni el respaldo ni la imagen actual)." ;;
+      otro) echo "En «boot» hay otra cosa (ni el respaldo ni una de las imágenes de dist/)." ;;
+      *) echo "En «boot» está un kernel nuevo ($hay)." ;;
     esac
     ;;
   instalar)
     [ -f "$IMAGEN" ] || { echo "Falta $IMAGEN: kernel/sm-t510/compilar.sh" >&2; exit 1; }
     comprobar
-    # El respaldo tiene que ser de verdad lo que hay hoy (o ya estar puesto el kernel nuevo).
+    # El respaldo tiene que ser de verdad lo que hay hoy (o ya estar puesto un kernel de estos).
     [ "$(cual)" != otro ] || { echo "Lo que hay en «boot» no coincide con $RESPALDO. Haz un respaldo nuevo antes de seguir." >&2; exit 1; }
     echo "Esto reemplaza el kernel de la tablet. La recuperación (TWRP) no se toca."
     echo "Se deshace con: kernel/sm-t510/instalar.sh restaurar"
@@ -76,5 +83,5 @@ case "${1:-}" in
     [ "$respuesta" = "SI" ] || { echo "Cancelado."; exit 1; }
     escribir "$RESPALDO"
     ;;
-  *) sed -n 2,11p "$0" | sed 's/^# \{0,1\}//' ;;
+  *) sed -n 2,13p "$0" | sed 's/^# \{0,1\}//' ;;
 esac

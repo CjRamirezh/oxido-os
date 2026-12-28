@@ -492,3 +492,21 @@ fn bloqueado_con_pin_el_puerto_no_deja_mas_que_el_dedo() {
     }
     assert!(ordenes::ruta_segura(datos, "Documentos/bloqueo.json").is_some(), "un documento que se llame igual es otra cosa");
 }
+
+#[test]
+fn el_registro_del_arranque_anterior_junta_lo_que_guardo_el_kernel() {
+    use crate::directo::puerto::ordenes::registro_del_arranque_anterior;
+    let carpeta = std::env::temp_dir().join(format!("oxido-pstore-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&carpeta);
+    // Sin la carpeta (el kernel no ofrece guardar nada) y con la carpeta vacía: no hay registro.
+    assert!(registro_del_arranque_anterior(&carpeta).is_err());
+    std::fs::create_dir_all(&carpeta).unwrap();
+    assert_eq!(registro_del_arranque_anterior(&carpeta).unwrap_err(), "el kernel no guardó nada del arranque anterior");
+    // Con archivos: van todos, en orden, cada uno con su nombre; lo que no es texto no estorba.
+    std::fs::write(carpeta.join("dmesg-ramoops-0"), b"Kernel panic - not syncing\n").unwrap();
+    std::fs::write(carpeta.join("console-ramoops-0"), b"ultima linea \xff\n").unwrap();
+    let texto = registro_del_arranque_anterior(&carpeta).unwrap();
+    let (consola, caida) = (texto.find("=== console-ramoops-0 (15 bytes) ===").unwrap(), texto.find("=== dmesg-ramoops-0 (27 bytes) ===").unwrap());
+    assert!(consola < caida && texto.contains("ultima linea") && texto.ends_with("Kernel panic - not syncing\n\n"), "{texto}");
+    let _ = std::fs::remove_dir_all(&carpeta);
+}

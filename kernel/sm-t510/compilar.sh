@@ -4,22 +4,23 @@
 #
 #   kernel/sm-t510/compilar.sh <árbol del kernel> <carpeta del compilador> [carpeta de trabajo]
 #
-#   árbol        el código (ver README.md, «La receta»); no se modifica: todo sale en la carpeta
-#                de trabajo (por defecto, «salida-oxido» al lado del árbol)
+#   árbol        el código (ver README.md, «La receta»); no se modifica: se compila en una
+#                copia, en la carpeta de trabajo (por defecto, «copia-oxido» al lado del árbol)
 #   compilador   la carpeta con aarch64-linux-android-gcc y compañía (GCC 4.9 de Android)
 #
 # OXIDO=1 suma los cambios de oxido.config; sin eso, la configuración queda igual a la del
 # kernel del respaldo, que es lo que conviene probar primero.
+# Los parches de parches/ se aplican siempre, en orden; PARCHES=0 compila el árbol tal cual.
 #
 # Deja dist/kernel-sm-t510.Image y dist/boot-sm-t510.img (con OXIDO=1: …-oxido.Image y
 # …-oxido.img, para no pisar los otros).
 set -euo pipefail
-[ $# -ge 2 ] || { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+[ $# -ge 2 ] || { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
 AQUI="$(cd "$(dirname "$0")" && pwd)"
 RAIZ="$(cd "$AQUI/../.." && pwd)"
 ARBOL="$(cd "$1" && pwd)"
 COMPILADOR="$(cd "$2" && pwd)"
-SALIDA="${3:-$ARBOL/../salida-oxido}"
+SALIDA="${3:-$ARBOL/../copia-oxido}"
 RESPALDO="$RAIZ/respaldo/boot.img"
 
 [ -f "$ARBOL/Makefile" ] || { echo "No veo un kernel en $ARBOL." >&2; exit 1; }
@@ -38,21 +39,37 @@ export KCFLAGS=-DANDROID_VERSION=110000
 # Que el kernel no lleve escrito el nombre de quien lo compiló ni el de su computador.
 export KBUILD_BUILD_USER="${KBUILD_BUILD_USER:-oxido}" KBUILD_BUILD_HOST="${KBUILD_BUILD_HOST:-oxido}"
 
-# Dos archivos del fabricante que el árbol busca con la ruta relativa a la carpeta de trabajo.
-for archivo in init/uh.elf firmware/exynos7885_acpm_fvp.fw; do
-  mkdir -p "$SALIDA/$(dirname "$archivo")"
-  ln -sf "$ARBOL/$archivo" "$SALIDA/$archivo"
-done
+# Se compila en una copia del árbol y dentro de ella, como lo hace el fabricante. Compilando en
+# carpeta aparte (O=…) el kernel queda con la ruta completa de cada archivo de código escrita
+# en sus mensajes, o sea con el nombre de la carpeta personal de quien lo compiló; además, dos
+# archivos del fabricante (init/uh.elf y un firmware) solo se encuentran compilando adentro.
+rsync -a --exclude .git "$ARBOL/" "$SALIDA/"
+APLICADOS=0
+if [ "${PARCHES:-1}" = 1 ]; then
+  for parche in "$AQUI"/parches/*.patch; do
+    [ -f "$parche" ] || continue
+    echo "Parche: $(basename "$parche")"
+    patch -d "$SALIDA" -p1 --forward --silent < "$parche" || { echo "No se pudo aplicar $(basename "$parche")." >&2; exit 1; }
+    APLICADOS=$((APLICADOS + 1))
+  done
+fi
+# La copia va sin la historia de git: el nombre del commit, que el kernel lleva en su versión,
+# se le pasa a mano. Con parches, la versión termina en «-oxido» y cuántos lleva, para saber
+# desde el equipo qué kernel está corriendo.
+LOCALVERSION=
+if COMMIT="$(git -C "$ARBOL" rev-parse --short=8 HEAD 2>/dev/null)"; then LOCALVERSION="-g$COMMIT"; fi
+[ "$APLICADOS" = 0 ] || LOCALVERSION="$LOCALVERSION-oxido$APLICADOS"
+export LOCALVERSION
 
 # La configuración: la del kernel que funciona, y encima (si se pide) lo de oxido.config.
 python3 "$RAIZ/scripts/kernel.py" config "$RESPALDO" > "$SALIDA/.config"
 if [ "${OXIDO:-0}" = 1 ]; then
   grep -E '^(CONFIG_|# CONFIG_)' "$AQUI/oxido.config" >> "$SALIDA/.config"
 fi
-make -C "$ARBOL" O="$SALIDA" olddefconfig > "$SALIDA/configurar.log" 2>&1 || { cat "$SALIDA/configurar.log" >&2; exit 1; }
+make -C "$SALIDA" olddefconfig > "$SALIDA/configurar.log" 2>&1 || { cat "$SALIDA/configurar.log" >&2; exit 1; }
 
 echo "Compilando (el registro queda en $SALIDA/compilar.log)…"
-make -C "$ARBOL" O="$SALIDA" -j"$(nproc)" Image > "$SALIDA/compilar.log" 2>&1 || {
+make -C "$SALIDA" -j"$(nproc)" Image > "$SALIDA/compilar.log" 2>&1 || {
   grep -n "Error\|error:" "$SALIDA/compilar.log" | head -20 >&2
   echo "No compiló: ver $SALIDA/compilar.log" >&2; exit 1
 }

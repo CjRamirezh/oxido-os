@@ -89,6 +89,10 @@ pub fn montar_lo_basico() {
             }
         }
     }
+    // Lo que el kernel guardó del arranque anterior (el final de su registro, si el equipo
+    // reserva memoria para eso): es lo único que queda cuando el kernel se cae. Si este kernel
+    // no lo ofrece, no pasa nada.
+    let _ = montar("pstore", "/sys/fs/pstore", "pstore", NOSUID | libc::MS_NODEV | libc::MS_NOEXEC, "");
     // Desde aquí lo que se «imprime» va al registro del kernel (se lee con dmesg).
     redirigir_salida();
     for e in errores {
