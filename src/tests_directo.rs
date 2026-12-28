@@ -718,6 +718,28 @@ fn el_puerto_de_diagnostico_ve_y_maneja_el_sistema() {
     assert!(os.phase == Phase::Desktop);
     assert!(String::from_utf8_lossy(&pedir("open nothing", &mut os).errores).contains("there is no app"));
 
+    // El Bluetooth: sin chip se dice; con chip, se pide lo mismo que en Ajustes.
+    assert_eq!(pedir("bluetooth", &mut os).codigo, 1);
+    os.bluetooth.disponible = true;
+    os.settings.bluetooth = false;
+    assert_eq!(texto(&pedir("bluetooth", &mut os)), "apagado\n");
+    assert_eq!(pedir("bluetooth buscar", &mut os).codigo, 1, "apagado no busca");
+    assert_eq!(texto(&pedir("bluetooth on", &mut os)), "done\n");
+    assert!(os.settings.bluetooth);
+    os.bluetooth.pedidos.clear();
+    use crate::bluetooth::{Aparato, Encendido, Enlace, Pedido};
+    let direccion = "AB:CD:EF:12:34:56".parse().unwrap();
+    os.bluetooth.vista.encendido = Encendido::Listo;
+    os.bluetooth.vista.aparatos = vec![Aparato { direccion, nombre: "Orejas".into(), clase: 0x240404, guardado: true, enlace: Enlace::Sonido, aviso: None }];
+    assert_eq!(texto(&pedir("bluetooth", &mut os)), "encendido\n  AB:CD:EF:12:34:56  Audífonos «Orejas» · emparejado · conectado, con sonido\n");
+    pedir("bluetooth disconnect ab:cd:ef:12:34:56", &mut os);
+    pedir("bluetooth buscar", &mut os);
+    assert_eq!(std::mem::take(&mut os.bluetooth.pedidos), [Pedido::Desconectar(direccion), Pedido::Buscar]);
+    for mala in ["bluetooth conectar", "bluetooth conectar 11:22:33:44:55:66", "bluetooth bailar"] {
+        assert_eq!(pedir(mala, &mut os).codigo, 1, "{mala}");
+    }
+    assert!(os.bluetooth.pedidos.is_empty());
+
     // Lo mal pedido se rechaza sin hacer nada.
     for orden in ["tocar 600", "deslizar 1 2 3", "abrir nada", "tecla f1", "volar"] {
         assert_eq!(pedir(orden, &mut os).codigo, 1, "{orden}");
@@ -757,4 +779,103 @@ fn el_permiso_del_puerto_se_recuerda_y_viene_cerrado() {
     // Los números con que el equipo se presenta por USB salen de su perfil.
     assert_eq!(crate::perfil::por_id("sm-t510").unwrap().sin_android.numeros_usb(), (0x04e8, 0x685d));
     assert_eq!(crate::perfil::por_id("generico").unwrap().sin_android.numeros_usb(), (0x18d1, 0x4ee7));
+}
+
+#[test]
+fn el_enchufe_de_los_audifonos() {
+    use crate::directo::tactil::{audifonos_puestos, KEY_MEDIA};
+    // Un panel táctil no tiene enchufe: de él no sale ni «puestos» ni «fuera».
+    let panel = Dispositivo::de_prueba(1199, 1919);
+    assert_eq!(audifonos_puestos(std::slice::from_ref(&panel)), None);
+    let mut lista = vec![panel, Dispositivo::de_prueba_con_enchufe()];
+    let mut avisos = Vec::new();
+    let mut llega = |lista: &mut Vec<Dispositivo>, paquete: &[(u16, u16, i32)]| {
+        for (tipo, codigo, valor) in paquete {
+            lista[1].procesar(*tipo, *codigo, *valor, &mut avisos);
+        }
+        audifonos_puestos(lista)
+    };
+    assert_eq!(llega(&mut lista, &[]), Some(false));
+    // Sin micrófono (tres contactos): el controlador de la SM-T510 avisa el interruptor 2…
+    assert_eq!(llega(&mut lista, &[(5, 2, 1), (0, 0, 0)]), Some(true));
+    // …y al sacarlos apaga los dos, aunque el 4 nunca se haya encendido.
+    assert_eq!(llega(&mut lista, &[(5, 2, 0), (5, 4, 0), (0, 0, 0)]), Some(false));
+    // Con micrófono (cuatro contactos) avisa solo el 4.
+    assert_eq!(llega(&mut lista, &[(5, 4, 1), (0, 0, 0)]), Some(true));
+    // El botón del cable llega como una tecla más.
+    llega(&mut lista, &[(1, KEY_MEDIA, 1), (0, 0, 0), (1, KEY_MEDIA, 0), (0, 0, 0)]);
+    assert_eq!(llega(&mut lista, &[(5, 4, 0), (0, 0, 0)]), Some(false));
+    assert_eq!(avisos, vec![Aviso::Tecla { codigo: KEY_MEDIA, pulsada: true }, Aviso::Tecla { codigo: KEY_MEDIA, pulsada: false }]);
+}
+
+#[test]
+fn al_poner_y_sacar_los_audifonos_se_avisa() {
+    let mut os = sistema();
+    os.music.ensure_scanned();
+    os.salida_de_sonido(crate::plataforma::Destino::Audifonos, 1.0);
+    assert_eq!(os.toast.clone().unwrap().0, "Audífonos puestos · volumen 40 %");
+    os.boton_de_volumen(true, 1.5);
+    assert!(os.toast.clone().unwrap().0.starts_with("Volumen de los audífonos 50 %"));
+    os.salida_de_sonido(crate::plataforma::Destino::Parlante, 2.0);
+    assert_eq!(os.toast.clone().unwrap().0, "Audífonos fuera");
+    os.salida_de_sonido(crate::plataforma::Destino::Audifonos, 3.0);
+    os.music.play_index(0, 3.0);
+    os.salida_de_sonido(crate::plataforma::Destino::Parlante, 4.0);
+    assert_eq!(os.toast.clone().unwrap().0, "Audífonos fuera: la música quedó en pausa");
+    // Lo mismo otra vez no cambia ni avisa nada.
+    os.toast = None;
+    os.salida_de_sonido(crate::plataforma::Destino::Parlante, 5.0);
+    assert!(os.toast.is_none());
+}
+
+#[test]
+fn bloqueada_con_pin_las_ordenes_no_entran_ni_muestran_lo_que_habia() {
+    use crate::directo::puerto::ordenes::Idioma;
+    use crate::directo::{orden_del_sistema, DedoRemoto};
+    let mut os = sistema();
+    os.bloqueo.poner("2468").unwrap();
+    let mut motor = Motor::nuevo(1200, 800, 1.0);
+    let mut dedo = DedoRemoto::default();
+    let mut pide = |os: &mut OsApp, motor: &Motor, orden: &str, dormida: bool| orden_del_sistema(orden, Idioma::Es, os, motor, &mut dedo, &mut Vec::new(), dormida, Giro::Normal, 1.0);
+    // Desbloqueada, todo sigue igual.
+    assert_eq!(pide(&mut os, &motor, "abrir notas", false).codigo, 0);
+    motor.fotograma(&mut os, 0.1, Vec::new());
+    assert_eq!(pide(&mut os, &motor, "captura", false).codigo, 0);
+    // Recién bloqueada, la imagen que hay es todavía la de la app: no se entrega.
+    assert_eq!(pide(&mut os, &motor, "bloquear", false).codigo, 0);
+    for dormida in [false, true] {
+        assert_ne!(pide(&mut os, &motor, "captura", dormida).codigo, 0, "dormida: {dormida}");
+    }
+    // Con la pantalla de bloqueo ya dibujada, sí.
+    motor.fotograma(&mut os, 0.2, Vec::new());
+    assert_eq!(pide(&mut os, &motor, "captura", false).codigo, 0);
+    // Con el teclado del PIN en pantalla, tampoco: se vería qué tecla se toca.
+    motor.fotograma(&mut os, 0.3, vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+    assert!(os.escribiendo_pin());
+    assert_ne!(pide(&mut os, &motor, "captura", false).codigo, 0);
+    for orden in ["desbloquear", "inicio", "abrir ajustes", "atras", "compartir siempre"] {
+        assert_ne!(pide(&mut os, &motor, orden, false).codigo, 0, "{orden}");
+        assert!(os.phase == Phase::Lock, "{orden}");
+    }
+    // Y el estado no cuenta qué había abierto.
+    let estado = String::from_utf8_lossy(&pide(&mut os, &motor, "estado", false).salida).to_string();
+    assert!(estado.contains("bloqueado (con PIN)") && !estado.contains("Notas"), "{estado}");
+}
+
+#[test]
+fn la_pantalla_se_apaga_sola_tras_un_rato_sin_uso() {
+    use crate::directo::{reposo, Reposo};
+    // Con cinco minutos: avisa bajando la luz y después se apaga.
+    assert_eq!(reposo(0.0, 5, false), Reposo::Despierta);
+    assert_eq!(reposo(291.0, 5, false), Reposo::Despierta);
+    assert_eq!(reposo(293.0, 5, false), Reposo::PorApagarse);
+    assert_eq!(reposo(300.0, 5, false), Reposo::Apagada);
+    // En la pantalla de bloqueo, un minuto, elija lo que elija.
+    for minutos in crate::APAGAR_TRAS.into_iter().filter(|m| *m > 0) {
+        assert_eq!(reposo(51.0, minutos, true), Reposo::Despierta);
+        assert_eq!(reposo(60.0, minutos, true), Reposo::Apagada);
+    }
+    // «Nunca» es nunca.
+    assert_eq!(reposo(1e6, 0, false), Reposo::Despierta);
+    assert_eq!(reposo(1e6, 0, true), Reposo::Despierta);
 }

@@ -4,6 +4,7 @@
 //! reproduce por la salida de sonido. La música sigue sonando al volver al escritorio.
 
 use crate::apps::heading;
+use crate::plataforma::Destino;
 use crate::{labeled, lerp_color, OsApp, Palette};
 use egui::{self, pos2, vec2, Align2, Color32, FontId, Id, Rect, RichText, Sense, Shape, Stroke, Ui, UiBuilder};
 use std::path::{Path, PathBuf};
@@ -24,7 +25,23 @@ pub struct Track {
     pub artist: String,
     pub album: String,
     pub secs: f64,
+    /// En qué carpeta está, dentro de la de la música. Vacía = suelta.
+    carpeta: String,
+    /// Su lugar en el disco (el disco por mil, más la pista). 0 = no se sabe.
+    orden: u32,
+    /// Tamaño y fecha del archivo cuando se leyó: si no cambiaron, no hace falta leerlo de nuevo.
+    sello: Option<(u64, std::time::SystemTime)>,
 }
+
+/// Cuántas carpetas hacia adentro se busca música, y cuántas canciones se llegan a mostrar.
+const HONDURA: usize = 8;
+const MAXIMO: usize = 5000;
+
+/// Con qué volumen parten los audífonos. Bastante más bajo que los parlantes: van pegados al
+/// oído, y nadie espera un golpe de sonido al ponérselos.
+pub const VOLUMEN_DE_AUDIFONOS: f32 = 0.4;
+/// Y los que van por Bluetooth: tienen además su propio volumen, con sus propios botones.
+pub const VOLUMEN_DE_BLUETOOTH: f32 = 0.6;
 
 pub struct MusicState {
     pub dir: PathBuf,
@@ -32,7 +49,15 @@ pub struct MusicState {
     scanned: bool,
     pub current: Option<usize>,
     pub playing: bool,
+    /// El volumen de lo que está en uso (`destino`).
     pub volume: f32,
+    /// Por dónde sale el sonido.
+    pub destino: Destino,
+    /// El volumen de cada salida, para cuando vuelva a estar en uso (en el orden de `Destino`).
+    volumenes: [f32; 3],
+    /// El volumen lo pone el propio aparato (uno por Bluetooth que se deja manejar): las muestras se
+    /// le mandan enteras, y este volumen es el suyo, no uno que se recuerde aquí.
+    volumen_aparte: bool,
     pub shuffle: bool,
     pub repeat: Repeat,
     /// Sin salida de sonido (pruebas, o si la tablet no tiene una): el tiempo avanza en silencio.
@@ -51,18 +76,54 @@ fn is_audio(p: &Path) -> bool {
     p.extension().and_then(|x| x.to_str()).map(|x| EXTS.contains(&x.to_ascii_lowercase().as_str())) == Some(true)
 }
 
+fn sello(p: &Path) -> Option<(u64, std::time::SystemTime)> {
+    let m = std::fs::metadata(p).ok()?;
+    Some((m.len(), m.modified().ok()?))
+}
+
+/// Las canciones de una carpeta y de las que tenga adentro (un disco suele venir en la suya). Lo
+/// oculto no cuenta, ni los enlaces a otras carpetas.
+fn canciones_en(dir: &Path, hondura: usize, salida: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        if salida.len() >= MAXIMO || e.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let p = e.path();
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            if hondura > 0 {
+                canciones_en(&p, hondura - 1, salida);
+            }
+        } else if is_audio(&p) && p.is_file() {
+            salida.push(p);
+        }
+    }
+}
+
+/// «01. Título», «01 - Título» o «1) Título»: el número de pista y lo que sigue.
+fn numero_adelante(nombre: &str) -> Option<(u32, &str)> {
+    let cifras = nombre.len() - nombre.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let n = nombre.get(..cifras).filter(|c| (1..=3).contains(&c.len()))?.parse().ok()?;
+    let resto = nombre[cifras..].trim_start().strip_prefix(['.', '-', ')', '_'])?.trim();
+    (!resto.is_empty()).then_some((n, resto))
+}
+
 /// Lee título, artista, álbum y duración con Symphonia. Si el archivo no trae etiquetas, usa
-/// el nombre: «Artista - Título».
+/// el nombre: «Artista - Título», con el número de pista adelante si lo tiene.
 pub fn read_track(path: &Path) -> Track {
     use symphonia::core::formats::FormatOptions;
     use symphonia::core::io::MediaSourceStream;
     use symphonia::core::meta::{MetadataOptions, StandardTagKey};
     use symphonia::core::probe::Hint;
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let (mut artist, mut title) = match stem.split_once(" - ") {
+    let (mut pista, nombre) = numero_adelante(&stem).unwrap_or((0, stem.as_str()));
+    let mut disco = 1u32;
+    let (mut artist, mut title) = match nombre.split_once(" - ") {
         Some((a, t)) => (a.trim().to_string(), t.trim().to_string()),
-        None => (String::new(), stem.clone()),
+        None => (String::new(), nombre.to_string()),
     };
+    // «3» o «3/17».
+    let numero = |v: &str| v.split('/').next().and_then(|n| n.trim().parse::<u32>().ok()).filter(|n| (1..1000).contains(n));
     let mut album = String::new();
     let mut secs = 0.0;
     if let Ok(file) = std::fs::File::open(path) {
@@ -90,6 +151,8 @@ pub fn read_track(path: &Path) -> Track {
                     Some(StandardTagKey::TrackTitle) => title = v,
                     Some(StandardTagKey::Artist) | Some(StandardTagKey::AlbumArtist) if artist.is_empty() || t.std_key == Some(StandardTagKey::Artist) => artist = v,
                     Some(StandardTagKey::Album) => album = v,
+                    Some(StandardTagKey::TrackNumber) => pista = numero(&v).unwrap_or(pista),
+                    Some(StandardTagKey::DiscNumber) => disco = numero(&v).unwrap_or(disco),
                     _ => {}
                 }
             }
@@ -104,7 +167,8 @@ pub fn read_track(path: &Path) -> Track {
     if artist.is_empty() {
         artist = "Artista desconocido".into();
     }
-    Track { path: path.to_path_buf(), title, artist, album, secs }
+    let orden = if pista > 0 { disco * 1000 + pista } else { 0 };
+    Track { path: path.to_path_buf(), title, artist, album, secs, carpeta: String::new(), orden, sello: sello(path) }
 }
 
 pub fn fmt_time(s: f64) -> String {
@@ -121,6 +185,8 @@ impl MusicState {
             current: None,
             playing: false,
             volume: 0.8,
+            destino: Destino::Parlante,
+            volumenes: [0.8, VOLUMEN_DE_AUDIFONOS, VOLUMEN_DE_BLUETOOTH],
             shuffle: false,
             repeat: Repeat::All,
             audio_off: std::env::var_os("OXIDO_SIN_SONIDO").is_some(),
@@ -131,6 +197,7 @@ impl MusicState {
             importing: false,
             host: Vec::new(),
             rng: 0x9E3779B97F4A7C15,
+            volumen_aparte: false,
             played: Vec::new(),
         }
     }
@@ -152,10 +219,32 @@ impl MusicState {
     pub fn scan(&mut self) {
         self.ensure_music();
         let playing_path = self.current.and_then(|i| self.tracks.get(i)).map(|t| t.path.clone());
-        let mut list: Vec<Track> = std::fs::read_dir(&self.dir)
-            .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_file() && is_audio(p)).map(|p| read_track(&p)).collect())
-            .unwrap_or_default();
-        list.sort_by(|a, b| a.artist.to_lowercase().cmp(&b.artist.to_lowercase()).then(a.title.to_lowercase().cmp(&b.title.to_lowercase())));
+        let mut rutas = Vec::new();
+        canciones_en(&self.dir, HONDURA, &mut rutas);
+        // Lo que ya se leyó y no cambió no se lee de nuevo: mientras llega un disco por USB, la lista
+        // se rehace con cada canción.
+        let mut leidas: std::collections::HashMap<PathBuf, Track> = std::mem::take(&mut self.tracks).into_iter().map(|t| (t.path.clone(), t)).collect();
+        let mut list: Vec<Track> = rutas
+            .into_iter()
+            .map(|p| {
+                if let Some(t) = leidas.remove(&p).filter(|t| t.sello.is_some() && t.sello == sello(&p)) {
+                    return t;
+                }
+                let mut t = read_track(&p);
+                let carpeta = p.parent().and_then(|c| c.strip_prefix(&self.dir).ok()).unwrap_or(Path::new(""));
+                t.carpeta = carpeta.to_string_lossy().into_owned();
+                if t.album.is_empty() {
+                    t.album = carpeta.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                }
+                t
+            })
+            .collect();
+        // Primero las sueltas, por artista; después cada carpeta, en el orden de su disco.
+        list.sort_by_cached_key(|t| {
+            let (artista, titulo) = (t.artist.to_lowercase(), t.title.to_lowercase());
+            let nombre = t.path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+            if t.carpeta.is_empty() { (String::new(), 0, artista, titulo) } else { (t.carpeta.to_lowercase(), t.orden, nombre, titulo) }
+        });
         self.current = playing_path.and_then(|p| list.iter().position(|t| t.path == p));
         self.tracks = list;
         self.scanned = true;
@@ -219,7 +308,7 @@ impl MusicState {
         self.playing = true;
         if self.open_output() {
             let salida = self.out.as_ref().expect("salida abierta");
-            match salida.sonar(&t.path, self.volume) {
+            match salida.sonar(&t.path, self.ganancia()) {
                 Ok(()) => {
                     self.message = None;
                 }
@@ -329,13 +418,88 @@ impl MusicState {
     pub fn set_volume(&mut self, v: f32) {
         self.volume = v.clamp(0.0, 1.0);
         if let Some(s) = &self.out {
-            s.volumen(self.volume);
+            s.volumen(self.ganancia());
+        }
+    }
+
+    /// Por cuánto se multiplican las muestras.
+    fn ganancia(&self) -> f32 {
+        if self.volumen_aparte { 1.0 } else { self.volume }
+    }
+
+    /// Quién pone el volumen de lo que está en uso: el aparato (`Some`, con el que tiene) o la tablet.
+    pub fn volumen_del_aparato(&mut self, suyo: Option<f32>) {
+        match suyo {
+            Some(v) => {
+                if !self.volumen_aparte {
+                    self.volumenes[self.destino as usize] = self.volume;
+                    self.volumen_aparte = true;
+                }
+                self.set_volume(v);
+            }
+            None if self.volumen_aparte => {
+                self.volumen_aparte = false;
+                self.set_volume(self.volumenes[self.destino as usize]);
+            }
+            None => {}
+        }
+    }
+
+    /// ¿Sale el sonido por algo que se lleva puesto o que está aparte de la tablet?
+    pub fn con_audifonos(&self) -> bool {
+        self.destino != Destino::Parlante
+    }
+
+    /// Cambió por dónde sale el sonido: se enchufaron los audífonos, se conectó uno por Bluetooth,
+    /// o se fueron. Cada salida recuerda su volumen. Al llegar, la canción sigue por ellos; al
+    /// irse se pausa, para que no se ponga a sonar por los parlantes sin que nadie lo pida.
+    pub fn usar_salida(&mut self, destino: Destino, now: f64) {
+        if self.destino == destino {
+            return;
+        }
+        if destino == Destino::Parlante && self.playing {
+            self.toggle(now);
+        }
+        self.volumen_del_aparato(None);
+        self.volumenes[self.destino as usize] = self.volume;
+        self.destino = destino;
+        self.volume = self.volumenes[destino as usize];
+        if let Some(s) = &self.out {
+            s.volumen(self.ganancia());
+        }
+        salida::por(self.out.as_ref(), destino);
+    }
+
+    /// Los volúmenes, para guardarlos: parlantes, audífonos y Bluetooth.
+    pub fn volumenes(&self) -> [f32; 3] {
+        let mut v = self.volumenes;
+        if !self.volumen_aparte {
+            v[self.destino as usize] = self.volume;
+        }
+        v
+    }
+
+    /// Los volúmenes guardados la última vez. Lo que no sea un número se ignora.
+    pub fn recordar_volumenes(&mut self, guardados: [f32; 3]) {
+        self.volumenes = self.volumenes();
+        for (guardado, destino) in guardados.into_iter().zip(&mut self.volumenes) {
+            if guardado.is_finite() {
+                *destino = guardado.clamp(0.0, 1.0);
+            }
+        }
+        if !self.volumen_aparte {
+            self.volume = self.volumenes[self.destino as usize];
         }
     }
 
     /// Avanza solo: al terminar una canción pasa a la siguiente (según repetir/aleatorio).
     pub fn tick(&mut self, now: f64) -> bool {
         if !self.playing {
+            return false;
+        }
+        // El audífono Bluetooth se fue o dejó de recibir: la canción queda donde iba.
+        if self.out.as_ref().is_some_and(|s| s.perdida()) {
+            self.toggle(now);
             return false;
         }
         let ended = match &self.out {
@@ -543,9 +707,14 @@ impl OsApp {
         // Volumen.
         let vol_r = Rect::from_center_size(pos2(player.center().x, y), vec2(player.width() - 110.0, 30.0));
         let mut vol = m.volume;
+        let de_que = match m.destino {
+            Destino::Parlante => "Volumen",
+            Destino::Audifonos => "Audífonos",
+            Destino::Bluetooth => "Bluetooth",
+        };
         ui.scope_builder(UiBuilder::new().max_rect(vol_r).id_salt("music_vol"), |ui| {
             ui.horizontal_centered(|ui| {
-                let l = ui.label(RichText::new("Volumen").size(14.0).color(pal.sub));
+                let l = ui.label(RichText::new(de_que).size(14.0).color(pal.sub));
                 ui.spacing_mut().slider_width = vol_r.width() - 150.0;
                 ui.add(egui::Slider::new(&mut vol, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0))).labelled_by(l.id);
             });
@@ -616,7 +785,8 @@ impl OsApp {
                     cover(pp, thumb, &t.title, 0.0);
                     let col = if cur { pal.accent } else { pal.text };
                     pp.text(pos2(thumb.right() + 14.0, row.top() + 19.0), Align2::LEFT_CENTER, &t.title, FontId::proportional(16.0), col);
-                    pp.text(pos2(thumb.right() + 14.0, row.top() + 40.0), Align2::LEFT_CENTER, &t.artist, FontId::proportional(13.0), pal.sub);
+                    let de_quien = if t.album.is_empty() { t.artist.clone() } else { format!("{} · {}", t.artist, t.album) };
+                    pp.text(pos2(thumb.right() + 14.0, row.top() + 40.0), Align2::LEFT_CENTER, de_quien, FontId::proportional(13.0), pal.sub);
                     pp.text(pos2(row.right() - 14.0, row.center().y), Align2::RIGHT_CENTER, fmt_time(t.secs), FontId::proportional(13.5), pal.sub);
                     if resp.clicked() {
                         play = Some(i);
@@ -653,6 +823,9 @@ mod salida {
         cola: rodio::Sink,
     }
 
+    /// De llevar el sonido a los audífonos se encarga el sistema de abajo (Android, o el del PC).
+    pub fn por(_salida: Option<&Salida>, _destino: crate::plataforma::Destino) {}
+
     impl Salida {
         pub fn abrir() -> Result<Salida, String> {
             let mut flujo = rodio::OutputStreamBuilder::open_default_stream().map_err(|e| e.to_string())?;
@@ -684,6 +857,9 @@ mod salida {
         pub fn vacia(&self) -> bool {
             self.cola.empty()
         }
+        pub fn perdida(&self) -> bool {
+            false
+        }
         pub fn posicion(&self) -> f64 {
             self.cola.get_pos().as_secs_f64()
         }
@@ -706,12 +882,26 @@ mod salida {
         motor: crate::sonido::Motor,
     }
 
+    /// Lleva el sonido a los audífonos (con cable o por Bluetooth), o de vuelta a los parlantes.
+    pub fn por(salida: Option<&Salida>, destino: crate::plataforma::Destino) {
+        use crate::sonido;
+        sonido::elegir_destino(destino);
+        match (salida, crate::perfil::actual().sonido.as_ref()) {
+            // Con el hilo de sonido andando, lo hace él: puede tener la salida abierta.
+            (Some(s), _) => s.motor.cambiar_de_destino(),
+            // Sin él, solo si el camino ya se armó (un tono de prueba); si no, se arma al sonar.
+            (None, Some(config)) if sonido::camino_armado() => {
+                if let Err(e) = sonido::preparar(config, false) {
+                    crate::plataforma::registrar(&format!("sonido: no se pudo cambiar el camino: {e}"));
+                }
+            }
+            _ => {}
+        }
+    }
+
     impl Salida {
         pub fn abrir() -> Result<Salida, String> {
-            let Some(config) = crate::perfil::actual().sonido.as_ref() else {
-                return Err("este equipo no tiene configurada una salida de sonido".into());
-            };
-            crate::sonido::Motor::abrir(config).map(|motor| Salida { motor })
+            crate::sonido::Motor::abrir(crate::perfil::actual().sonido.as_ref()).map(|motor| Salida { motor })
         }
         pub fn sonar(&self, ruta: &Path, volumen: f32) -> Result<(), String> {
             let fuente = crate::sonido::abrir_fuente(ruta)?;
@@ -729,6 +919,9 @@ mod salida {
         }
         pub fn vacia(&self) -> bool {
             self.motor.vacia()
+        }
+        pub fn perdida(&self) -> bool {
+            self.motor.perdida()
         }
         pub fn posicion(&self) -> f64 {
             self.motor.posicion()
@@ -750,6 +943,8 @@ mod salida {
 
     pub struct Salida;
 
+    pub fn por(_salida: Option<&Salida>, _destino: crate::plataforma::Destino) {}
+
     impl Salida {
         pub fn abrir() -> Result<Salida, String> {
             Err("esta versión no trae sonido".into())
@@ -761,6 +956,9 @@ mod salida {
         pub fn pausar(&self) {}
         pub fn seguir(&self) {}
         pub fn vacia(&self) -> bool {
+            false
+        }
+        pub fn perdida(&self) -> bool {
             false
         }
         pub fn posicion(&self) -> f64 {

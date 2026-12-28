@@ -69,6 +69,10 @@ fn de_numero(n: u8) -> PermisoUsb {
 #[derive(Default)]
 struct Compartido {
     permiso: AtomicU8,
+    /// El equipo está bloqueado con PIN: solo pasan las órdenes de `permitida_con_pin`.
+    con_pin: AtomicBool,
+    /// Llegó una orden desde la última vez que el sistema preguntó: alguien lo está usando.
+    uso: AtomicBool,
     /// Un PC saludó y fue aceptado.
     saludado: AtomicBool,
     /// Por USB: si hay un cable con un PC al otro lado (lo va diciendo el kernel).
@@ -88,11 +92,13 @@ pub struct Puerto {
 
 impl Puerto {
     /// Echa a andar el hilo del puerto. No falla: si el camino no sirve, lo anota y reintenta.
-    pub fn abrir(via: Via, datos: PathBuf, permiso: PermisoUsb) -> Puerto {
+    /// `con_pin`: el equipo parte bloqueado con PIN.
+    pub fn abrir(via: Via, datos: PathBuf, permiso: PermisoUsb, con_pin: bool) -> Puerto {
         let (tx, pedidos) = channel();
         let aviso = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
         let compartido = Arc::new(Compartido::default());
         compartido.permiso.store(a_numero(permiso), Ordering::Relaxed);
+        compartido.con_pin.store(con_pin, Ordering::SeqCst);
         let hilo = Hilo { via, datos, tx, aviso, compartido: compartido.clone() };
         let lanzado = std::thread::Builder::new().name("puerto".into()).spawn(move || hilo.correr());
         if let Err(e) = lanzado {
@@ -111,6 +117,17 @@ impl Puerto {
             // saca de esa espera, y volver a ofrecerla lo deja seguir.
             let _ = crate::directo::usb::ofrecer(crate::directo::usb::Interfaz::Diagnostico, queda);
         }
+    }
+
+    /// Le dice al hilo del puerto si el equipo está bloqueado con PIN.
+    pub fn fijar_bloqueo(&self, con_pin: bool) {
+        self.compartido.con_pin.store(con_pin, Ordering::SeqCst);
+    }
+
+    /// ¿Llegó alguna orden desde la última vez que se preguntó? Preguntar el estado no cuenta:
+    /// un programa que lo vigile no debe dejar la pantalla encendida para siempre.
+    pub fn hubo_uso(&self) -> bool {
+        self.compartido.uso.swap(false, Ordering::Relaxed)
     }
 
     /// ¿Hay un PC conectado y aceptado?
@@ -275,6 +292,12 @@ impl Atencion for Portero<'_> {
         // La orden puede venir en español o en inglés: por dentro se trabaja en español y
         // se contesta en el idioma en que se pidió.
         let (orden, idioma) = ordenes::interpretar(orden);
+        if self.hilo.compartido.con_pin.load(Ordering::SeqCst) && !ordenes::permitida_con_pin(&orden) {
+            return ordenes::bloqueada_con_pin(idioma);
+        }
+        if ordenes::verbo(&orden) != "estado" {
+            self.hilo.compartido.uso.store(true, Ordering::Relaxed);
+        }
         if ordenes::es_del_sistema(&orden) {
             self.hilo.al_sistema(&orden, entrada, idioma, Duration::from_secs(10))
         } else {

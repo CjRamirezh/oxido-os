@@ -11,6 +11,14 @@ use std::path::{Path, PathBuf};
 const EV_SYN: u16 = 0;
 const EV_KEY: u16 = 1;
 const EV_ABS: u16 = 3;
+const EV_SW: u16 = 5;
+/// Fin de un paquete, y «se perdieron avisos» (nadie los leyó a tiempo).
+const SYN_REPORT: u16 = 0;
+const SYN_DROPPED: u16 = 3;
+/// El enchufe de los audífonos. Hay controladores que con unos audífonos con micrófono avisan
+/// solo lo segundo (el de la SM-T510 lo hace): cualquiera de los dos quiere decir «puestos».
+pub const SW_HEADPHONE_INSERT: u16 = 2;
+pub const SW_MICROPHONE_INSERT: u16 = 4;
 const ABS_X: u16 = 0x00;
 const ABS_Y: u16 = 0x01;
 const ABS_MT_SLOT: u16 = 0x2f;
@@ -22,13 +30,18 @@ const BTN_LEFT: u16 = 0x110;
 pub const KEY_VOLUMEDOWN: u16 = 114;
 pub const KEY_VOLUMEUP: u16 = 115;
 pub const KEY_POWER: u16 = 116;
+// Los botones de música: los del cable de unos audífonos, o los de un teclado.
+pub const KEY_NEXTSONG: u16 = 163;
+pub const KEY_PLAYPAUSE: u16 = 164;
+pub const KEY_PREVIOUSSONG: u16 = 165;
+pub const KEY_MEDIA: u16 = 226;
 
 /// Lo que pasó en el panel o los botones.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Aviso {
     /// Un dedo tocó, se movió o se levantó. `x`, `y` van de 0 a 1 sobre el panel.
     Dedo { id: u64, fase: Fase, x: f32, y: f32 },
-    /// Un botón físico (encendido, volumen).
+    /// Un botón físico (encendido, volumen, música).
     Tecla { codigo: u16, pulsada: bool },
 }
 
@@ -76,9 +89,18 @@ fn eviocgname(largo: usize) -> libc::c_ulong {
     ((2u64 << 30) | ((largo as u64) << 16) | ((b'E' as u64) << 8) | 0x06) as libc::c_ulong
 }
 
+/// Número de la orden EVIOCGSW: leer cómo están los interruptores.
+fn eviocgsw(largo: usize) -> libc::c_ulong {
+    ((2u64 << 30) | ((largo as u64) << 16) | ((b'E' as u64) << 8) | 0x1b) as libc::c_ulong
+}
+
 pub struct Dispositivo {
     archivo: File,
     pub nombre: String,
+    /// Tiene el enchufe de los audífonos.
+    enchufe: bool,
+    /// Cómo están sus interruptores, un bit por cada uno (SW_*).
+    interruptores: u32,
     /// Es un panel táctil (tiene posición multitáctil) o un puntero absoluto.
     pub tactil: bool,
     multitactil: bool,
@@ -124,9 +146,14 @@ impl Dispositivo {
         } else {
             ((0, 0), (0, 0))
         };
-        Ok(Dispositivo {
+        let mut palancas = [0u8; 4];
+        unsafe { libc::ioctl(fd, eviocgbit(EV_SW, palancas.len()) as _, palancas.as_mut_ptr()) };
+        let enchufe = u32::from_le_bytes(palancas) & DE_AUDIFONOS != 0;
+        let mut dispositivo = Dispositivo {
             archivo,
             nombre,
+            enchufe,
+            interruptores: 0,
             tactil: multitactil || absoluto,
             multitactil,
             rango_x,
@@ -137,7 +164,23 @@ impl Dispositivo {
             simple: Dedo { id: -1, ..Default::default() },
             simple_pulsado: false,
             interruptor,
-        })
+        };
+        dispositivo.mirar_interruptores();
+        Ok(dispositivo)
+    }
+
+    /// Le pregunta al kernel cómo están los interruptores ahora. Los avisos solo cuentan los
+    /// cambios: sin esto, unos audífonos puestos desde antes de encender no se notarían.
+    fn mirar_interruptores(&mut self) {
+        let mut estado = [0u8; 4];
+        if self.enchufe && unsafe { libc::ioctl(self.fd(), eviocgsw(estado.len()) as _, estado.as_mut_ptr()) } >= 0 {
+            self.interruptores = u32::from_le_bytes(estado);
+        }
+    }
+
+    /// ¿Hay audífonos puestos? `None` si este dispositivo no es el del enchufe.
+    pub fn audifonos(&self) -> Option<bool> {
+        self.enchufe.then_some(self.interruptores & DE_AUDIFONOS != 0)
     }
 
     pub fn fd(&self) -> i32 {
@@ -232,12 +275,18 @@ impl Dispositivo {
                 self.simple_pulsado = valor != 0;
                 self.simple.cambio = true;
             }
-            (EV_KEY, c) if c == KEY_POWER || c == KEY_VOLUMEUP || c == KEY_VOLUMEDOWN => {
+            (EV_SW, c) if c < 32 => {
+                self.interruptores = self.interruptores & !(1 << c) | ((valor != 0) as u32) << c;
+            }
+            // Se perdieron avisos: entre ellos pudo ir el del enchufe.
+            (EV_SYN, SYN_DROPPED) => self.mirar_interruptores(),
+            (EV_KEY, KEY_POWER | KEY_VOLUMEUP | KEY_VOLUMEDOWN | KEY_MEDIA | KEY_PLAYPAUSE | KEY_NEXTSONG | KEY_PREVIOUSSONG) => {
+                let c = codigo;
                 if valor != 2 {
                     avisos.push(Aviso::Tecla { codigo: c, pulsada: valor == 1 });
                 }
             }
-            (EV_SYN, 0) => self.cerrar_paquete(avisos),
+            (EV_SYN, SYN_REPORT) => self.cerrar_paquete(avisos),
             _ => {}
         }
     }
@@ -285,6 +334,8 @@ impl Dispositivo {
         Dispositivo {
             archivo: File::open("/dev/null").unwrap(),
             nombre: "prueba".into(),
+            enchufe: false,
+            interruptores: 0,
             tactil: true,
             multitactil: true,
             rango_x: (0, max_x),
@@ -298,11 +349,25 @@ impl Dispositivo {
         }
     }
 
+    /// Uno que tiene el enchufe de los audífonos (para las pruebas).
+    #[cfg(test)]
+    pub fn de_prueba_con_enchufe() -> Dispositivo {
+        Dispositivo { enchufe: true, tactil: false, multitactil: false, ..Dispositivo::de_prueba(0, 0) }
+    }
+
     /// Lo mismo, con un interruptor de encendido en el archivo dado (para las pruebas).
     #[cfg(test)]
     pub fn de_prueba_con_interruptor(ruta: &Path) -> Dispositivo {
         Dispositivo { interruptor: Some(ruta.to_path_buf()), ..Dispositivo::de_prueba(1199, 1919) }
     }
+}
+
+/// Los interruptores que quieren decir «hay audífonos puestos».
+const DE_AUDIFONOS: u32 = 1 << SW_HEADPHONE_INSERT | 1 << SW_MICROPHONE_INSERT;
+
+/// ¿Hay audífonos puestos en alguno de los dispositivos? `None` si ninguno tiene enchufe.
+pub fn audifonos_puestos(dispositivos: &[Dispositivo]) -> Option<bool> {
+    dispositivos.iter().filter_map(|d| d.audifonos()).reduce(|a, b| a || b)
 }
 
 /// Lee un interruptor del kernel: «1» encendido, «0» apagado.
@@ -327,7 +392,8 @@ pub fn cuantos_hay() -> usize {
     std::fs::read_dir("/dev/input").map(|d| d.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("event")).count()).unwrap_or(0)
 }
 
-/// Abre todos los dispositivos de entrada que sirven: paneles táctiles y botones.
+/// Abre todos los dispositivos de entrada que sirven: paneles táctiles, botones y el enchufe
+/// de los audífonos.
 pub fn abrir_todos() -> Vec<Dispositivo> {
     let mut lista = Vec::new();
     let Ok(dir) = std::fs::read_dir("/dev/input") else { return lista };
@@ -339,7 +405,7 @@ pub fn abrir_todos() -> Vec<Dispositivo> {
             let mut teclas = [0u8; 32];
             unsafe { libc::ioctl(fd, eviocgbit(EV_KEY, teclas.len()) as _, teclas.as_mut_ptr()) };
             let tiene_tecla = |c: u16| teclas[(c / 8) as usize] & (1 << (c % 8)) != 0;
-            if d.tactil || tiene_tecla(KEY_POWER) || tiene_tecla(KEY_VOLUMEUP) {
+            if d.tactil || d.enchufe || tiene_tecla(KEY_POWER) || tiene_tecla(KEY_VOLUMEUP) {
                 d.en_exclusiva();
                 lista.push(d);
             }

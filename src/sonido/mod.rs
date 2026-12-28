@@ -14,11 +14,15 @@
 //! Un hilo aparte hace lo segundo y lo tercero, para que la música no dependa de lo que esté
 //! haciendo la pantalla. Recibe órdenes (sonar, pausar, saltar) por una cola.
 //!
+//! Con un audífono Bluetooth no hay camino que armar: las muestras van a un tubo del que las saca
+//! el hilo de `bluetooth/`, que las comprime y las manda por radio.
+//!
 //! El firmware que algunos chips de sonido necesitan lo entrega `directo/firmware.rs`.
 
 pub mod alsa;
 pub mod remuestreo;
 
+use crate::bluetooth::Tubo;
 use crate::perfil::Sonido;
 use crate::plataforma::registrar;
 use std::path::Path;
@@ -38,24 +42,78 @@ pub fn aplicar(mezclador: &alsa::Mezclador, ajustes: &[(String, String)]) -> Vec
     ajustes.iter().filter_map(|(nombre, valor)| mezclador.fijar(nombre, valor).err().map(|e| e.to_string())).collect()
 }
 
-/// Los ajustes iniciales del equipo se ponen una vez por arranque: ponerlos de nuevo desharía
-/// lo que se haya armado después (el micrófono, por ejemplo).
-static INICIAL_PUESTO: AtomicBool = AtomicBool::new(false);
+pub use crate::plataforma::Destino;
+
+impl Destino {
+    /// Los controles que arman su camino, según el perfil del equipo.
+    pub fn ruta(self, config: &Sonido) -> &[(String, String)] {
+        match self {
+            Destino::Parlante => &config.parlante,
+            Destino::Audifonos => &config.audifonos,
+            // No pasa por la tarjeta de sonido: el parlante y los audífonos quedan en silencio.
+            Destino::Bluetooth => &[],
+        }
+    }
+}
+
+/// Qué camino está armado en el mezclador y cuál se quiere. Hay uno solo para todo el sistema,
+/// porque el mezclador es uno solo.
+struct Camino {
+    /// `None` = en este arranque todavía no se arma ninguno.
+    armado: Option<Destino>,
+    pedido: Destino,
+}
+
+static CAMINO: Mutex<Camino> = Mutex::new(Camino { armado: None, pedido: Destino::Parlante });
+
+fn camino() -> std::sync::MutexGuard<'static, Camino> {
+    CAMINO.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// ¿Ya se armó el camino del sonido en este arranque?
 pub fn camino_armado() -> bool {
-    INICIAL_PUESTO.load(Ordering::Relaxed)
+    camino().armado.is_some()
 }
 
-/// Deja el mezclador listo para sonar por el parlante: los ajustes iniciales del equipo (la
-/// primera vez, o si se piden `de_nuevo`) y la ruta del parlante. Devuelve lo que no se pudo fijar.
-pub fn preparar_parlante(config: &Sonido, de_nuevo: bool) -> std::io::Result<Vec<String>> {
-    let mezclador = alsa::Mezclador::abrir(config.tarjeta)?;
-    let mut fallas = Vec::new();
-    if !INICIAL_PUESTO.swap(true, Ordering::Relaxed) || de_nuevo {
-        fallas.extend(aplicar(&mezclador, &config.inicial));
+/// Por dónde debe salir el sonido de aquí en adelante.
+pub fn destino() -> Destino {
+    camino().pedido
+}
+
+/// Anota por dónde debe salir el sonido. No toca el mezclador: eso lo hace `preparar`, cuando
+/// nadie esté escribiendo a la salida.
+pub fn elegir_destino(destino: Destino) {
+    camino().pedido = destino;
+}
+
+/// Los controles que hay que fijar, en orden, para que el sonido salga por `hacia`.
+///
+/// Los ajustes iniciales van una vez por arranque: ponerlos de nuevo desharía lo que se haya
+/// armado después (el micrófono, por ejemplo). Para cambiar de camino, primero se deshace el
+/// anterior (cada control que tocó vuelve a su valor inicial) y después se arma el nuevo: así
+/// el parlante se calla cuando el sonido pasa a los audífonos.
+pub fn pasos(config: &Sonido, desde: Option<Destino>, hacia: Destino) -> Vec<(String, String)> {
+    let mut pasos = Vec::new();
+    match desde {
+        None => pasos.extend(config.inicial.iter().cloned()),
+        Some(d) if d != hacia => {
+            let anterior = d.ruta(config);
+            pasos.extend(config.inicial.iter().filter(|(nombre, _)| anterior.iter().any(|(n, _)| n == nombre)).cloned());
+        }
+        Some(_) => {}
     }
-    fallas.extend(aplicar(&mezclador, &config.parlante));
+    pasos.extend(hacia.ruta(config).iter().cloned());
+    pasos
+}
+
+/// Deja el mezclador listo para sonar por el destino elegido. Con `de_nuevo` parte de cero, con
+/// los ajustes iniciales. Devuelve lo que no se pudo fijar.
+pub fn preparar(config: &Sonido, de_nuevo: bool) -> std::io::Result<Vec<String>> {
+    let mut camino = camino();
+    let mezclador = alsa::Mezclador::abrir(config.tarjeta)?;
+    let desde = camino.armado.filter(|_| !de_nuevo);
+    let fallas = aplicar(&mezclador, &pasos(config, desde, camino.pedido));
+    camino.armado = Some(camino.pedido);
     Ok(fallas)
 }
 
@@ -156,6 +214,8 @@ enum Orden {
     Seguir,
     Saltar(f64),
     Volumen(f32),
+    /// Cambió por dónde debe salir el sonido (se enchufaron los audífonos, o se sacaron).
+    Destino,
     Limpiar,
 }
 
@@ -165,6 +225,8 @@ struct Estado {
     posicion_ms: AtomicU64,
     /// No hay nada sonando ni por sonar.
     vacia: AtomicBool,
+    /// El audífono Bluetooth se fue o dejó de recibir: la canción espera donde iba.
+    perdida: AtomicBool,
     falla: Mutex<Option<String>>,
 }
 
@@ -175,27 +237,40 @@ pub struct Motor {
 }
 
 impl Motor {
-    /// Arma el camino al parlante y echa a andar el hilo de sonido.
-    pub fn abrir(config: &Sonido) -> Result<Motor, String> {
-        let fallas = preparar_parlante(config, false).map_err(|e| format!("no se pudo abrir el mezclador: {e}"))?;
+    /// Arma el camino al destino elegido y echa a andar el hilo de sonido. Sin configuración de la
+    /// tarjeta de sonido, solo sirve para un audífono Bluetooth.
+    pub fn abrir(config: Option<&Sonido>) -> Result<Motor, String> {
+        // Con el sonido saliendo por Bluetooth, lo que falle de la tarjeta no importa todavía.
+        let por_bluetooth = destino() == Destino::Bluetooth;
+        match config.map(Motor::revisar) {
+            None if !por_bluetooth => return Err("este equipo no tiene configurada una salida de sonido".into()),
+            Some(Err(e)) if !por_bluetooth => return Err(e),
+            Some(Err(e)) => registrar(&format!("sonido: {e}")),
+            _ => {}
+        }
+        let (ordenes, cola) = channel();
+        let estado = Arc::new(Estado::default());
+        estado.vacia.store(true, Ordering::Relaxed);
+        let (compartido, config) = (estado.clone(), config.cloned());
+        std::thread::Builder::new().name("sonido".into()).spawn(move || tocar(cola, compartido, config)).map_err(|e| e.to_string())?;
+        Ok(Motor { ordenes, estado })
+    }
+
+    fn revisar(config: &Sonido) -> Result<(), String> {
+        let fallas = preparar(config, false).map_err(|e| format!("no se pudo abrir el mezclador: {e}"))?;
         for f in &fallas {
             registrar(&format!("sonido: {f}"));
         }
         if !Path::new(&format!("/dev/snd/pcmC{}D{}p", config.tarjeta, config.salida)).exists() {
             return Err(format!("no existe la salida {} de la tarjeta {}", config.salida, config.tarjeta));
         }
-        let (ordenes, cola) = channel();
-        let estado = Arc::new(Estado::default());
-        estado.vacia.store(true, Ordering::Relaxed);
-        let (tarjeta, salida, compartido) = (config.tarjeta, config.salida, estado.clone());
-        let frecuencias = if config.frecuencias.is_empty() { vec![48000] } else { config.frecuencias.clone() };
-        std::thread::Builder::new().name("sonido".into()).spawn(move || tocar(cola, compartido, tarjeta, salida, frecuencias)).map_err(|e| e.to_string())?;
-        registrar(&format!("sonido: listo (tarjeta {tarjeta}, salida {salida}{})", if fallas.is_empty() { String::new() } else { format!("; {} ajustes del mezclador no se pudieron fijar", fallas.len()) }));
-        Ok(Motor { ordenes, estado })
+        registrar(&format!("sonido: listo (tarjeta {}, salida {}{})", config.tarjeta, config.salida, if fallas.is_empty() { String::new() } else { format!("; {} ajustes del mezclador no se pudieron fijar", fallas.len()) }));
+        Ok(())
     }
 
     /// Deja de sonar lo anterior y empieza esta canción.
     pub fn sonar(&self, fuente: Fuente, volumen: f32) {
+        self.estado.perdida.store(false, Ordering::Relaxed);
         self.estado.vacia.store(false, Ordering::Relaxed);
         self.estado.posicion_ms.store(0, Ordering::Relaxed);
         let _ = self.ordenes.send(Orden::Sonar(Box::new(fuente), volumen));
@@ -204,6 +279,7 @@ impl Motor {
         let _ = self.ordenes.send(Orden::Pausar);
     }
     pub fn seguir(&self) {
+        self.estado.perdida.store(false, Ordering::Relaxed);
         let _ = self.ordenes.send(Orden::Seguir);
     }
     pub fn saltar(&self, segundos: f64) {
@@ -213,6 +289,11 @@ impl Motor {
     pub fn volumen(&self, volumen: f32) {
         let _ = self.ordenes.send(Orden::Volumen(volumen));
     }
+    /// Lleva el sonido al destino elegido (`elegir_destino`). Lo hace el hilo de sonido, que es
+    /// quien sabe cuándo la salida está cerrada: la canción sigue donde iba.
+    pub fn cambiar_de_destino(&self) {
+        let _ = self.ordenes.send(Orden::Destino);
+    }
     pub fn limpiar(&self) {
         self.estado.vacia.store(true, Ordering::Relaxed);
         let _ = self.ordenes.send(Orden::Limpiar);
@@ -220,6 +301,10 @@ impl Motor {
     /// ¿Terminó la canción (o no hay ninguna)?
     pub fn vacia(&self) -> bool {
         self.estado.vacia.load(Ordering::Relaxed)
+    }
+    /// ¿Se perdió el audífono Bluetooth a mitad de canción? Preguntarlo lo borra.
+    pub fn perdida(&self) -> bool {
+        self.estado.perdida.swap(false, Ordering::Relaxed)
     }
     /// Segundos de la canción que ya sonaron.
     pub fn posicion(&self) -> f64 {
@@ -241,16 +326,76 @@ pub fn frecuencia_de_salida(de_la_cancion: u32, aceptadas: &[u32]) -> u32 {
     }
 }
 
+/// La salida abierta: la de la tarjeta de sonido o el tubo hacia un audífono Bluetooth.
+enum Salida {
+    Tarjeta(alsa::Salida),
+    Bluetooth(Arc<Tubo>, u32),
+}
+
+impl Salida {
+    /// Abre la del destino elegido, para una canción grabada a `frecuencia`.
+    fn abrir(config: Option<&Sonido>, frecuencia: u32) -> Result<Salida, String> {
+        if destino() == Destino::Bluetooth {
+            let tubo = crate::bluetooth::tubo().clone();
+            let a = tubo.frecuencia().ok_or("el audífono Bluetooth se desconectó")?;
+            return Ok(Salida::Bluetooth(tubo, a));
+        }
+        let c = config.ok_or("este equipo no tiene configurada una salida de sonido")?;
+        alsa::Salida::abrir(c.tarjeta, c.salida, frecuencia_de_salida(frecuencia, &c.frecuencias), 2).map(Salida::Tarjeta).map_err(|e| format!("no se pudo abrir la salida: {e}"))
+    }
+    /// ¿Sirve también, sin abrirla de nuevo, para una canción grabada a `frecuencia`?
+    fn sirve(&self, config: Option<&Sonido>, frecuencia: u32) -> bool {
+        match (self, config) {
+            (Salida::Tarjeta(p), Some(c)) => p.frecuencia == frecuencia_de_salida(frecuencia, &c.frecuencias),
+            (Salida::Tarjeta(_), None) => false,
+            (Salida::Bluetooth(t, a), _) => t.frecuencia() == Some(*a),
+        }
+    }
+    fn frecuencia(&self) -> u32 {
+        match self {
+            Salida::Tarjeta(p) => p.frecuencia,
+            Salida::Bluetooth(_, a) => *a,
+        }
+    }
+    fn escribir(&mut self, muestras: &[i16]) -> Result<(), String> {
+        match self {
+            Salida::Tarjeta(p) => p.escribir(muestras).map_err(|e| e.to_string()),
+            Salida::Bluetooth(t, _) => t.escribir(muestras),
+        }
+    }
+    /// Cuadros entregados que todavía no suenan.
+    fn atraso(&self) -> u64 {
+        match self {
+            Salida::Tarjeta(p) => p.atraso() as u64,
+            Salida::Bluetooth(t, _) => t.quedan() as u64,
+        }
+    }
+    fn botar(&mut self) {
+        match self {
+            Salida::Tarjeta(p) => p.botar(),
+            Salida::Bluetooth(t, _) => t.botar(),
+        }
+    }
+    fn vaciar(&mut self) {
+        match self {
+            Salida::Tarjeta(p) => p.vaciar(),
+            Salida::Bluetooth(t, _) => t.vaciar(),
+        }
+    }
+}
+
 /// El hilo de sonido: decodifica la canción en curso y la va escribiendo a la salida.
-fn tocar(cola: Receiver<Orden>, estado: Arc<Estado>, tarjeta: u32, salida: u32, frecuencias: Vec<u32>) {
+fn tocar(cola: Receiver<Orden>, estado: Arc<Estado>, config: Option<Sonido>) {
     // La música no debe entrecortarse porque la pantalla esté ocupada dibujando: este hilo
     // pasa adelante de los demás. (Si el sistema no lo permite, sigue como uno más.)
     unsafe { libc::setpriority(libc::PRIO_PROCESS as _, 0, -10) };
     let mut fuente: Option<Box<Fuente>> = None;
-    let mut pcm: Option<alsa::Salida> = None;
-    // El conversor de frecuencia, cuando la canción viene a una que la salida no acepta.
-    let mut conversor: Option<remuestreo::Remuestreador> = None;
-    let (mut pausado, mut volumen) = (false, 1.0f32);
+    let mut pcm: Option<Salida> = None;
+    // El conversor de frecuencia, cuando la canción viene a una que la salida no acepta. Se decide
+    // con la salida ya abierta; `None` = hay que decidirlo de nuevo.
+    let mut conversor: Option<Option<remuestreo::Remuestreador>> = None;
+    // `perdida`: no hay por dónde seguir hasta que cambie la salida o la persona insista.
+    let (mut pausado, mut perdida, mut volumen) = (false, false, 1.0f32);
     // Cuadros (una muestra por canal) de la canción ya entregados desde el último punto conocido.
     let (mut base_ms, mut cuadros) = (0u64, 0u64);
     let (mut muestras, mut convertidas): (Vec<i16>, Vec<i16>) = (Vec::new(), Vec::new());
@@ -261,10 +406,14 @@ fn tocar(cola: Receiver<Orden>, estado: Arc<Estado>, tarjeta: u32, salida: u32, 
         }
         estado.vacia.store(true, Ordering::Relaxed);
     };
+    let perder = |estado: &Estado, texto: String| {
+        registrar(&format!("sonido: {texto}"));
+        estado.perdida.store(true, Ordering::Relaxed);
+    };
     loop {
         // Con una canción sonando, las órdenes se miran entre tramo y tramo; sin nada que
         // tocar, se espera la próxima.
-        let orden = if fuente.is_some() && !pausado {
+        let orden = if fuente.is_some() && !pausado && !perdida {
             cola.try_recv().ok()
         } else {
             match cola.recv() {
@@ -278,13 +427,10 @@ fn tocar(cola: Receiver<Orden>, estado: Arc<Estado>, tarjeta: u32, salida: u32, 
                     p.botar();
                 }
                 // Si la canción nueva se toca a otra frecuencia, la salida se abre de nuevo.
-                let a = frecuencia_de_salida(nueva.frecuencia, &frecuencias);
-                if pcm.as_ref().is_some_and(|p| p.frecuencia != a) {
-                    pcm = None;
-                }
-                conversor = (a != nueva.frecuencia).then(|| remuestreo::Remuestreador::nuevo(nueva.frecuencia, a));
+                pcm = pcm.filter(|p| p.sirve(config.as_ref(), nueva.frecuencia));
+                conversor = None;
                 fuente = Some(nueva);
-                (pausado, volumen, base_ms, cuadros) = (false, v, 0, 0);
+                (pausado, perdida, volumen, base_ms, cuadros) = (false, false, v, 0, 0);
                 continue;
             }
             Some(Orden::Pausar) => {
@@ -295,7 +441,7 @@ fn tocar(cola: Receiver<Orden>, estado: Arc<Estado>, tarjeta: u32, salida: u32, 
                 continue;
             }
             Some(Orden::Seguir) => {
-                pausado = false;
+                (pausado, perdida) = (false, false);
                 continue;
             }
             Some(Orden::Saltar(segundos)) => {
@@ -307,14 +453,27 @@ fn tocar(cola: Receiver<Orden>, estado: Arc<Estado>, tarjeta: u32, salida: u32, 
                         p.botar();
                     }
                     // El conversor parte de cero: lo que tenía a medias era de otro momento.
-                    if conversor.is_some() {
-                        conversor = Some(remuestreo::Remuestreador::nuevo(f.frecuencia, frecuencia_de_salida(f.frecuencia, &frecuencias)));
-                    }
+                    conversor = None;
                 }
                 continue;
             }
             Some(Orden::Volumen(v)) => {
                 volumen = v;
+                continue;
+            }
+            Some(Orden::Destino) => {
+                // Primero se suelta la salida y recién entonces se cambia el camino: así el
+                // amplificador que se deja y el que se toma parten y terminan en silencio. La
+                // salida se abre de nuevo sola con el tramo siguiente.
+                if let Some(mut p) = pcm.take() {
+                    p.botar();
+                }
+                perdida = false;
+                match config.as_ref().map(|c| preparar(c, false)) {
+                    Some(Ok(fallas)) => fallas.iter().for_each(|f| registrar(&format!("sonido: {f}"))),
+                    Some(Err(e)) => registrar(&format!("sonido: no se pudo cambiar el camino: {e}")),
+                    None => {}
+                }
                 continue;
             }
             Some(Orden::Limpiar) => {
@@ -331,15 +490,23 @@ fn tocar(cola: Receiver<Orden>, estado: Arc<Estado>, tarjeta: u32, salida: u32, 
         match f.siguiente(&mut muestras) {
             Ok(true) => {
                 if pcm.is_none() {
-                    match alsa::Salida::abrir(tarjeta, salida, frecuencia_de_salida(f.frecuencia, &frecuencias), 2) {
-                        Ok(p) => pcm = Some(p),
+                    match Salida::abrir(config.as_ref(), f.frecuencia) {
+                        Ok(p) => (pcm, conversor) = (Some(p), None),
+                        // Un audífono Bluetooth se va y vuelve: la canción lo espera.
+                        Err(e) if destino() == Destino::Bluetooth => {
+                            perder(&estado, e);
+                            perdida = true;
+                            continue;
+                        }
                         Err(e) => {
-                            fallar(&estado, format!("no se pudo abrir la salida: {e}"));
+                            fallar(&estado, e);
                             fuente = None;
                             continue;
                         }
                     }
                 }
+                let p = pcm.as_mut().expect("salida abierta");
+                let conversor = conversor.get_or_insert_with(|| (p.frecuencia() != f.frecuencia).then(|| remuestreo::Remuestreador::nuevo(f.frecuencia, p.frecuencia())));
                 cuadros += (muestras.len() / 2) as u64;
                 let para_la_salida = match conversor.as_mut() {
                     Some(c) => {
@@ -350,16 +517,21 @@ fn tocar(cola: Receiver<Orden>, estado: Arc<Estado>, tarjeta: u32, salida: u32, 
                     None => &mut muestras,
                 };
                 con_volumen(para_la_salida, volumen);
-                let p = pcm.as_mut().expect("salida abierta");
                 if let Err(e) = p.escribir(para_la_salida) {
-                    fallar(&estado, format!("la salida dejó de recibir sonido: {e}"));
-                    fuente = None;
+                    if matches!(p, Salida::Bluetooth(..)) {
+                        p.botar();
+                        perder(&estado, e);
+                        perdida = true;
+                    } else {
+                        fallar(&estado, format!("la salida dejó de recibir sonido: {e}"));
+                        fuente = None;
+                    }
                     pcm = None;
                     continue;
                 }
                 // Lo que ya sonó: lo entregado menos lo que la salida todavía tiene en cola.
                 let entregado_ms = cuadros * 1000 / f.frecuencia.max(1) as u64;
-                let en_cola_ms = p.atraso() as u64 * 1000 / p.frecuencia.max(1) as u64;
+                let en_cola_ms = p.atraso() * 1000 / p.frecuencia().max(1) as u64;
                 estado.posicion_ms.store(base_ms + entregado_ms.saturating_sub(en_cola_ms), Ordering::Relaxed);
             }
             Ok(false) => {

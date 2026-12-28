@@ -130,7 +130,20 @@
       ["ABOX SPUS OUT0", "SIFS1"],
       ["ABOX SIFS1", "SPUS OUT0"],
       ["ABOX UAIF SPK3", "SIFS1"]
+    ],
+    "audifonos": [
+      ["ABOX SPUS OUT0", "SIFS0"],
+      ["ABOX UAIF SPK0", "SIFS0"],
+      ["DAC Gain", "139"],
+      ["Headphone Volume", "0"],
+      ["HP Analog Volume AVCBypass", "59"],
+      ["AVC Bypass Mode", "3"],
+      ["HP HP On", "1"]
     ]
+  },
+  "bluetooth": {
+    "dispositivo": "/dev/scsc_h4_0",
+    "firmware": { "particion": "vendor", "carpetas": ["etc/wifi"] }
   },
   "android": { "abi": "armeabi-v7a" },
   "arranque": {

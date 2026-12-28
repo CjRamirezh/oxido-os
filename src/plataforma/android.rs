@@ -82,8 +82,9 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
             os.equipo = super::Equipo::con_puente(Box::new(PuenteAndroid { app: app_puente }));
             // `setprop debug.oxido.abrir <app>` abre una app al empezar (para pruebas desde el PC).
             if let Some(id) = propiedad("debug.oxido.abrir").as_deref().and_then(crate::AppId::from_name) {
-                os.phase = Phase::Desktop;
-                os.open_app(id);
+                if os.entrar() {
+                    os.open_app(id);
+                }
             }
             Ok(Box::new(os))
         }),

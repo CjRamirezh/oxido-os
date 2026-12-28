@@ -30,7 +30,10 @@ pub struct Estado {
     /// Archivos y carpetas de la app Archivos: ruta → contenido (`None` = carpeta).
     pub archivos: Vec<(String, Option<String>)>,
     pub teclado_en_pantalla: bool,
+    /// El de los parlantes, aunque al guardar haya audífonos puestos.
     pub volumen: f32,
+    pub volumen_audifonos: f32,
+    pub volumen_bluetooth: f32,
     /// A quién se le abre el puerto de diagnóstico por USB.
     pub puerto_usb: crate::plataforma::PermisoUsb,
     /// A quién se le muestran los documentos por USB.
@@ -51,6 +54,8 @@ pub struct Ajustes {
     pub brillo: f32,
     pub fondo: usize,
     pub tamano_iconos: f32,
+    /// Minutos sin uso para apagar la pantalla (0 = nunca).
+    pub apagar_tras: u32,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
@@ -81,6 +86,7 @@ impl Default for Ajustes {
             brillo: 0.85,
             fondo: 0,
             tamano_iconos: 76.0,
+            apagar_tras: 5,
         }
     }
 }
@@ -100,6 +106,8 @@ impl Default for Estado {
             archivos: Vec::new(),
             teclado_en_pantalla: true,
             volumen: 0.8,
+            volumen_audifonos: crate::music::VOLUMEN_DE_AUDIFONOS,
+            volumen_bluetooth: crate::music::VOLUMEN_DE_BLUETOOTH,
             puerto_usb: Default::default(),
             archivos_usb: Default::default(),
         }
@@ -123,6 +131,7 @@ impl OsApp {
     /// Una copia de todo lo que vale la pena recordar.
     pub fn estado(&self) -> Estado {
         let s = &self.settings;
+        let [volumen, volumen_audifonos, volumen_bluetooth] = self.music.volumenes();
         Estado {
             version: VERSION,
             ajustes: Ajustes {
@@ -134,6 +143,7 @@ impl OsApp {
                 no_molestar: s.dnd,
                 rotacion: s.autorotate,
                 ahorro: s.saver,
+                apagar_tras: s.apagar_tras,
                 brillo: s.brightness,
                 fondo: s.wallpaper,
                 tamano_iconos: s.icon_size,
@@ -152,7 +162,9 @@ impl OsApp {
             ancho_dibujo: self.paint.width,
             archivos: self.fs.nodes.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
             teclado_en_pantalla: self.kb.enabled,
-            volumen: self.music.volume,
+            volumen,
+            volumen_audifonos,
+            volumen_bluetooth,
             puerto_usb: self.puerto.permiso,
             archivos_usb: self.archivos_usb.permiso,
         }
@@ -170,6 +182,7 @@ impl OsApp {
             dnd: a.no_molestar,
             autorotate: a.rotacion,
             saver: a.ahorro,
+            apagar_tras: if crate::APAGAR_TRAS.contains(&a.apagar_tras) { a.apagar_tras } else { 5 },
             brightness: if a.brillo.is_finite() { a.brillo.clamp(0.15, 1.0) } else { 0.85 },
             wallpaper: a.fondo % crate::WALLPAPERS.len(),
             icon_size: if a.tamano_iconos.is_finite() { a.tamano_iconos.clamp(56.0, 110.0) } else { 76.0 },
@@ -211,9 +224,7 @@ impl OsApp {
         self.kb.enabled = e.teclado_en_pantalla;
         self.puerto.permiso = e.puerto_usb;
         self.archivos_usb.permiso = e.archivos_usb;
-        if e.volumen.is_finite() {
-            self.music.volume = e.volumen.clamp(0.0, 1.0);
-        }
+        self.music.recordar_volumenes([e.volumen, e.volumen_audifonos, e.volumen_bluetooth]);
     }
 
     /// Lee `estado.json`, si existe y se entiende. Un archivo dañado no impide arrancar.
@@ -274,7 +285,7 @@ impl OsApp {
 /// Escribe `datos` en `temporal`, espera a que estén de verdad en el disco y recién entonces
 /// lo deja con el nombre `destino`. Sin esa espera, un corte de energía justo después de
 /// guardar dejaba el archivo vacío (visto en el emulador al «desenchufarlo»).
-fn escribir_seguro(temporal: &Path, destino: &Path, datos: &[u8]) -> std::io::Result<()> {
+pub(crate) fn escribir_seguro(temporal: &Path, destino: &Path, datos: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let mut f = std::fs::File::create(temporal)?;
     f.write_all(datos)?;

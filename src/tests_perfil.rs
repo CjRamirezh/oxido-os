@@ -43,6 +43,8 @@ fn un_perfil_mal_escrito_se_rechaza() {
     assert!(Perfil::desde_json(&bueno.replace("\"decon\"", "\"mágico\"")).is_err());
     assert!(Perfil::desde_json(&bueno.replace("\"id\": \"sm-t510\"", "\"id\": \"sm t510\"")).is_err());
     assert!(Perfil::desde_json(&bueno.replace("\"densidad\": 1.5", "\"densidad\": 9")).is_err());
+    // El firmware del sonido y el del Bluetooth salen de una sola partición, que se monta una vez.
+    assert!(Perfil::desde_json(&bueno.replace("\"vendor\", \"carpetas\": [\"etc/wifi\"]", "\"otra\", \"carpetas\": [\"etc/wifi\"]")).is_err());
     // Los cuatro caminos de pantalla sí se aceptan.
     let caminos = [("auto", CaminoDePantalla::Auto), ("kms", CaminoDePantalla::Kms), ("framebuffer", CaminoDePantalla::Framebuffer), ("decon", CaminoDePantalla::Decon)];
     assert_eq!(caminos.map(|(nombre, _)| nombre), CaminoDePantalla::NOMBRES);

@@ -54,6 +54,9 @@ pub struct Perfil {
     /// Cómo se saca sonido sin Android. Sin esto, el equipo no suena.
     #[serde(default)]
     pub sonido: Option<Sonido>,
+    /// El chip de Bluetooth, sin Android. Sin esto, el equipo no ofrece Bluetooth.
+    #[serde(default)]
+    pub bluetooth: Option<ChipBluetooth>,
     #[serde(default)]
     pub android: Android,
     /// Solo si se arma una imagen de arranque para este equipo.
@@ -196,6 +199,11 @@ pub struct Sonido {
     /// Los que arman el camino al parlante.
     #[serde(default)]
     pub parlante: Vec<(String, String)>,
+    /// Los que arman el camino a los audífonos. Sin ellos, enchufarlos no cambia nada: el
+    /// sonido sigue por el parlante. Al pasar de un camino a otro, lo que tocó el anterior
+    /// vuelve primero a su valor de `inicial`: cada lista dice solo lo suyo.
+    #[serde(default)]
+    pub audifonos: Vec<(String, String)>,
     /// Número de la entrada por la que se graba (el micrófono), si se sabe.
     #[serde(default)]
     pub entrada: Option<u32>,
@@ -206,6 +214,18 @@ pub struct Sonido {
 
 fn frecuencias_corrientes() -> Vec<u32> {
     vec![48000]
+}
+
+/// Cómo se llega al chip de Bluetooth cuando no hay Android.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChipBluetooth {
+    /// El dispositivo del kernel por el que se habla con el chip (HCI sobre H4).
+    pub dispositivo: String,
+    /// De dónde lee el controlador el firmware del chip, si lo busca él mismo en `/vendor`. La
+    /// partición tiene que ser la misma que la del sonido, si el sonido también usa una.
+    #[serde(default)]
+    pub firmware: Option<Firmware>,
 }
 
 /// Dónde dejó el fabricante el firmware de sus chips: en qué partición y en qué carpetas.
@@ -286,6 +306,12 @@ impl Perfil {
         let p: Perfil = serde_json::from_str(texto).map_err(|e| e.to_string())?;
         if p.id.is_empty() || p.id.contains(char::is_whitespace) {
             return Err("el id debe ser un nombre corto sin espacios".into());
+        }
+        // El firmware se monta una vez: los dos chips tienen que sacarlo de la misma partición.
+        if let (Some(a), Some(b)) = (p.sonido.as_ref().and_then(|s| s.firmware.as_ref()), p.bluetooth.as_ref().and_then(|b| b.firmware.as_ref())) {
+            if a.particion != b.particion {
+                return Err(format!("sonido.firmware y bluetooth.firmware deben usar la misma partición (dicen «{}» y «{}»)", a.particion, b.particion));
+            }
         }
         if !CaminoDePantalla::NOMBRES.contains(&p.sin_android.pantalla.as_str()) {
             return Err(format!("sin_android.pantalla debe ser {} (dice «{}»)", CaminoDePantalla::NOMBRES.join(", "), p.sin_android.pantalla));

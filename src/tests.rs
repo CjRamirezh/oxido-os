@@ -573,6 +573,7 @@ include!("tests_pdf.rs");
 
 // Pruebas de la app Música.
 include!("tests_music.rs");
+include!("tests_bloqueo.rs");
 
 
 // ---------- equipo real (batería, memoria, brillo) ----------
@@ -846,7 +847,7 @@ fn con_android_las_conexiones_son_las_reales() {
 }
 
 /// Un equipo sin Android (como el modo directo): mide el procesador y no maneja conexiones.
-struct KernelDePrueba;
+pub(crate) struct KernelDePrueba;
 
 impl plataforma::Puente for KernelDePrueba {
     fn nombre(&self) -> &'static str {
@@ -893,8 +894,17 @@ fn sin_android_el_monitor_muestra_lo_que_mide_el_kernel() {
     tap(&mut h, "Inicio");
     tap(&mut h, "Panel rápido");
     tap(&mut h, "Wi-Fi");
-    assert!(h.state().toast.as_ref().is_some_and(|t| t.0.contains("todavía no maneja las conexiones")));
+    assert!(h.state().toast.as_ref().is_some_and(|t| t.0.contains("todavía no maneja las redes")));
     assert!(h.state().settings.wifi);
+    // El Bluetooth tampoco, si el perfil no dice cómo; si lo dice, es un interruptor de verdad.
+    let antes = h.state().settings.bluetooth;
+    tap(&mut h, "Bluetooth");
+    assert!(h.state().toast.as_ref().is_some_and(|t| t.0.contains("no sabe manejar el Bluetooth")));
+    assert_eq!(h.state().settings.bluetooth, antes);
+    h.state_mut().bluetooth.disponible = true;
+    h.run_steps(2);
+    tap(&mut h, "Bluetooth");
+    assert_eq!(h.state().settings.bluetooth, !antes);
 }
 
 #[test]
@@ -1000,6 +1010,90 @@ fn ajustes_deja_elegir_a_quien_se_le_muestran_los_documentos() {
     let mut otra = fresh_app();
     otra.aplicar_estado(guardado);
     assert_eq!(otra.archivos_usb.permiso, PermisoUsb::Preguntar);
+}
+
+// ---------- Bluetooth ----------
+
+fn orejas(enlace: bluetooth::Enlace, guardado: bool) -> bluetooth::Aparato {
+    bluetooth::Aparato { direccion: "AB:CD:EF:12:34:56".parse().unwrap(), nombre: "Orejas".into(), clase: 0x240404, guardado, enlace, aviso: None }
+}
+
+#[test]
+fn ajustes_maneja_el_bluetooth() {
+    use bluetooth::{Encendido, Enlace, Pedido, Vista};
+    let mut app = fresh_app();
+    app.phase = Phase::Desktop;
+    app.equipo = plataforma::Equipo::con_puente(Box::new(KernelDePrueba));
+    app.settings.bluetooth = true;
+    let mut h = tablet_with(app, PORTRAIT);
+    h.run_steps(3);
+    tap(&mut h, "Ajustes");
+    h.run_steps(3);
+    assert!(h.query_by_label("Buscar aparatos").is_none(), "sin un chip que manejar, no se ofrece");
+    h.state_mut().bluetooth.disponible = true;
+    h.run_steps(2);
+    let _ = h.get_by_label("Encendiendo…");
+    h.state_mut().bluetooth.vista = Vista { encendido: Encendido::Listo, ..Default::default() };
+    h.run_steps(2);
+    let d = orejas(Enlace::Suelto, false).direccion;
+    // Cada botón pide lo suyo, y nada más.
+    tap(&mut h, "Buscar aparatos");
+    assert_eq!(std::mem::take(&mut h.state_mut().bluetooth.pedidos), [Pedido::Buscar]);
+    for (enlace, guardado, estado, boton, pedido) in [
+        (Enlace::Suelto, false, "Audífonos · cerca", "Conectar", Pedido::Conectar(d)),
+        (Enlace::Conectando, false, "Audífonos · conectando…", "Cancelar", Pedido::Desconectar(d)),
+        (Enlace::Sonido, true, "Audífonos · conectado: el sonido sale por aquí", "Desconectar", Pedido::Desconectar(d)),
+        (Enlace::Suelto, true, "Audífonos · emparejado", "Olvidar", Pedido::Olvidar(d)),
+    ] {
+        h.state_mut().bluetooth.vista.aparatos = vec![orejas(enlace, guardado)];
+        h.run_steps(2);
+        let _ = h.get_by_label("Orejas");
+        let _ = h.get_by_label(estado);
+        assert_eq!(h.query_by_label("Olvidar").is_some(), guardado, "solo se olvida lo emparejado");
+        tap(&mut h, boton);
+        assert_eq!(std::mem::take(&mut h.state_mut().bluetooth.pedidos), [pedido], "{boton}");
+    }
+    // Una falla se explica en vez de mostrar una lista vacía.
+    h.state_mut().bluetooth.vista = Vista { encendido: Encendido::Falla("el chip no contestó".into()), ..Default::default() };
+    h.run_steps(2);
+    let _ = h.get_by_label("Motivo: el chip no contestó.");
+    tap(&mut h, "Intentar de nuevo");
+    assert_eq!(h.state().bluetooth.pedidos, [Pedido::Encender]);
+    assert!(h.query_by_label("Buscar aparatos").is_none());
+}
+
+#[test]
+fn emparejar_pregunta_por_el_numero() {
+    use bluetooth::{Encendido, Pedido, Pregunta, Vista};
+    let pregunta = |escribirlo| Vista {
+        encendido: Encendido::Listo,
+        pregunta: Some(Pregunta { direccion: "AB:CD:EF:12:34:56".parse().unwrap(), nombre: "Orejas".into(), codigo: 4_321, escribirlo }),
+        ..Default::default()
+    };
+    for (boton, si) in [("Es el mismo", true), ("No es el mismo", false)] {
+        let mut h = tablet(PORTRAIT);
+        h.state_mut().bluetooth.vista = pregunta(false);
+        h.run_steps(3);
+        assert!(h.query_by_label_contains("004 321").is_some(), "con sus ceros adelante");
+        tap(&mut h, boton);
+        assert_eq!(h.state().bluetooth.pedidos, [Pedido::Contestar(si)]);
+        h.run_steps(2);
+        assert!(h.query_by_label_contains("004 321").is_none());
+    }
+    // El que se escribe en el otro aparato no se puede confirmar aquí.
+    let mut h = tablet(PORTRAIT);
+    h.state_mut().bluetooth.vista = pregunta(true);
+    h.run_steps(3);
+    assert!(h.query_by_label("Es el mismo").is_none());
+    tap(&mut h, "Cancelar");
+    assert_eq!(h.state().bluetooth.pedidos, [Pedido::Contestar(false)]);
+    // Con la tablet bloqueada, quien la encuentre no puede emparejar nada.
+    let mut app = fresh_app();
+    app.phase = Phase::Lock;
+    app.bluetooth.vista = pregunta(false);
+    let mut h = tablet_with(app, PORTRAIT);
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("004 321").is_none() && h.query_by_label("Es el mismo").is_none());
 }
 
 #[test]

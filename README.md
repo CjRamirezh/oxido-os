@@ -76,6 +76,16 @@ Comprobado en la tablet real (SM-T510; el 25-12-2026 con LineageOS 21 de 32 bits
   (donde Android nunca corrió): monta `/dev`, `/proc`, `/sys` y su disco de datos (la partición
   `cache`), guarda ahí su estado y deja su registro en `registro.txt`.
 
+- **El PIN de bloqueo y el apagado de la pantalla** (28-12-2026): rechaza el PIN equivocado, acepta
+  el bueno en unos 0,2 segundos, bloqueada cierra el puerto de diagnóstico, y `pin quitar` desde
+  la recuperación lo saca. Bloqueada, la pantalla se apagó sola al minuto.
+- **El Bluetooth, con un parlante de verdad** (28-12-2026, un Harman Kardon Onyx Studio 6): la
+  tablet lo encontró, lo emparejó y lo conectó en unos tres segundos, y al reiniciarse se volvió a
+  conectar sola a los 2,8 segundos de partir. Medido con el micrófono de la tablet, con tonos de
+  prueba de dos y tres segundos: suenan sin cortes y desde el comienzo. Con un disco completo, una
+  persona lo oyó bien, también desde lejos (sin medir la distancia). La tablet lee el volumen del
+  parlante y se lo cambia: bajado al 80 %, el parlante informó 79 % al reconectarse.
+
 Comprobado solo en el emulador (26-12-2026, QEMU con un kernel Linux 7.0):
 
 - **La pantalla por DRM/KMS**, el camino de los kernels actuales, con tres controladores
@@ -84,6 +94,9 @@ Comprobado solo en el emulador (26-12-2026, QEMU con un kernel Linux 7.0):
   `--prueba-pantalla`, comparadas píxel a píxel en la captura), el sistema completo con toques,
   dormir y despertar con el botón de encendido, y apagado limpio. También el reemplazo para
   controladores que no cambian de imagen en el refresco y el de un formato de píxel rechazado.
+- **El Bluetooth completo** (28-12-2026), con un chip y un parlante simulados con una pila ajena
+  ([Bumble](https://github.com/google/bumble)): buscar, emparejar, tocar una canción, los botones
+  del parlante, que se vaya a mitad de un tema y que vuelva solo. Ver «El Bluetooth».
 - En un PC real solo se comprobó la parte que mira —qué salidas y resoluciones hay—, sin tomar
   la pantalla.
 
@@ -92,9 +105,14 @@ No comprobado:
 - **Ningún equipo real ha mostrado imagen por DRM/KMS**: ni un PC arrancando Óxido OS, ni un
   teléfono o tablet con ese tipo de kernel.
 - Sin Android no hay manejo del Wi-Fi (se ve si hay conexión, nada más).
-- Del sonido: los audífonos (hoy todo sale por los parlantes), qué tan fuerte y limpio suena
-  para una persona (se midió con el micrófono de la tablet, que dice que suena y a qué altura,
-  no cómo), y sesiones largas de música.
+- **Los audífonos** (escrito el 28-12-2026): nadie los ha enchufado todavía a la tablet con
+  Óxido OS. Probado solo en el PC: la detección, con los avisos que manda ese controlador; y el
+  cambio de salida a mitad de una canción, contra una tarjeta de sonido real, pero de PC.
+- **Del Bluetooth**: que los botones de volumen de un aparato real muevan el control de la tablet
+  (probado contra un parlante simulado), sus botones de pausa y siguiente, el alcance en metros,
+  cuánta batería gasta y otros modelos: se probó uno solo.
+- Del sonido: qué tan fuerte y limpio suena para una persona (se midió con el micrófono de la
+  tablet, que dice que suena y a qué altura, no cómo), y sesiones largas de música.
 - «Apagar tablet» desde Óxido OS, y que Óxido OS borre la orden de arranque que deja
   `adb reboot recovery` (está hecho y probado en el emulador, no en la tablet).
 - Del puerto de diagnóstico en la tablet: el modo «Preguntar cada vez» (en el emulador sí) y
@@ -336,6 +354,38 @@ En la tablet de referencia quedó así desde el 26-12-2026: `system` con Óxido 
 sin cambios, y Android respaldado en el PC (su sistema; los datos de Android se borraron al
 formatear `userdata`).
 
+## La pantalla de bloqueo y el PIN
+
+Sin PIN, la pantalla de bloqueo solo evita toques por accidente: se abre deslizando. En Ajustes ›
+Seguridad se le pone un **PIN de 4 a 12 números**. Viene sin PIN.
+
+![El teclado del PIN](shots/pin.png)
+
+- **Qué protege**: que quien tome la tablet entre por la pantalla, o por el cable. Bloqueada con
+  PIN, el puerto de diagnóstico solo deja hacer lo mismo que puede hacer con el dedo quien la
+  tiene en la mano: ver la pantalla de bloqueo, tocarla, dormirla, reiniciarla. Leer o escribir
+  archivos, el registro, abrir apps o cambiar el programa del sistema esperan a que la
+  desbloqueen. Mientras alguien escribe el PIN, el puerto no entrega la imagen de la pantalla
+  (se vería qué tecla se toca). Tampoco se puede contestar «¿Dejar pasar a este computador?» sin saber el PIN.
+- **Qué no protege**: los datos no van cifrados. Quien arranque la tablet en su recuperación
+  puede leerlos, y puede quitar el PIN. Y un computador al que ya se le dejó ver los documentos
+  los sigue viendo hasta que se saque el cable.
+- **Los errores cuestan**: tras cinco seguidos hay que esperar 30 segundos, y cada error más
+  alarga la espera, hasta una hora. Cada intento se anota en el disco antes de comprobarlo, y al
+  encender la espera parte de nuevo: apagar la tablet no sirve para saltársela.
+- **Cómo se guarda**: no se guarda el PIN, sino el resultado de una cuenta lenta (Argon2id, con
+  19 MiB de memoria) y una sal al azar, en `bloqueo.json`. Un PIN corto igual se puede adivinar
+  con ese archivo en la mano; lo que defiende la pantalla es la espera. El puerto de diagnóstico
+  no entrega ese archivo ni con la tablet desbloqueada.
+- **Si el archivo se daña**, la tablet no se abre sola: queda bloqueada.
+- **Si se olvida**, se quita desde la recuperación, sin perder nada más:
+  `scripts/sistema.sh pin quitar`.
+
+La pantalla **se apaga sola** a los 5 minutos sin uso, y al apagarse se bloquea. Un momento antes
+baja la luz, y un toque la devuelve. El rato se elige en Ajustes › Pantalla (de 1 a 30 minutos, o
+nunca); en la pantalla de bloqueo es de un minuto como mucho. La música sigue sonando. Las
+órdenes del puerto de diagnóstico cuentan como uso, salvo `estado`.
+
 ## El puerto de diagnóstico: manejar el equipo por USB
 
 Sin Android no hay adb: un equipo corriendo Óxido OS se ve desde el PC igual que uno apagado. El
@@ -376,6 +426,9 @@ equipo, en Ajustes › Conexiones, y tiene tres posiciones:
   pantalla del equipo. No se recuerdan los PC aceptados: pregunta en cada conexión.
 - **Siempre abierto**: para desarrollar.
 
+Con PIN y la tablet bloqueada, ninguna de las tres deja pasar (ver «La pantalla de bloqueo y el
+PIN»): `adb` conecta, pero las órdenes contestan que hay que desbloquearla.
+
 Mientras hay un PC conectado, la barra de estado y la pantalla de bloqueo lo dicen.
 
 Lo que no hace: `adb push` y `adb pull` (para copiar están `llevar` y `traer`), `adb logcat`,
@@ -411,7 +464,8 @@ pegar. No hace falta ningún programa en el computador ni saber de `adb`.
 sistema, ni sus ajustes. Son las mismas que muestra la app Archivos (Tablet › home › usuario) y
 las que usan PDFCraft y Música: lo que llega por el cable aparece ahí, con un aviso en pantalla
 («Llegó «contrato.pdf» a Documentos»), y lo que se guarda ahí se puede sacar. Una canción
-copiada a Música aparece en la app Música.
+copiada a Música aparece en la app Música, también si va dentro de una carpeta: un disco completo
+queda junto y en su orden.
 
 **Es otra puerta, distinta del puerto de diagnóstico, y también viene cerrada.** Se abre en
 Ajustes › Conexiones › Archivos por USB:
@@ -520,6 +574,14 @@ Sin Android no hay servicio de sonido, ni la capa del fabricante, ni sus archivo
    aparte, para que la música no dependa de lo que esté dibujando la pantalla; por eso sigue
    sonando, y pasa sola a la canción siguiente, con la pantalla dormida.
 
+**Los audífonos** (sin comprobar todavía en la tablet). El kernel avisa cuando se enchufan, por
+el mismo camino que los botones (`src/directo/tactil.rs`). Al ponerlos, la canción sigue por
+ellos; al sacarlos se pausa, para que no se ponga a sonar por los parlantes sin que nadie lo
+pida. Tienen su propio volumen, que parte más bajo (40 %), y su tope es el que usaba Android en
+esa tablet. El botón del cable pausa y sigue, también con la pantalla dormida. Para cambiar de
+salida se cierra la que estaba, se deshace su camino en el mezclador y se arma el otro (`pasos`
+en `src/sonido/mod.rs`); en el cambio se pierde menos de una décima de segundo de música.
+
 El volumen es el de la app y los botones de la tablet. La música llega copiándola a la carpeta
 Música desde un computador (ver «Los archivos por USB»).
 
@@ -548,10 +610,48 @@ Así se dio con el camino, además: los ajustes de Android copiados tal cual enc
 amplificadores pero la grabación seguía en silencio; probando controles con `sonido fijar` y
 grabando cada intento apareció el que suena.
 
-Lo que falta: **los audífonos** (hoy todo sale por los parlantes: falta enterarse de cuándo se
-enchufan y armar su camino), el Bluetooth, sonidos del sistema, y una app que use el micrófono.
+Lo que falta: comprobar los audífonos en la tablet, sonidos del sistema, y una app que use el
+micrófono (el de los audífonos tampoco se usa).
 El volumen se baja en las muestras, no en el amplificador. Y que alguien lo escuche: el
 micrófono dice que suena y a qué altura, no qué tan bien.
+
+## El Bluetooth
+
+Audífonos y parlantes, sin Android y sin ayuda del kernel: el de la tablet no trae Bluetooth, solo
+una puerta para hablarle al chip (`/dev/scsc_h4_0`). Todo lo demás —buscar, emparejar, cifrar,
+comprimir la música y mandarla a su ritmo— lo hace Óxido OS, en Rust, en `src/bluetooth/`.
+
+Se maneja en Ajustes › Conexiones, y el interruptor también está en el panel rápido. Con un audífono
+conectado, la música sale por ahí, con su propio volumen; si se desconecta, queda en pausa en vez de
+seguir por el parlante. Los botones del audífono (tocar, pausar, siguiente, anterior, volumen)
+manejan la app Música. El último usado se vuelve a conectar solo.
+
+Por el puerto de diagnóstico: `adb shell bluetooth` dice cómo está, y `bluetooth encender`,
+`apagar`, `buscar`, `conectar`, `desconectar`, `olvidar` y `tono` hacen lo mismo que Ajustes.
+
+**Seguridad.** Viene apagado. Encendido:
+
+- La tablet nunca aparece cuando otros buscan, y solo atiende a los aparatos ya emparejados.
+- Nada se empareja sin que la persona lo haya pedido. Si el otro aparato muestra un número, hay que
+  compararlo; un audífono, que no tiene pantalla, se acepta sin número, como en cualquier teléfono.
+- Sin cifrado no pasa nada, y se rechazan las claves de menos de 7 bytes (el ataque KNOB) y las de
+  prueba.
+- Si un aparato deja de reconocer a la tablet se avisa, en vez de emparejarlo otra vez por su cuenta.
+- Las claves quedan en `bluetooth.json`, que el puerto de diagnóstico no entrega ni deja cambiar.
+- Si el equipo se reinicia justo al encender el chip, la próxima vez no lo enciende solo.
+
+**Lo que no hace.** Teclados y ratones, el micrófono de los audífonos, llamadas, mandar archivos, los
+aparatos que solo hablan Bluetooth de bajo consumo, y códecs que no sean SBC (el que todos entienden).
+
+**El volumen.** Si el aparato lo permite, hay uno solo: sus botones mueven el de la tablet y el de la
+tablet mueve el suyo. Al conectarse manda el del aparato. Si no lo permite, cada uno lleva el suyo.
+
+**El comienzo de las canciones.** Un parlante en reposo tarda en despertar y se traga lo primero que
+le llega: el que se probó perdía entre 0,5 y 0,8 segundos. Por eso, al empezar a sonar se mandan 0,8
+segundos de silencio antes de la música.
+
+**Probarlo sin radio.** `scripts/parlante_virtual.py` simula el chip y un parlante. Con él,
+`PARLANTE=1 PUERTO=1 scripts/emulador.sh correr` arranca el sistema completo con un parlante cerca.
 
 ## El kernel
 
@@ -572,6 +672,7 @@ alcanza. Los árboles del kernel van en repositorios aparte; aquí quedan las re
 ```
 src/lib.rs          el sistema: arranque, bloqueo, escritorio, barras, panel rápido
 src/apps.rs …       las apps (pdfapp.rs, music.rs, store.rs, shell.rs, keyboard.rs, guide.rs)
+src/bloqueo.rs      el PIN: cómo se guarda y cuánto se espera tras un error; pin.rs, su teclado
 src/memoria.rs      lo que el sistema recuerda entre encendidos (estado.json)
 src/perfil.rs       el perfil del equipo: lee equipos/*.json y reconoce en cuál corre
 src/plataforma/     el equipo real: batería, memoria, brillo, apps de Android (por JNI)
@@ -584,9 +685,13 @@ src/directo/        sin Android: pantalla (pantalla.rs elige entre DRM/KMS —km
                     (entregarles su firmware a los chips que lo piden)
 src/sonido/         el sonido sin Android: alsa.rs (mezclador, salidas y entradas, hablándole al
                     kernel), remuestreo.rs (cambiar de frecuencia) y el hilo que decodifica y toca
+src/bluetooth/      el Bluetooth: hci.rs (hablarle al chip), pila.rs (conexiones, emparejar y
+                    cifrar), avdtp.rs (la música), mando.rs (los botones), sdp.rs (la ficha con que
+                    se presenta), sbc.rs (comprimir) y hilo.rs (el hilo que lo atiende)
 android/            el manifiesto y la única clase Java (oculta las barras, responde a Rust)
 equipos/            un archivo por equipo (los leen el programa y los scripts)
 PORTAR.md           la guía para llevarlo a otro equipo
+REFERENCIAS.md      proyectos parecidos, en qué se distinguen, y piezas que pueden servir
 kernel/             la otra mitad: revisar el kernel de un equipo, recetas y parches (GPL-2.0)
 scripts/            compilar, empaquetar, probar en la tablet, emulador e imagen
 con-pdfcraft/       el segundo manifiesto: las mismas fuentes, más PDFCraft

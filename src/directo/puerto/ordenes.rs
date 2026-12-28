@@ -58,17 +58,29 @@ const NOMBRES: &[(&str, &[&str])] = &[
     ("borrar", &["delete"]),
     ("suma", &["checksum"]),
     ("sonido", &["sound"]),
+    ("bluetooth", &[]),
     ("reiniciar", &["reboot", "restart"]),
     ("apagar", &["poweroff", "shutdown"]),
     ("actualizar", &["update"]),
     ("ayuda", &["help"]),
 ];
 
+/// Lo que se le puede pedir al Bluetooth, en español y en inglés.
+const BLUETOOTH: &[(&str, &str)] =
+    &[("estado", "status"), ("encender", "on"), ("apagar", "off"), ("buscar", "search"), ("conectar", "connect"), ("desconectar", "disconnect"), ("olvidar", "forget"), ("tono", "tone")];
+
 /// Deja una orden lista para atenderla: sin las comillas que agrega `adb` y con su nombre en
 /// español, venga en el idioma que venga. Devuelve también en qué idioma se pidió.
 pub fn interpretar(orden: &str) -> (String, Idioma) {
     let limpia = sin_comillas(orden);
     let pedido = verbo(&limpia);
+    // Esta se llama igual en los dos idiomas: lo que dice el idioma es la palabra que sigue.
+    if pedido == "bluetooth" {
+        let que = verbo(resto(&limpia));
+        if let Some((propia, _)) = BLUETOOTH.iter().find(|(_, ingles)| *ingles == que) {
+            return (format!("bluetooth {propia} {}", resto(resto(&limpia))).trim_end().to_string(), Idioma::En);
+        }
+    }
     let Some((propio, _)) = NOMBRES.iter().find(|(_, ingles)| ingles.contains(&pedido)) else {
         return (limpia, Idioma::Es);
     };
@@ -119,10 +131,17 @@ Sound (without Android the system talks to the kernel's sound card itself)
                           how the last test tone went
   sound controls [text]   the mixer controls and their values (those whose name has the text)
   sound set <name> = <value>   set a mixer control
-  sound route             set the controls the device profile lists for the speaker
-  sound tone [seconds] [output]   play a test tone (2 s) through the speaker
+  sound route [speaker|headphones]   set from scratch the controls the device profile lists for
+                          that output (no word: the one in use)
+  sound tone [seconds] [output]   play a test tone (2 s) wherever the route points
   sound listen [seconds] [input]   record from the microphone (3 s) into oido.wav, in the data
                           folder: to check the speaker sounds without being there to hear it
+
+Bluetooth
+  bluetooth status        whether it is on, and the devices paired or found
+  bluetooth on|off|search
+  bluetooth connect|disconnect|forget <address>   (connecting to a new one pairs with it)
+  bluetooth tone [seconds]   play a test tone (2 s) through the connected headphones
 
 The device
   share [closed|ask|always]   who gets to see the files (Documents and Music) over USB, from
@@ -167,10 +186,17 @@ Sonido (sin Android, el sistema le habla él mismo a la tarjeta de sonido del ke
                           salió el último tono de prueba
   sonido controles [texto]   los controles del mezclador y sus valores (los que tengan el texto)
   sonido fijar <nombre> = <valor>   fija un control del mezclador
-  sonido ruta             fija los controles que el perfil del equipo anota para el parlante
-  sonido tono [segundos] [salida]   toca un tono de prueba (2 s) por el parlante
+  sonido ruta [parlante|audifonos]   fija de cero los controles que el perfil del equipo anota
+                          para esa salida (sin palabra: la que está en uso)
+  sonido tono [segundos] [salida]   toca un tono de prueba (2 s) por donde esté puesto el camino
   sonido oir [segundos] [entrada]   graba con el micrófono (3 s) en oido.wav, en la carpeta de
                           datos: para comprobar que el parlante suena sin estar ahí para oírlo
+
+Bluetooth
+  bluetooth               si está encendido, y los aparatos emparejados o hallados
+  bluetooth encender|apagar|buscar
+  bluetooth conectar|desconectar|olvidar <dirección>   (conectar con uno nuevo lo empareja)
+  bluetooth tono [segundos]   toca un tono de prueba (2 s) por el audífono conectado
 
 El equipo
   compartir [cerrado|preguntar|siempre]   a quién se le muestran los archivos (Documentos y
@@ -242,8 +268,27 @@ pub fn lee_entrada(orden: &str) -> bool {
 pub fn es_del_sistema(orden: &str) -> bool {
     matches!(
         verbo(orden),
-        "estado" | "captura" | "tocar" | "deslizar" | "texto" | "intro" | "tecla" | "abrir" | "inicio" | "atras" | "bloquear" | "desbloquear" | "dormir" | "despertar" | "girar" | "compartir"
+        "estado" | "captura" | "tocar" | "deslizar" | "texto" | "intro" | "tecla" | "abrir" | "inicio" | "atras" | "bloquear" | "desbloquear" | "dormir" | "despertar" | "girar" | "compartir" | "bluetooth"
     )
+}
+
+/// Lo que se puede pedir con el equipo bloqueado con PIN: lo mismo que puede hacer quien lo
+/// tiene en la mano (ver la pantalla de bloqueo, tocarla, dormirlo, reiniciarlo) y saber quién
+/// es. Todo lo demás —leer o escribir archivos, el registro, abrir apps, cambiar el programa—
+/// espera a que lo desbloqueen en su pantalla. Es una lista de lo permitido, no de lo
+/// prohibido: una orden nueva parte cerrada.
+pub fn permitida_con_pin(orden: &str) -> bool {
+    matches!(
+        verbo(orden),
+        "" | "ayuda" | "estado" | "captura" | "tocar" | "deslizar" | "texto" | "intro" | "tecla" | "bloquear" | "dormir" | "despertar" | "girar" | "getprop" | "reiniciar" | "apagar"
+    )
+}
+
+pub fn bloqueada_con_pin(idioma: Idioma) -> Respuesta {
+    Respuesta::mal(idioma.t(
+        "el equipo está bloqueado con PIN: hay que desbloquearlo en su pantalla\n",
+        "the device is locked with a PIN: it has to be unlocked on its screen\n",
+    ))
 }
 
 /// La suma CRC-32 de siempre (la de zip, PNG y `zlib.crc32` de Python).
@@ -272,10 +317,121 @@ fn crc32_seguir(suma: u32, datos: &[u8]) -> u32 {
 /// tener esperando al computador).
 static ULTIMO_TONO: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
+/// Un La de 880 Hz, a un tercio del volumen, con entrada y salida suaves: los cuadros de `desde` a
+/// `hasta` de un tono que dura `segundos`.
+fn trozo_de_tono(desde: usize, hasta: usize, frecuencia: f64, segundos: f64) -> Vec<i16> {
+    (desde..hasta)
+        .flat_map(|i| {
+            let t = i as f64 / frecuencia;
+            let borde = (t * 50.0).min(1.0).min((segundos - t) * 50.0).max(0.0);
+            let m = ((t * 880.0 * std::f64::consts::TAU).sin() * 0.33 * borde * 32767.0) as i16;
+            [m, m]
+        })
+        .collect()
+}
+
+/// El Bluetooth por el puerto: cómo está, y pedirle lo mismo que se le puede pedir en Ajustes.
+pub fn bluetooth(os: &mut crate::OsApp, argumento: &str, idioma: Idioma) -> Respuesta {
+    use crate::bluetooth::{hci, tubo, Direccion, Encendido, Enlace, Pedido};
+    if !os.bluetooth.disponible {
+        return Respuesta::mal(idioma.t("Óxido OS no maneja el Bluetooth de este equipo\n", "Óxido OS does not handle this device's Bluetooth\n"));
+    }
+    let hecho = |es: &str, en: &str| Respuesta::bien(format!("{}\n", idioma.t(es, en)));
+    let v = &os.bluetooth.vista;
+    let que = verbo(argumento);
+    match que {
+        "" | "estado" => {
+            let mut t = match &v.encendido {
+                Encendido::Apagado => idioma.t("apagado", "off").to_string(),
+                Encendido::Encendiendo => idioma.t("encendiendo", "starting").to_string(),
+                Encendido::Listo if v.buscando => idioma.t("encendido, buscando", "on, searching").to_string(),
+                Encendido::Listo => idioma.t("encendido", "on").to_string(),
+                Encendido::Falla(e) => format!("{}: {e}", idioma.t("no partió", "failed")),
+            };
+            if let Some(v) = v.volumen {
+                t += &format!(" · {} {:.0} %", idioma.t("volumen del aparato", "device volume"), v as f32 / 1.27);
+            }
+            t.push('\n');
+            for a in &v.aparatos {
+                let enlace = match a.enlace {
+                    Enlace::Suelto => "",
+                    Enlace::Conectando => idioma.t(" · conectando", " · connecting"),
+                    Enlace::Conectado => idioma.t(" · conectado", " · connected"),
+                    Enlace::Sonido => idioma.t(" · conectado, con sonido", " · connected, with sound"),
+                };
+                let guardado = if a.guardado { idioma.t(" · emparejado", " · paired") } else { "" };
+                let aviso = a.aviso.as_ref().map(|e| format!(" · {e}")).unwrap_or_default();
+                t += &format!("  {}  {} «{}»{guardado}{enlace}{aviso}\n", a.direccion, hci::tipo(a.clase), a.nombre);
+            }
+            Respuesta::bien(t)
+        }
+        "encender" | "apagar" => {
+            os.settings.bluetooth = que == "encender";
+            if os.settings.bluetooth {
+                os.bluetooth.pedir(Pedido::Encender);
+            }
+            hecho("hecho", "done")
+        }
+        _ if v.encendido != Encendido::Listo => Respuesta::mal(idioma.t("está apagado: primero «bluetooth encender»\n", "it is off: «bluetooth on» first\n")),
+        "buscar" => {
+            os.bluetooth.pedir(Pedido::Buscar);
+            hecho("buscando unos diez segundos. Lo que aparezca: adb shell bluetooth", "searching for about ten seconds. What shows up: adb shell bluetooth status")
+        }
+        "conectar" | "desconectar" | "olvidar" => match resto(argumento).parse::<Direccion>() {
+            Ok(d) if v.aparatos.iter().any(|a| a.direccion == d) => {
+                os.bluetooth.pedir(match que {
+                    "conectar" => Pedido::Conectar(d),
+                    "desconectar" => Pedido::Desconectar(d),
+                    _ => Pedido::Olvidar(d),
+                });
+                hecho("pedido. Cómo va: adb shell bluetooth", "requested. How it goes: adb shell bluetooth status")
+            }
+            Ok(_) => Respuesta::mal(idioma.t("ese aparato no está en la lista: primero «bluetooth buscar»\n", "that device is not on the list: «bluetooth search» first\n")),
+            Err(e) => Respuesta::mal(format!("{e}\n")),
+        },
+        "tono" => {
+            let Some(f) = tubo().frecuencia() else {
+                return Respuesta::mal(idioma.t("no hay un audífono conectado\n", "no headphones are connected\n"));
+            };
+            if os.music.playing {
+                return Respuesta::mal(idioma.t("hay música sonando: primero en pausa\n", "music is playing: pause it first\n"));
+            }
+            let segundos = resto(argumento).parse::<f64>().unwrap_or(2.0).clamp(0.2, 30.0);
+            let lanzado = std::thread::Builder::new().name("tono-bluetooth".into()).spawn(move || {
+                let partida = std::time::Instant::now();
+                let total = (f as f64 * segundos) as usize;
+                let r = (0..total).step_by(4096).try_for_each(|i| tubo().escribir(&trozo_de_tono(i, (i + 4096).min(total), f as f64, segundos)));
+                tubo().vaciar();
+                crate::plataforma::registrar(&match r {
+                    Ok(()) => format!("bluetooth: tono de prueba de {segundos} s entregado en {:.2} s", partida.elapsed().as_secs_f64()),
+                    Err(e) => format!("bluetooth: el tono de prueba falló a los {:.2} s: {e}", partida.elapsed().as_secs_f64()),
+                });
+            });
+            match lanzado {
+                Ok(_) => hecho("tono de 880 Hz. Cómo salió: adb shell registro", "880 Hz tone. How it went: adb shell log"),
+                Err(e) => Respuesta::mal(format!("{e}\n")),
+            }
+        }
+        _ => Respuesta::mal(idioma.t(
+            "uso: bluetooth [encender | apagar | buscar | conectar <dirección> | desconectar <dirección> | olvidar <dirección> | tono [segundos]]\n",
+            "usage: bluetooth status | on | off | search | connect <address> | disconnect <address> | forget <address> | tone [seconds]\n",
+        )),
+    }
+}
+
+fn nombre_de_destino(destino: crate::sonido::Destino, idioma: Idioma) -> &'static str {
+    match destino {
+        crate::sonido::Destino::Parlante => idioma.t("los parlantes", "the speakers"),
+        crate::sonido::Destino::Audifonos => idioma.t("los audífonos", "the headphones"),
+        crate::sonido::Destino::Bluetooth => idioma.t("el audífono Bluetooth", "the Bluetooth headphones"),
+    }
+}
+
 /// Las órdenes de sonido: mirar y fijar el mezclador y tocar un tono. Sirven para dar con el
 /// camino al parlante en un equipo nuevo, y para saber por qué uno no suena.
 fn sonido(argumento: &str, datos: &Path, idioma: Idioma) -> Respuesta {
     use crate::sonido::alsa::{Mezclador, Tipo};
+    use crate::sonido::Destino;
     let config = crate::perfil::actual().sonido.clone();
     let tarjeta = config.as_ref().map(|c| c.tarjeta).unwrap_or(0);
     let (que, resto) = match argumento.split_once(char::is_whitespace) {
@@ -296,12 +452,13 @@ fn sonido(argumento: &str, datos: &Path, idioma: Idioma) -> Respuesta {
             match &config {
                 Some(c) => {
                     t += &match idioma {
-                        Idioma::Es => format!("perfil del equipo: tarjeta {}, salida {} · {} ajustes iniciales y {} del parlante\n", c.tarjeta, c.salida, c.inicial.len(), c.parlante.len()),
-                        Idioma::En => format!("device profile: card {}, output {} · {} initial settings and {} for the speaker\n", c.tarjeta, c.salida, c.inicial.len(), c.parlante.len()),
+                        Idioma::Es => format!("perfil del equipo: tarjeta {}, salida {} · {} ajustes iniciales, {} del parlante y {} de los audífonos\n", c.tarjeta, c.salida, c.inicial.len(), c.parlante.len(), c.audifonos.len()),
+                        Idioma::En => format!("device profile: card {}, output {} · {} initial settings, {} for the speaker and {} for headphones\n", c.tarjeta, c.salida, c.inicial.len(), c.parlante.len(), c.audifonos.len()),
                     };
+                    t += &format!("{}: {}\n", idioma.t("el sonido sale por", "sound goes to"), nombre_de_destino(crate::sonido::destino(), idioma));
                     // Los controles que el perfil nombra y este kernel no tiene.
                     if let Ok(m) = Mezclador::abrir(c.tarjeta) {
-                        let faltan: Vec<&str> = c.inicial.iter().chain(c.parlante.iter()).map(|(n, _)| n.as_str()).filter(|n| !m.controles().iter().any(|k| k.nombre == *n)).collect();
+                        let faltan: Vec<&str> = c.inicial.iter().chain(c.parlante.iter()).chain(c.audifonos.iter()).map(|(n, _)| n.as_str()).filter(|n| !m.controles().iter().any(|k| k.nombre == *n)).collect();
                         t += &format!("{}: {}\n", idioma.t("controles del mezclador", "mixer controls"), m.controles().len());
                         if !faltan.is_empty() {
                             t += &format!("{}: {}\n", idioma.t("el perfil nombra controles que el mezclador no tiene", "the profile names controls the mixer does not have"), faltan.join(" · "));
@@ -354,9 +511,17 @@ fn sonido(argumento: &str, datos: &Path, idioma: Idioma) -> Respuesta {
         }
         "ruta" | "route" => {
             let Some(c) = &config else { return Respuesta::mal(idioma.t("el perfil del equipo no dice cómo sacar sonido\n", "the device profile does not say how to get sound out\n")) };
-            match crate::sonido::preparar_parlante(c, true) {
-                Ok(fallas) if fallas.is_empty() => Respuesta::bien(idioma.t("ruta del parlante puesta: todos los controles quedaron fijados\n", "speaker route set: every control was set\n")),
-                Ok(fallas) => Respuesta::bien(format!("{}:\n{}", idioma.t("ruta del parlante puesta, menos esto", "speaker route set, except for this"), fallas.iter().map(|f| format!("  {f}\n")).collect::<String>())),
+            match resto {
+                "" => {}
+                "parlante" | "speaker" => crate::sonido::elegir_destino(Destino::Parlante),
+                "audifonos" | "audífonos" | "headphones" if !c.audifonos.is_empty() => crate::sonido::elegir_destino(Destino::Audifonos),
+                "audifonos" | "audífonos" | "headphones" => return Respuesta::mal(idioma.t("el perfil del equipo no dice cómo llevar el sonido a los audífonos\n", "the device profile does not say how to get sound to the headphones\n")),
+                _ => return Respuesta::mal(idioma.t("uso: sonido ruta [parlante|audifonos]\n", "usage: sound route [speaker|headphones]\n")),
+            }
+            let cual = nombre_de_destino(crate::sonido::destino(), idioma);
+            match crate::sonido::preparar(c, true) {
+                Ok(fallas) if fallas.is_empty() => Respuesta::bien(format!("{cual}: {}\n", idioma.t("camino puesto, todos los controles quedaron fijados", "route set, every control was set"))),
+                Ok(fallas) => Respuesta::bien(format!("{cual}: {}:\n{}", idioma.t("camino puesto, menos esto", "route set, except for this"), fallas.iter().map(|f| format!("  {f}\n")).collect::<String>())),
                 Err(e) => Respuesta::mal(format!("{e}\n")),
             }
         }
@@ -367,7 +532,7 @@ fn sonido(argumento: &str, datos: &Path, idioma: Idioma) -> Respuesta {
             // El camino se arma solo si nadie lo ha armado en este arranque: así se puede
             // probar un camino puesto a mano con `sonido fijar` sin que el tono lo deshaga.
             if let Some(c) = config.as_ref().filter(|_| !crate::sonido::camino_armado()) {
-                let _ = crate::sonido::preparar_parlante(c, false);
+                let _ = crate::sonido::preparar(c, false);
             }
             if let Ok(mut u) = ULTIMO_TONO.lock() {
                 *u = idioma.t("sonando…", "playing…").to_string();
@@ -375,18 +540,10 @@ fn sonido(argumento: &str, datos: &Path, idioma: Idioma) -> Respuesta {
             let lanzado = std::thread::Builder::new().name("tono".into()).spawn(move || {
                 let partida = std::time::Instant::now();
                 let resultado = crate::sonido::alsa::Salida::abrir(tarjeta, salida, 48000, 2).and_then(|mut pcm| {
-                    // Un La de 880 Hz, a un tercio del volumen, con entrada y salida suaves.
                     let total = (48000.0 * segundos) as usize;
                     let mut escritos = 0;
                     while escritos < total {
-                        let trozo: Vec<i16> = (escritos..(escritos + 4800).min(total))
-                            .flat_map(|i| {
-                                let t = i as f64 / 48000.0;
-                                let borde = (t * 50.0).min(1.0).min((segundos - t) * 50.0).max(0.0);
-                                let m = ((t * 880.0 * std::f64::consts::TAU).sin() * 0.33 * borde * 32767.0) as i16;
-                                [m, m]
-                            })
-                            .collect();
+                        let trozo = trozo_de_tono(escritos, (escritos + 4800).min(total), 48000.0, segundos);
                         pcm.escribir(&trozo)?;
                         escritos += trozo.len() / 2;
                     }
@@ -418,6 +575,11 @@ fn sonido(argumento: &str, datos: &Path, idioma: Idioma) -> Respuesta {
             let Some(entrada) = numeros.next().map(|n| n as u32).or(config.as_ref().and_then(|c| c.entrada)) else {
                 return Respuesta::mal(idioma.t("el perfil del equipo no dice por qué entrada se graba\n", "the device profile does not say which input records\n"));
             };
+            // Los controles de partida se fijan antes: si los fijara el primer sonido que se toque, con
+            // el micrófono ya abierto, le cortaría el camino a mitad de la grabación.
+            if let Some(c) = &config {
+                let _ = crate::sonido::preparar(c, false);
+            }
             let fallas = match (&config, Mezclador::abrir(tarjeta)) {
                 (Some(c), Ok(m)) => crate::sonido::aplicar(&m, &c.microfono),
                 _ => Vec::new(),
@@ -460,7 +622,7 @@ fn sonido(argumento: &str, datos: &Path, idioma: Idioma) -> Respuesta {
                 Err(e) => Respuesta::mal(format!("{e}\n")),
             }
         }
-        _ => Respuesta::mal(idioma.t("uso: sonido [controles [texto] | fijar <nombre> = <valor> | ruta | tono [segundos] [salida] | oir [segundos] [entrada]]\n", "usage: sound [controls [text] | set <name> = <value> | route | tone [seconds] [output] | listen [seconds] [input]]\n")),
+        _ => Respuesta::mal(idioma.t("uso: sonido [controles [texto] | fijar <nombre> = <valor> | ruta [parlante|audifonos] | tono [segundos] [salida] | oir [segundos] [entrada]]\n", "usage: sound [controls [text] | set <name> = <value> | route [speaker|headphones] | tone [seconds] [output] | listen [seconds] [input]]\n")),
     }
 }
 
@@ -495,7 +657,10 @@ pub fn ruta_segura(datos: &Path, pedida: &str) -> Option<PathBuf> {
             _ => return None,
         }
     }
-    Some(ruta)
+    // El PIN no se lee, no se cambia ni se borra por aquí: eso se hace en Ajustes, sabiéndolo. Y
+    // las claves de los aparatos Bluetooth no salen del equipo: con ellas, otro pasaría por él.
+    let reservado = ruta.parent() == Some(datos) && ruta.file_name().is_some_and(|n| [crate::bloqueo::ARCHIVO, crate::bluetooth::ARCHIVO].iter().any(|r| n.to_string_lossy().starts_with(r)));
+    (!reservado).then_some(ruta)
 }
 
 fn ultimas_lineas(texto: &str, n: usize) -> String {

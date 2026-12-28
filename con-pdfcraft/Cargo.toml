@@ -52,6 +52,10 @@ libc = "0.2"
 # El estado del sistema (ajustes, notas, dibujo, archivos) se guarda como texto JSON.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# El PIN de la pantalla de bloqueo se guarda como el resultado de una cuenta lenta (Argon2id) con
+# una sal al azar.
+argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
+getrandom = "0.4"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # Zonas horarias dentro del programa: sin Android no hay a quién preguntarle la hora local.
 chrono-tz = { version = "0.10", default-features = false }

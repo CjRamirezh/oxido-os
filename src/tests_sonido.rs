@@ -260,3 +260,41 @@ fn sin_tarjeta_de_sonido_se_dice_y_no_se_cae() {
     assert!(crate::sonido::alsa::Salida::abrir(97, 0, 48000, 2).is_err());
     assert!(crate::sonido::alsa::Entrada::abrir(97, 0, 48000, 2).is_err());
 }
+
+#[test]
+fn al_cambiar_de_camino_se_deshace_el_anterior() {
+    use crate::sonido::{pasos, Destino};
+    let s = crate::perfil::de_referencia().sonido.clone().unwrap();
+    let valor = |pasos: &[(String, String)], nombre: &str| pasos.iter().rev().find(|(n, _)| n == nombre).map(|(_, v)| v.clone());
+    // La primera vez van todos los ajustes iniciales y después el camino.
+    let primera = pasos(&s, None, Destino::Parlante);
+    assert_eq!(primera.len(), s.inicial.len() + s.parlante.len());
+    assert_eq!(valor(&primera, "ABOX UAIF SPK3").as_deref(), Some("SIFS1"), "el camino manda sobre lo inicial");
+    // Del parlante a los audífonos: el amplificador del parlante se suelta antes de que el de
+    // los audífonos se encienda, y lo que nadie tocó no se vuelve a fijar.
+    let a_los_audifonos = pasos(&s, Some(Destino::Parlante), Destino::Audifonos);
+    let donde = |nombre: &str, v: &str| a_los_audifonos.iter().position(|(n, w)| n == nombre && w == v);
+    let (suelta, enciende) = (donde("ABOX UAIF SPK3", "RESERVED").expect("suelta el parlante"), donde("HP HP On", "1").expect("enciende los audífonos"));
+    assert!(suelta < enciende);
+    assert_eq!(valor(&a_los_audifonos, "ABOX SPUS OUT0").as_deref(), Some("SIFS0"));
+    assert_eq!(valor(&a_los_audifonos, "MIC1 MIC1 On"), None, "el micrófono queda como estaba");
+    // Y de vuelta, los audífonos quedan apagados y el parlante igual que la primera vez.
+    let de_vuelta = pasos(&s, Some(Destino::Audifonos), Destino::Parlante);
+    assert_eq!(valor(&de_vuelta, "HP HP On").as_deref(), Some("0"));
+    for (nombre, _) in s.parlante.iter().chain([&("AVC Bypass Mode".to_string(), String::new())]) {
+        assert_eq!(valor(&de_vuelta, nombre), valor(&primera, nombre), "{nombre}");
+    }
+    // Repetir el mismo destino solo vuelve a poner su camino.
+    assert_eq!(pasos(&s, Some(Destino::Parlante), Destino::Parlante), s.parlante);
+}
+
+#[test]
+fn los_audifonos_no_suenan_mas_fuerte_que_con_android() {
+    // Las ganancias son las que Android usaba en este equipo (su `mixer_gains.xml`): subirlas
+    // aquí es subirle el tope a algo que va pegado al oído.
+    let s = crate::perfil::de_referencia().sonido.as_ref().unwrap();
+    for (nombre, tope) in [("DAC Gain", 139), ("Headphone Volume", 0), ("HP Analog Volume AVCBypass", 59)] {
+        let v: i32 = s.audifonos.iter().find(|(n, _)| n == nombre).unwrap_or_else(|| panic!("falta {nombre}")).1.parse().unwrap();
+        assert!(v <= tope, "{nombre} = {v}");
+    }
+}

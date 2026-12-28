@@ -104,8 +104,86 @@ pub(crate) fn padded(ui: &mut Ui, rect: Rect, id: impl std::hash::Hash + std::fm
 
 impl OsApp {
     // ---------------- Ajustes ----------------
+    /// El Bluetooth que maneja Óxido OS: encenderlo, buscar, conectar y olvidar.
+    fn tarjeta_bluetooth(&mut self, ui: &mut Ui, pal: Palette) {
+        use crate::bluetooth::{hci, Encendido, Enlace, Pedido};
+        setting_row(ui, pal, "Bluetooth", "Para audífonos y parlantes", &mut self.settings.bluetooth);
+        if !self.settings.bluetooth {
+            return;
+        }
+        let v = self.bluetooth.vista.clone();
+        let rojizo = Color32::from_rgb(214, 96, 70);
+        let mut pedidos = Vec::new();
+        card(ui, pal, |ui| {
+            let chico = |t: &str| RichText::new(t).size(13.0).color(pal.sub);
+            match &v.encendido {
+                Encendido::Falla(e) => {
+                    ui.label(RichText::new("El Bluetooth no partió").size(15.0).color(rojizo));
+                    ui.label(chico(&format!("Motivo: {}.", e.trim_end_matches('.'))));
+                    ui.add_space(4.0);
+                    if ui.add(egui::Button::new(RichText::new("Intentar de nuevo").size(15.0).color(pal.text)).fill(pal.panel2)).clicked() {
+                        pedidos.push(Pedido::Encender);
+                    }
+                    return;
+                }
+                Encendido::Listo => {}
+                _ => {
+                    ui.label(RichText::new("Encendiendo…").size(15.0).color(pal.sub));
+                    return;
+                }
+            }
+            for a in &v.aparatos {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width((ui.available_width() - 250.0).max(160.0));
+                        ui.add(egui::Label::new(RichText::new(&a.nombre).size(16.0).color(pal.text)).truncate());
+                        let (estado, color) = match (a.enlace, a.guardado) {
+                            (Enlace::Sonido, _) => ("conectado: el sonido sale por aquí", pal.accent),
+                            (Enlace::Conectado, _) => ("conectado", pal.accent),
+                            (Enlace::Conectando, _) => ("conectando…", pal.sub),
+                            (Enlace::Suelto, true) => ("emparejado", pal.sub),
+                            (Enlace::Suelto, false) => ("cerca", pal.sub),
+                        };
+                        ui.label(RichText::new(format!("{} · {estado}", hci::tipo(a.clase))).size(13.0).color(color));
+                        if let Some(aviso) = &a.aviso {
+                            ui.label(RichText::new(format!("No se conectó: {aviso}.")).size(13.0).color(rojizo));
+                        }
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let mut boton = |ui: &mut Ui, letrero: &str, pedido: Pedido| {
+                            let b = egui::Button::new(RichText::new(letrero).size(15.0).color(pal.text)).fill(pal.panel2);
+                            if ui.add(b).clicked() {
+                                pedidos.push(pedido);
+                            }
+                        };
+                        if a.guardado {
+                            boton(ui, "Olvidar", Pedido::Olvidar(a.direccion));
+                        }
+                        match a.enlace {
+                            Enlace::Suelto => boton(ui, "Conectar", Pedido::Conectar(a.direccion)),
+                            Enlace::Conectando => boton(ui, "Cancelar", Pedido::Desconectar(a.direccion)),
+                            _ => boton(ui, "Desconectar", Pedido::Desconectar(a.direccion)),
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+            }
+            if v.aparatos.is_empty() && !v.buscando {
+                ui.label(chico("Pon los audífonos o el parlante en modo de emparejar y toca «Buscar aparatos»."));
+                ui.add_space(4.0);
+            }
+            let (letrero, pedido) = if v.buscando { ("Buscando… (tocar para detener)", Pedido::DejarDeBuscar) } else { ("Buscar aparatos", Pedido::Buscar) };
+            if ui.add(egui::Button::new(RichText::new(letrero).size(15.0).color(pal.text)).fill(pal.panel2)).clicked() {
+                pedidos.push(pedido);
+            }
+            ui.add_space(4.0);
+            ui.label(chico("La tablet no aparece cuando otros buscan, y solo les contesta a los aparatos emparejados. Los teclados y ratones todavía no funcionan."));
+        });
+        pedidos.into_iter().for_each(|p| self.bluetooth.pedir(p));
+    }
+
     pub fn app_settings(&mut self, ui: &mut Ui, content: Rect, pal: Palette) {
-        let items = ["Conexiones", "Pantalla", "Fondo de pantalla", "Batería", "Acerca de la tablet"];
+        let items = ["Conexiones", "Pantalla", "Fondo de pantalla", "Batería", "Seguridad", "Acerca de la tablet"];
         let mut page = self.settings.page;
         let rest = sidebar(ui, content, pal, &items, &mut page, "set_side");
         self.settings.page = page;
@@ -129,7 +207,7 @@ impl OsApp {
                     let nota = if con_android {
                         "Estado real de la tablet. Las redes, el Bluetooth y el modo avión se manejan en los Ajustes de Android."
                     } else {
-                        "Estado real de la tablet. Sin Android, Óxido OS todavía no puede elegir redes ni manejar el Bluetooth: es lo próximo por construir."
+                        "Estado real de la tablet. Sin Android, Óxido OS todavía no puede elegir redes."
                     };
                     ui.label(RichText::new(nota).size(13.0).color(pal.sub));
                     if con_android {
@@ -139,6 +217,9 @@ impl OsApp {
                 });
                 if abrir {
                     self.equipo.accion("ajustes-android");
+                }
+                if self.bluetooth.disponible {
+                    self.tarjeta_bluetooth(ui, pal);
                 }
                 if self.archivos_usb.disponible {
                     use crate::plataforma::PermisoUsb;
@@ -235,6 +316,23 @@ impl OsApp {
                 setting_row(ui, pal, "Modo oscuro", "Colores oscuros, cansan menos la vista", &mut self.settings.dark);
                 setting_row(ui, pal, "Rotación automática", "Gira la pantalla con la tablet", &mut self.settings.autorotate);
                 setting_row(ui, pal, "Teclado en pantalla", "Aparece al tocar un campo de texto", &mut self.kb.enabled);
+                if self.apaga_la_pantalla {
+                    card(ui, pal, |ui| {
+                        ui.label(RichText::new("Apagar la pantalla sola").size(16.0).color(pal.text));
+                        ui.label(RichText::new("Tras este rato sin tocarla. También la bloquea; la música sigue.").size(13.0).color(pal.sub));
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            for minutos in crate::APAGAR_TRAS {
+                                let letrero = if minutos == 0 { "Nunca".to_string() } else { format!("{minutos} min") };
+                                let elegido = self.settings.apagar_tras == minutos;
+                                let (fondo, tinta) = if elegido { (pal.accent, Color32::WHITE) } else { (pal.panel2, pal.text) };
+                                if ui.add(egui::Button::new(RichText::new(letrero).size(15.0).color(tinta)).fill(fondo)).clicked() {
+                                    self.settings.apagar_tras = minutos;
+                                }
+                            }
+                        });
+                    });
+                }
                 card(ui, pal, |ui| {
                     let l = ui.label(RichText::new("Tamaño de los iconos").size(16.0).color(pal.text));
                     ui.spacing_mut().slider_width = ui.available_width() - 70.0;
@@ -276,6 +374,39 @@ impl OsApp {
                     ui.label(RichText::new("Capacidad: 6150 mAh").size(13.0).color(pal.sub));
                 });
                 setting_row(ui, pal, "Ahorro de energía", "Alarga la batería bajando el consumo", &mut self.settings.saver);
+            }
+            4 => {
+                use crate::pin::{Paso, TecladoPin};
+                heading(ui, pal, "Seguridad");
+                let hay = self.bloqueo.hay_pin();
+                card(ui, pal, |ui| {
+                    ui.label(RichText::new("PIN de la pantalla de bloqueo").size(16.0).color(pal.text));
+                    ui.label(
+                        RichText::new(if hay { "La tablet pide el PIN para desbloquearse." } else { "Sin PIN: cualquiera la desbloquea deslizando." })
+                            .size(15.0)
+                            .color(if hay { pal.accent } else { pal.sub }),
+                    );
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        let botones: &[(&str, Paso)] = if hay { &[("Cambiar el PIN", Paso::ActualParaCambiar), ("Quitar el PIN", Paso::ActualParaQuitar)] } else { &[("Poner un PIN", Paso::Nuevo)] };
+                        for (letrero, paso) in botones {
+                            if ui.add(egui::Button::new(RichText::new(*letrero).size(15.0).color(pal.text)).fill(pal.panel2)).clicked() {
+                                self.teclado_pin = Some(TecladoPin::nuevo(paso.clone()));
+                            }
+                        }
+                    });
+                });
+                card(ui, pal, |ui| {
+                    ui.label(RichText::new("Qué protege").size(16.0).color(pal.text));
+                    for t in [
+                        "Bloqueada, nadie entra por la pantalla, y un computador que se conecte por USB no ve tus archivos ni tus datos.",
+                        "Uno al que ya dejaste ver tus documentos los sigue viendo hasta que saques el cable.",
+                        "No cifra la tablet: quien la arranque en su recuperación puede leer lo guardado y sacar el PIN.",
+                        "Si lo olvidas se quita así mismo, desde la recuperación y con un computador. No se pierde nada.",
+                    ] {
+                        ui.label(RichText::new(t).size(13.0).color(pal.sub));
+                    }
+                });
             }
             _ => {
                 heading(ui, pal, "Acerca de la tablet");

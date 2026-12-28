@@ -20,21 +20,26 @@ pub struct CanalSerie {
     archivo: File,
 }
 
+/// Abre un puerto serie en «crudo»: que el kernel entregue cada byte tal cual, sin eco ni
+/// traducciones.
+pub fn abrir_serie(ruta: &str) -> io::Result<File> {
+    let archivo = OpenOptions::new().read(true).write(true).open(ruta).map_err(|e| io::Error::new(e.kind(), format!("{ruta}: {e}")))?;
+    unsafe {
+        let mut t: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(archivo.as_raw_fd(), &mut t) == 0 {
+            libc::cfmakeraw(&mut t);
+            libc::cfsetspeed(&mut t, libc::B115200);
+            t.c_cc[libc::VMIN] = 1;
+            t.c_cc[libc::VTIME] = 0;
+            libc::tcsetattr(archivo.as_raw_fd(), libc::TCSANOW, &t);
+        }
+    }
+    Ok(archivo)
+}
+
 impl CanalSerie {
     pub fn abrir(ruta: &str) -> io::Result<CanalSerie> {
-        let archivo = OpenOptions::new().read(true).write(true).open(ruta).map_err(|e| io::Error::new(e.kind(), format!("{ruta}: {e}")))?;
-        // «Crudo»: que el kernel entregue cada byte tal cual, sin eco ni traducciones.
-        unsafe {
-            let mut t: libc::termios = std::mem::zeroed();
-            if libc::tcgetattr(archivo.as_raw_fd(), &mut t) == 0 {
-                libc::cfmakeraw(&mut t);
-                libc::cfsetspeed(&mut t, libc::B115200);
-                t.c_cc[libc::VMIN] = 1;
-                t.c_cc[libc::VTIME] = 0;
-                libc::tcsetattr(archivo.as_raw_fd(), libc::TCSANOW, &t);
-            }
-        }
-        Ok(CanalSerie { archivo })
+        Ok(CanalSerie { archivo: abrir_serie(ruta)? })
     }
 }
 

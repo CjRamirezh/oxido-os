@@ -15,6 +15,9 @@
 #   PUERTO=1                     abre el puerto de diagnóstico en un puerto serie del emulador, que
 #                                queda en 127.0.0.1:5557 (PUERTO_TCP) para hablarle con adb:
 #                                adb connect 127.0.0.1:5557 && adb -s 127.0.0.1:5557 shell estado
+#   PARLANTE=1                   un canal del emulador hace de chip de Bluetooth, y espera en
+#                                127.0.0.1:5558 (PARLANTE_TCP) a que se conecte el chip simulado:
+#                                scripts/parlante_virtual.py --conectarse 5558 --sonido oido.sbc
 #   RAIZ=disco                   en vez de un disco de inicio en memoria, el kernel monta un disco
 #                                como raíz (solo lectura) y arranca Óxido OS desde ahí: así queda
 #                                un equipo con Óxido OS instalado como su sistema (scripts/sistema.sh)
@@ -123,13 +126,21 @@ lanzar() {
     SERIE_DEL_PUERTO=(-serial "tcp:127.0.0.1:${PUERTO_TCP:-5557},server=on,wait=off")
     KERNEL_EXTRA="$KERNEL_EXTRA oxido.puerto=/dev/ttyS1"
   fi
+  # El chip de Bluetooth simulado va por un canal virtio: Óxido OS lo abre como a un chip de verdad,
+  # y es más rápido que un puerto serie. Es el primer aparato virtio: por eso su número, 0.
+  local CHIP=()
+  if [ -n "${PARLANTE:-}" ]; then
+    CHIP=(-chardev "socket,id=chip,host=127.0.0.1,port=${PARLANTE_TCP:-5558},server=on,wait=off"
+      -device virtio-serial-pci -device virtserialport,chardev=chip,nr=1,name=bluetooth)
+    KERNEL_EXTRA="$KERNEL_EXTRA oxido.bluetooth=/dev/vport0p1"
+  fi
   [ -z "${PANTALLA:-}" ] || KERNEL_EXTRA="$KERNEL_EXTRA oxido.pantalla=$PANTALLA"
   [ -z "${BARRAS:-}" ] || KERNEL_EXTRA="$KERNEL_EXTRA oxido.barras=$BARRAS"
   "$QEMU" -L "$Q/raiz/usr/share/qemu" -L "$Q/raiz/usr/share/seabios" \
     -enable-kvm -cpu host -m 2048 -smp 4 -no-reboot -nic none \
     -kernel "$KERNEL" \
     -append "$CONSOLA loglevel=5 printk.devkmsg=on oxido.densidad=$DENSIDAD $KERNEL_EXTRA ${EXTRA:-}" \
-    -vga none "${VIDEO[@]}" -device virtio-tablet-pci \
+    -vga none "${CHIP[@]}" "${VIDEO[@]}" -device virtio-tablet-pci \
     -drive "file=$DISCO_DATOS,format=raw,if=virtio" "${ARRANQUE[@]}" \
     "$@" "${SERIE_DEL_PUERTO[@]}"
 }

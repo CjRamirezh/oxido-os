@@ -125,6 +125,17 @@ impl PermisoUsb {
     }
 }
 
+/// Por dónde sale el sonido.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Destino {
+    #[default]
+    Parlante,
+    /// Los audífonos del enchufe.
+    Audifonos,
+    /// Un audífono o un parlante por Bluetooth.
+    Bluetooth,
+}
+
 /// Lo que la interfaz sabe de una de las dos puertas que el equipo puede abrir por el cable
 /// USB: el puerto de diagnóstico o los archivos de la persona. Las atiende el modo directo.
 #[derive(Clone, Debug, Default, PartialEq)]

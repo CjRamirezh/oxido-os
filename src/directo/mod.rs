@@ -14,7 +14,7 @@ pub mod puerto;
 pub mod usb;
 pub mod tactil;
 
-use crate::plataforma::{registrar, Actividad, Equipo, Lectura, Proceso, Puente};
+use crate::plataforma::{registrar, Actividad, Destino, Equipo, Lectura, Proceso, Puente};
 use crate::raster::{Dano, Dibujante, Lienzo};
 use crate::{AppId, OsApp, Phase};
 use egui::{pos2, vec2, Event, PointerButton, Pos2, Rect, TouchDeviceId, TouchId, TouchPhase, ViewportId};
@@ -45,6 +45,10 @@ pub struct Opciones {
     /// El puerto de diagnóstico: «usb» o un puerto serie (`/dev/ttyS1`). `None` = por USB cuando
     /// Óxido OS es el primer programa del equipo, y ninguno si no.
     pub puerto: Option<String>,
+    /// Dónde está el chip de Bluetooth, dicho a mano: un dispositivo, un puerto serie con un chip
+    /// simulado (el emulador) o `tcp:127.0.0.1:9000`. `None` = lo que diga el perfil del equipo,
+    /// y solo cuando Óxido OS es el primer programa.
+    pub bluetooth: Option<String>,
     /// App que se abre al empezar (salta el arranque y el bloqueo).
     pub abrir: Option<AppId>,
     /// Solo mostrar barras de colores (para comprobar la pantalla) y salir.
@@ -80,6 +84,7 @@ impl Default for Opciones {
             pantalla: None,
             formato: None,
             puerto: None,
+            bluetooth: None,
             abrir: None,
             prueba_pantalla: false,
             info: false,
@@ -139,6 +144,7 @@ impl Opciones {
                     o.formato = Some(v);
                 }
                 "--puerto" => o.puerto = Some(valor(&mut i)?),
+                "--bluetooth" => o.bluetooth = Some(valor(&mut i)?),
                 "--abrir" => {
                     let v = valor(&mut i)?;
                     o.abrir = Some(AppId::from_name(&v).ok_or_else(|| format!("no existe la app '{v}'"))?);
@@ -182,6 +188,8 @@ pub const AYUDA: &str = "Óxido OS directo sobre el kernel Linux (sin Android)
   --puerto <usb|ruta>   abrir el puerto de diagnóstico (para manejar el equipo con adb) por USB o
                         por un puerto serie como /dev/ttyS1. Sin esto, solo por USB y solo cuando
                         Óxido OS es el primer programa del equipo; lo abre la persona en Ajustes
+  --bluetooth <ruta>    dónde está el chip de Bluetooth: un dispositivo, o un chip simulado en un
+                        puerto serie (/dev/ttyS2) o en la red (tcp:127.0.0.1:9000)
   --prueba-pantalla     mostrar barras de colores y salir
   --zona <nombre>       zona horaria, p. ej. America/Santiago (se recuerda para la próxima vez)
   --info                decir qué pantalla y entradas hay, y salir
@@ -374,6 +382,10 @@ pub struct Motor {
     pub fotogramas: u64,
     /// Segundos acumulados en cada etapa: decidir qué pintar (egui), partirlo en triángulos y pintarlos.
     pub tiempos: [f64; 3],
+    /// Lo que hay en la imagen es el escritorio o una app, no la pantalla de bloqueo. (Al
+    /// bloquear, la imagen anterior sigue ahí hasta el fotograma siguiente; y si la pantalla
+    /// se duerme, hasta que despierte.)
+    pub muestra_escritorio: bool,
 }
 
 impl Motor {
@@ -386,7 +398,7 @@ impl Motor {
         if let Some(n) = std::env::var("OXIDO_HILOS").ok().and_then(|v| v.parse().ok()) {
             dibujante.hilos = n;
         }
-        Motor { ctx, dibujante, lienzo: Lienzo::nuevo(ancho, alto), densidad, fotogramas: 0, tiempos: [0.0; 3] }
+        Motor { ctx, dibujante, lienzo: Lienzo::nuevo(ancho, alto), densidad, fotogramas: 0, tiempos: [0.0; 3], muestra_escritorio: false }
     }
 
     pub fn cambiar_tamano(&mut self, ancho: usize, alto: usize) {
@@ -407,7 +419,9 @@ impl Motor {
         };
         entrada.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(self.densidad);
         let t0 = Instant::now();
+        let antes = os.phase == Phase::Desktop;
         let mut salida = self.ctx.run_ui(entrada, |ui| os.frame(ui));
+        self.muestra_escritorio = antes || os.phase == Phase::Desktop;
         let t1 = Instant::now();
         self.dibujante.actualizar_texturas(&mut salida.textures_delta);
         let primitivas = self.ctx.tessellate(salida.shapes, salida.pixels_per_point);
@@ -422,6 +436,30 @@ impl Motor {
         (espera, dano)
     }
 
+}
+
+/// Qué hacer con la pantalla según cuánto lleva sin que nadie la use.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Reposo {
+    Despierta,
+    /// Está por apagarse: baja la luz para avisar, y un toque la devuelve.
+    PorApagarse,
+    Apagada,
+}
+
+/// `quieta`: segundos sin uso. `minutos`: lo elegido en Ajustes (0 = nunca). En la pantalla de
+/// bloqueo no hay nada que leer: ahí espera un minuto como mucho.
+pub fn reposo(quieta: f64, minutos: u32, bloqueada: bool) -> Reposo {
+    const AVISO: f64 = 8.0;
+    if minutos == 0 {
+        return Reposo::Despierta;
+    }
+    let tope = if bloqueada { 60.0 } else { minutos as f64 * 60.0 };
+    match quieta {
+        q if q >= tope => Reposo::Apagada,
+        q if q >= tope - AVISO => Reposo::PorApagarse,
+        _ => Reposo::Despierta,
+    }
 }
 
 /// Guarda una imagen como PNG.
@@ -546,7 +584,15 @@ fn permiso_en(permiso: crate::plataforma::PermisoUsb, idioma: puerto::ordenes::I
 
 /// Qué está sonando, en una línea.
 fn musica_en_una_linea(os: &OsApp, ahora: f64, idioma: puerto::ordenes::Idioma) -> String {
-    let sin_sonido = if os.music.audio_off { idioma.t(" (este equipo no tiene salida de sonido: avanza en silencio)", " (this device has no sound output: it plays silently)") } else { "" };
+    let sin_sonido = if os.music.audio_off {
+        idioma.t(" (este equipo no tiene salida de sonido: avanza en silencio)", " (this device has no sound output: it plays silently)")
+    } else {
+        match os.music.destino {
+            crate::plataforma::Destino::Parlante => "",
+            crate::plataforma::Destino::Audifonos => idioma.t(" · por los audífonos", " · on headphones"),
+            crate::plataforma::Destino::Bluetooth => idioma.t(" · por Bluetooth", " · over Bluetooth"),
+        }
+    };
     match os.music.track() {
         Some(t) => format!(
             "{} «{}» · {} {} {}{sin_sonido}",
@@ -600,11 +646,16 @@ pub fn orden_del_sistema(
     // De píxeles de la captura a puntos del sistema.
     let punto = |x: f32, y: f32| pos2(x.clamp(0.0, ancho - 1.0) / motor.densidad, y.clamp(0.0, alto - 1.0) / motor.densidad);
     let hecho = |es: &str, en: &str| Respuesta::bien(format!("{}\n", idioma.t(es, en)));
+    if os.pide_pin() && !puerto::ordenes::permitida_con_pin(orden) {
+        return puerto::ordenes::bloqueada_con_pin(idioma);
+    }
     match puerto::ordenes::verbo(orden) {
         "estado" => {
             let equipo = crate::perfil::actual();
+            let con_pin = os.pide_pin();
             let fase = match os.phase {
                 Phase::Boot(_) => idioma.t("arrancando", "booting"),
+                Phase::Lock if con_pin => idioma.t("bloqueado (con PIN)", "locked (with a PIN)"),
                 Phase::Lock => idioma.t("bloqueado", "locked"),
                 Phase::Desktop => idioma.t("en uso", "in use"),
             };
@@ -617,6 +668,11 @@ pub fn orden_del_sistema(
             };
             let en_pantalla = os.current.map(|a| a.name()).unwrap_or(idioma.t("ninguna (escritorio)", "none (desktop)"));
             let abiertas = if abiertas.is_empty() { idioma.t("ninguna", "none").to_string() } else { abiertas.join(", ") };
+            // Lo que no se ve en la pantalla de bloqueo tampoco se cuenta por el cable.
+            let reservado = idioma.t("(no se dice: está bloqueada con PIN)", "(not told: it is locked with a PIN)");
+            let en_pantalla = if con_pin { reservado } else { en_pantalla };
+            let abiertas = if con_pin { reservado.to_string() } else { abiertas };
+            let musica = if con_pin { reservado.to_string() } else { musica_en_una_linea(os, ahora, idioma) };
             let encendido = crate::shell::fmt_uptime(ahora - os.boot_time);
             let (w, h, densidad) = (motor.lienzo.ancho, motor.lienzo.alto, motor.densidad);
             let (bateria, usada, total) = (os.battery, os.mem_used(), os.mem_total());
@@ -640,7 +696,7 @@ pub fn orden_del_sistema(
                     if os.charging { " (cargando)" } else { "" },
                     os.puerto.permiso.nombre(),
                     documentos_por_usb(&os.archivos_usb, idioma),
-                    musica_en_una_linea(os, ahora, idioma),
+                    musica,
                 ),
                 Idioma::En => format!(
                     "system: Óxido OS 0.2 · {} (profile «{}») · {}\n\
@@ -661,7 +717,7 @@ pub fn orden_del_sistema(
                     if os.charging { " (charging)" } else { "" },
                     permiso_en(os.puerto.permiso, idioma),
                     documentos_por_usb(&os.archivos_usb, idioma),
-                    musica_en_una_linea(os, ahora, idioma),
+                    musica,
                 ),
             })
         }
@@ -677,6 +733,14 @@ pub fn orden_del_sistema(
                 }
             }
             Respuesta::bien(format!("{}: {}\n", idioma.t("archivos por USB", "files over USB"), documentos_por_usb(&os.archivos_usb, idioma)))
+        }
+        "bluetooth" => puerto::ordenes::bluetooth(os, argumento, idioma),
+        // Mientras alguien escribe su PIN no se mira: la tecla que toca se ilumina, y con
+        // capturas seguidas un computador lo leería.
+        "captura" if os.escribiendo_pin() => Respuesta::mal(idioma.t("alguien está escribiendo el PIN: la pantalla no se muestra\n", "someone is typing the PIN: the screen is not shown\n")),
+        // Recién bloqueada, la imagen todavía es la del escritorio.
+        "captura" if os.pide_pin() && motor.muestra_escritorio => {
+            Respuesta::mal(idioma.t("bloqueada con PIN y con la pantalla dormida: primero «despertar»\n", "locked with a PIN and the screen is asleep: «wake» it first\n"))
         }
         "captura" => match png_en_memoria(&motor.lienzo) {
             Ok(png) => Respuesta::bien(png),
@@ -715,7 +779,7 @@ pub fn orden_del_sistema(
         },
         "abrir" => match AppId::from_name(argumento) {
             Some(app) => {
-                os.phase = Phase::Desktop;
+                os.entrar();
                 os.open_app(app);
                 Respuesta::bien(format!("{}: {}\n", idioma.t("abierta", "opened"), app.name()))
             }
@@ -725,7 +789,7 @@ pub fn orden_del_sistema(
             }),
         },
         "inicio" => {
-            os.phase = Phase::Desktop;
+            os.entrar();
             os.ir_al_escritorio();
             hecho("escritorio", "desktop")
         }
@@ -734,11 +798,11 @@ pub fn orden_del_sistema(
             hecho("atrás", "back")
         }
         "bloquear" => {
-            os.phase = Phase::Lock;
+            os.bloquear();
             hecho("bloqueado", "locked")
         }
         "desbloquear" => {
-            os.phase = Phase::Desktop;
+            os.entrar();
             hecho("desbloqueado", "unlocked")
         }
         "dormir" | "girar" => {
@@ -791,6 +855,7 @@ pub fn principal(mut o: Opciones) -> i32 {
                 },
                 "barras" => o.prueba_pantalla = valor != "0",
                 "puerto" => o.puerto = Some(valor),
+                "bluetooth" => o.bluetooth = Some(valor),
                 "abrir" => o.abrir = AppId::from_name(&valor),
                 "zona" => o.zona = Some(valor),
                 _ => registrar(&format!("opción del kernel desconocida: oxido.{nombre}")),
@@ -821,7 +886,9 @@ pub fn principal(mut o: Opciones) -> i32 {
         // kernel y lo esperan un minuto. (Solo cuando Óxido OS es el primer programa: si no, de
         // eso se encarga quien lo sea.)
         if inicio::somos_init() {
-            if let Some(f) = equipo.sonido.as_ref().and_then(|s| s.firmware.as_ref()) {
+            let del_sonido = equipo.sonido.as_ref().and_then(|s| s.firmware.as_ref());
+            // (El de Bluetooth lo lee solo su controlador; aquí basta con montar la partición.)
+            if let Some(f) = del_sonido.or(equipo.bluetooth.as_ref().and_then(|b| b.firmware.as_ref())) {
                 firmware::atender(f.particion.clone(), f.carpetas.clone());
             }
         }
@@ -948,8 +1015,7 @@ pub fn principal(mut o: Opciones) -> i32 {
     // si el perfil del equipo dice cómo se arma el camino al parlante. Si no, Música avanza
     // en silencio.
     os.music.audio_off = crate::perfil::actual().sonido.is_none();
-    if let Some(id) = o.abrir {
-        os.phase = Phase::Desktop;
+    if let Some(id) = o.abrir.filter(|_| os.entrar()) {
         os.open_app(id);
     }
 
@@ -958,6 +1024,10 @@ pub fn principal(mut o: Opciones) -> i32 {
     let mut primero = true;
     let inicio = Instant::now();
     let mut dormida = false;
+    // Cuándo se usó por última vez (para apagar la pantalla sola) y si ya se bajó la luz.
+    os.apaga_la_pantalla = true;
+    let mut ultimo_uso = 0.0f64;
+    let mut atenuada = false;
     let (mut vol_mas, mut vol_menos) = (false, false);
     let mut ambos_desde: Option<Instant> = None;
     let mut espera = Duration::ZERO;
@@ -1003,7 +1073,7 @@ pub fn principal(mut o: Opciones) -> i32 {
     }
     let _ = std::fs::remove_file(&pedido_de_permiso);
     os.puerto.disponible = via.is_some();
-    let puerto = via.map(|v| puerto::Puerto::abrir(v, o.datos.clone(), os.puerto.permiso));
+    let puerto = via.map(|v| puerto::Puerto::abrir(v, o.datos.clone(), os.puerto.permiso, os.pide_pin()));
     // Los documentos por USB: la tablet en el administrador de archivos de un computador.
     // También viene cerrado. Un pedido dejado en el disco de datos lo fija una vez.
     let pedido_de_archivos = o.datos.join("archivos-usb");
@@ -1031,6 +1101,22 @@ pub fn principal(mut o: Opciones) -> i32 {
     let mut llegados: Vec<(String, String)> = Vec::new();
     let mut ultima_llegada = Instant::now();
     let mut dedo_remoto = DedoRemoto::default();
+    // Los audífonos solo cuentan si el perfil del equipo dice cómo llevarles el sonido.
+    let con_audifonos = crate::perfil::actual().sonido.as_ref().is_some_and(|s| !s.audifonos.is_empty());
+    let mut enchufados = false;
+    // El Bluetooth: el chip es de Óxido OS solo cuando es el primer programa (si no, es de Android),
+    // o cuando se dice a mano dónde está.
+    let chip = match (&o.bluetooth, &crate::perfil::actual().bluetooth) {
+        (Some(d), _) => Some(crate::bluetooth::hilo::Donde::desde(d)),
+        (None, Some(b)) if o.inicio && inicio::somos_init() => Some(crate::bluetooth::hilo::Donde::Chip {
+            dispositivo: b.dispositivo.clone(),
+            vendor: b.firmware.as_ref().map(|f| (PathBuf::from(firmware::MONTAJE), f.carpetas.first().cloned().unwrap_or_default())),
+        }),
+        _ => None,
+    };
+    let mut bluetooth = chip.map(|d| crate::bluetooth::hilo::Encargado::nuevo(d, o.datos.clone(), crate::bluetooth::tubo().clone()));
+    os.bluetooth.disponible = bluetooth.is_some();
+    let mut volumen_comun = crate::bluetooth::VolumenComun::default();
     let mut primer_fotograma_anotado = false;
     // Un PC espera que la persona conteste en pantalla si lo deja pasar.
     let mut permiso_en_espera: Option<(std::sync::mpsc::Sender<puerto::adb::Respuesta>, Instant)> = None;
@@ -1048,7 +1134,7 @@ pub fn principal(mut o: Opciones) -> i32 {
         let tope = if o.control.is_some() { 250 } else { 1000 };
         let ms = espera.as_millis().min(tope) as i32;
         if ms > 0 {
-            let avisos: Vec<i32> = puerto.iter().map(|p| p.aviso).chain(archivos_usb.iter().map(|a| a.aviso)).collect();
+            let avisos: Vec<i32> = puerto.iter().map(|p| p.aviso).chain(archivos_usb.iter().map(|a| a.aviso)).chain(bluetooth.iter().filter_map(|b| b.aviso())).collect();
             tactil::esperar(&entradas, ms, &avisos);
         }
         let ahora = inicio.elapsed().as_secs_f64();
@@ -1085,14 +1171,78 @@ pub fn principal(mut o: Opciones) -> i32 {
         for d in entradas.iter_mut() {
             d.leer(&mut avisos);
         }
+        if !avisos.is_empty() {
+            ultimo_uso = ahora;
+        }
         let mut eventos = Vec::new();
         if !dormida {
             dedo_remoto.vencidos(&mut traductor, &mut eventos);
+        }
+        // El enchufe de los audífonos: se mira cómo está, no qué avisó; así da lo mismo si ya
+        // estaban puestos al encender o si se perdió un aviso.
+        if let Some(puestos) = tactil::audifonos_puestos(&entradas).filter(|p| *p != enchufados) {
+            enchufados = puestos;
+            registrar(match (puestos, con_audifonos) {
+                (true, true) => "audífonos puestos: el sonido sale por ellos",
+                (true, false) => "audífonos puestos (el perfil del equipo no dice cómo llevarles el sonido)",
+                (false, _) => "audífonos fuera",
+            });
+        }
+        let mut botones = Vec::new();
+        if let Some(b) = &mut bluetooth {
+            let pedidos = std::mem::take(&mut os.bluetooth.pedidos);
+            (os.bluetooth.vista, botones) = b.atender(os.settings.bluetooth, os.music.playing, pedidos);
+        }
+        // Por dónde sale el sonido: lo inalámbrico primero, porque conectarlo fue a propósito.
+        let destino = if os.bluetooth.vista.con_sonido().is_some() {
+            Destino::Bluetooth
+        } else if enchufados && con_audifonos {
+            Destino::Audifonos
+        } else {
+            Destino::Parlante
+        };
+        if destino != os.music.destino {
+            // Un equipo sin salida propia igual suena por Bluetooth.
+            os.music.audio_off = destino != Destino::Bluetooth && crate::perfil::actual().sonido.is_none();
+            os.salida_de_sonido(destino, ahora);
+        }
+        // El volumen: uno solo, si el aparato se deja manejar. Sus botones mueven el de la tablet, y
+        // el de la tablet mueve el suyo.
+        if bluetooth.is_some() {
+            use crate::bluetooth::{Cuadre, Pedido};
+            let suyo = os.bluetooth.vista.volumen;
+            match volumen_comun.cuadrar(suyo, os.music.volume, ahora) {
+                Cuadre::Tomar { volumen, avisar } => {
+                    os.music.volumen_del_aparato(Some(volumen));
+                    if avisar {
+                        os.avisar_volumen(ahora);
+                    }
+                }
+                Cuadre::Mandar(v) => os.bluetooth.pedir(Pedido::Volumen(v)),
+                Cuadre::Nada if suyo.is_none() => os.music.volumen_del_aparato(None),
+                Cuadre::Nada => {}
+            }
+        }
+        // Los botones del audífono Bluetooth hacen lo mismo que los del cable.
+        for b in botones {
+            use crate::bluetooth::Boton;
+            os.music.ensure_scanned();
+            match b {
+                Boton::Tocar if os.music.playing => {}
+                Boton::Pausar if !os.music.playing => {}
+                Boton::Tocar | Boton::Pausar | Boton::Alternar => os.music.toggle(ahora),
+                Boton::Siguiente => os.music.next(ahora, true),
+                Boton::Anterior => os.music.prev(ahora),
+                Boton::Subir | Boton::Bajar => os.boton_de_volumen(b == Boton::Subir, ahora),
+            }
         }
         let mut girar = false;
         let mut despertar = false;
         let mut dormir = false;
         for a in avisos {
+            // Dormida, los botones de volumen no hacen nada (la tablet puede ir en un bolso),
+            // salvo que haya música en los audífonos: ahí están los del cable.
+            let con_volumen = !dormida || (os.music.con_audifonos() && os.music.playing);
             match a {
                 Aviso::Dedo { .. } if !dormida => traductor.traducir(a, &mut eventos),
                 Aviso::Dedo { .. } => {}
@@ -1107,14 +1257,24 @@ pub fn principal(mut o: Opciones) -> i32 {
                 }
                 Aviso::Tecla { codigo: tactil::KEY_VOLUMEUP, pulsada } => {
                     vol_mas = pulsada;
-                    if pulsada && !dormida {
+                    if pulsada && con_volumen {
                         os.boton_de_volumen(true, ahora);
                     }
                 }
                 Aviso::Tecla { codigo: tactil::KEY_VOLUMEDOWN, pulsada } => {
                     vol_menos = pulsada;
-                    if pulsada && !dormida {
+                    if pulsada && con_volumen {
                         os.boton_de_volumen(false, ahora);
+                    }
+                }
+                // Los botones de música (el del cable de los audífonos), también dormida.
+                Aviso::Tecla { codigo, pulsada: true } => {
+                    os.music.ensure_scanned();
+                    match codigo {
+                        tactil::KEY_MEDIA | tactil::KEY_PLAYPAUSE => os.music.toggle(ahora),
+                        tactil::KEY_NEXTSONG => os.music.next(ahora, true),
+                        tactil::KEY_PREVIOUSSONG => os.music.prev(ahora),
+                        _ => {}
                     }
                 }
                 Aviso::Tecla { .. } => {}
@@ -1151,6 +1311,11 @@ pub fn principal(mut o: Opciones) -> i32 {
         if let Some(p) = &puerto {
             p.vaciar_aviso();
             p.fijar_permiso(os.puerto.permiso);
+            p.fijar_bloqueo(os.pide_pin());
+            // Mientras un computador da órdenes o espera respuesta, la pantalla no se apaga.
+            if p.hubo_uso() || permiso_en_espera.is_some() {
+                ultimo_uso = ahora;
+            }
             os.puerto.conectado = p.conectado();
             while let Ok(pedido) = p.pedidos.try_recv() {
                 let texto = pedido.texto.as_str();
@@ -1219,9 +1384,12 @@ pub fn principal(mut o: Opciones) -> i32 {
             if let Some(si) = respuesta {
                 a.contestar(si);
             }
-            if aparece && dormida {
-                dormida = false;
-                despertar = true;
+            if aparece {
+                ultimo_uso = ahora;
+                if dormida {
+                    dormida = false;
+                    despertar = true;
+                }
             }
             // Lo que el computador cambió: se vuelve a mirar la carpeta y se avisa lo que llegó.
             let novedades = a.novedades();
@@ -1252,6 +1420,9 @@ pub fn principal(mut o: Opciones) -> i32 {
                 "salir" => salir = true,
                 "reiniciar" | "apagar" | "recuperacion" if o.inicio => {
                     os.guardar_ahora();
+                    if let Some(b) = &mut bluetooth {
+                        b.cerrar();
+                    }
                     inicio::terminar(match pedido.as_str() {
                         "apagar" => inicio::Final::Apagar,
                         "recuperacion" => inicio::Final::Recuperacion,
@@ -1265,10 +1436,33 @@ pub fn principal(mut o: Opciones) -> i32 {
             registrar("salida pedida desde el panel rápido");
             break;
         }
+        if despertar {
+            ultimo_uso = ahora;
+        }
+        // Sin uso, la pantalla se apaga sola. Un momento antes baja la luz.
+        if !dormida {
+            let estado = reposo(ahora - ultimo_uso, os.settings.apagar_tras, os.phase != Phase::Desktop);
+            if estado == Reposo::Apagada {
+                registrar("sin uso: se apaga la pantalla");
+                dormida = true;
+                dormir = true;
+            } else if (estado == Reposo::PorApagarse) != atenuada {
+                atenuada = !atenuada;
+                let brillo = os.settings.brightness;
+                luz.luz(if atenuada { brillo * 0.3 } else { brillo }.max(0.04));
+            }
+        }
         if dormir {
+            atenuada = false;
             // Dormir: sin luz, bloqueado, con el panel de imagen y el táctil apagados.
             luz.luz(0.0);
-            os.phase = Phase::Lock;
+            os.bloquear();
+            if let Some(p) = &puerto {
+                p.fijar_bloqueo(os.pide_pin());
+            }
+            if let Some(a) = &archivos_usb {
+                a.fijar(os.archivos_usb.permiso, false);
+            }
             os.guardar_ahora();
             let _ = pantalla.encender(false);
             for d in entradas.iter().filter(|d| d.tactil) {
@@ -1316,6 +1510,10 @@ pub fn principal(mut o: Opciones) -> i32 {
         // 4. Un fotograma: el sistema decide qué pintar y el dibujante pone los píxeles.
         let t0 = Instant::now();
         let (pedida, dano) = motor.fotograma(&mut os, ahora, eventos);
+        // En el fotograma pudo bloquearse o desbloquearse: el puerto lo sabe de inmediato.
+        if let Some(p) = &puerto {
+            p.fijar_bloqueo(os.pide_pin());
+        }
         let t1 = Instant::now();
         let cambio = if primero { Some(Dano::todo(motor.lienzo.ancho, motor.lienzo.alto)) } else { dano };
         if let Some(zona) = cambio {
@@ -1373,6 +1571,9 @@ pub fn principal(mut o: Opciones) -> i32 {
         }
     }
     os.guardar_ahora();
+    if let Some(b) = &mut bluetooth {
+        b.cerrar();
+    }
     luz.luz(os.settings.brightness.max(0.2));
     if o.inicio {
         // Volumen+ y Volumen− juntos (o el fin de una prueba): reiniciar. Si era la prueba de

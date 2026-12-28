@@ -445,4 +445,39 @@ fn las_ordenes_de_medicion() {
     assert_eq!(interpretar("share closed"), ("compartir cerrado".to_string(), Idioma::En));
     assert_eq!(interpretar("compartir preguntar"), ("compartir preguntar".to_string(), Idioma::Es));
     assert!(crate::directo::puerto::ordenes::es_del_sistema("compartir siempre"));
+    // «bluetooth» se dice igual en los dos idiomas: manda la palabra que sigue.
+    for (pedida, queda, idioma) in [
+        ("bluetooth", "bluetooth", Idioma::Es),
+        ("bluetooth status", "bluetooth estado", Idioma::En),
+        ("bluetooth on", "bluetooth encender", Idioma::En),
+        ("bluetooth connect AB:CD:EF:12:34:56", "bluetooth conectar AB:CD:EF:12:34:56", Idioma::En),
+        ("bluetooth tone 3", "bluetooth tono 3", Idioma::En),
+        ("bluetooth olvidar AB:CD:EF:12:34:56", "bluetooth olvidar AB:CD:EF:12:34:56", Idioma::Es),
+    ] {
+        assert_eq!(interpretar(pedida), (queda.to_string(), idioma), "{pedida}");
+    }
+    assert!(crate::directo::puerto::ordenes::es_del_sistema("bluetooth buscar"));
+}
+
+#[test]
+fn bloqueado_con_pin_el_puerto_no_deja_mas_que_el_dedo() {
+    use crate::directo::puerto::ordenes;
+    use std::path::Path;
+    // Lo que se puede: lo mismo que con el equipo en la mano.
+    for si in ["", "ayuda", "estado", "captura", "tocar 1 2", "deslizar 1 2 3 4", "texto 1234", "intro", "tecla encendido", "bloquear", "dormir", "despertar", "girar", "reiniciar", "reiniciar recuperacion", "apagar"] {
+        assert!(ordenes::permitida_con_pin(si), "{si}");
+    }
+    // Lo que no: leer, escribir, abrir o cambiar algo sin pasar por la pantalla.
+    for no in [
+        "registro", "kernel", "dmesg", "memoria", "procesos", "ver /proc/mounts", "medir", "abrir notas", "inicio", "atras", "desbloquear", "compartir siempre", "archivos", "ls", "leer estado.json",
+        "cat estado.json", "escribir a", "borrar a", "suma a", "sonido oir", "actualizar 1 2", "bluetooth", "bluetooth conectar AB:CD:EF:12:34:56", "cualquier cosa",
+    ] {
+        assert!(!ordenes::permitida_con_pin(no), "{no}");
+    }
+    // Y ni desbloqueado se toca por aquí el archivo del PIN.
+    let datos = Path::new("/datos/oxido");
+    for ruta in ["bloqueo.json", "/bloqueo.json", "./bloqueo.json", "bloqueo.json.nuevo"] {
+        assert!(ordenes::ruta_segura(datos, ruta).is_none(), "{ruta}");
+    }
+    assert!(ordenes::ruta_segura(datos, "Documentos/bloqueo.json").is_some(), "un documento que se llame igual es otra cosa");
 }

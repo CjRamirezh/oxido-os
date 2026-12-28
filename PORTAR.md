@@ -362,6 +362,7 @@ mismo que las opciones del mismo nombre de `oxido-directo --ayuda` (`oxido.barra
 | «Attempted to kill init… exitcode=0x00007f00» apenas monta la raíz | Faltan `/dev/null` y `/dev/console` en la raíz instalada | `scripts/sistema.sh actualizar` los crea |
 | Desde el PC parece apagado | Sin Android no hay adb, y el puerto de diagnóstico está cerrado | Mirar la pantalla; abrir el puerto en Ajustes › Conexiones |
 | `adb devices` lo muestra «unauthorized» | El puerto está en «Preguntar cada vez» | Aceptar en la pantalla del equipo |
+| `adb` conecta, pero las órdenes dicen que está bloqueado con PIN | Tiene PIN y está bloqueado | Desbloquearlo en su pantalla; si se olvidó, `scripts/sistema.sh pin quitar` desde la recuperación |
 | En el administrador de archivos aparece, pero vacío | Está bloqueado, o espera que acepten en su pantalla | Desbloquearlo; aceptar la pregunta |
 | Música avanza pero no se oye nada | El perfil no describe el sonido, o el camino al parlante no es ese | `adb shell sonido`; ver «El sonido en otro equipo» |
 | Una canción no suena o va lenta y las demás sí | Está grabada a una frecuencia que la salida no acepta | Sacar esa frecuencia de `sonido.frecuencias`: el sistema la convierte |
@@ -392,15 +393,35 @@ llenarla, con el equipo corriendo Óxido OS y el puerto de diagnóstico abierto:
 5. **¿Suena?** `adb shell sonido oir 4`, `adb shell sonido tono 2`, y traer `oido.wav`: si el
    tono está en la grabación, suena. Para eso hay que armar también el micrófono
    (`sonido.entrada` y `sonido.microfono`, de las rutas de grabación del mismo archivo).
-6. **Las frecuencias.** Probar canciones a 44 100, 48 000 y 22 050 Hz: las que suenan bien
+6. **Los audífonos.** Si el kernel tiene un dispositivo de entrada para el enchufe, Óxido OS lo
+   usa solo: al enchufarlos, `adb shell registro` lo dice. Falta decirle el camino, en
+   `sonido.audifonos`: la ruta `media-headset` del mismo archivo y sus ganancias
+   (`gain-media-headset`, en `mixer_gains.xml`). No subir esas ganancias: es lo que va al oído.
+   `adb shell sonido ruta audifonos` lo arma sin enchufar nada, para probar los controles.
+7. **Las frecuencias.** Probar canciones a 44 100, 48 000 y 22 050 Hz: las que suenan bien
    van en `sonido.frecuencias`; las demás las convierte el sistema.
 
 En la SM-T510 la ruta de Android no sirvió tal cual (pasa por una salida «de tiempo real» que
 alimenta un servicio del fabricante) y hubo que encontrar otra con el paso 4 y 5.
 
+## El Bluetooth sin Android
+
+Óxido OS trae su propia pila; del equipo solo necesita un dispositivo por el que hablarle al chip en
+HCI sobre H4 (un byte de tipo y el paquete). En `adb shell ver /proc/devices` se ven los candidatos.
+Se anota en el perfil, en `bluetooth.dispositivo`, y se prueba con `adb shell bluetooth encender`:
+si el registro dice «chip con HCI …», el chip contesta.
+
+Si el controlador del kernel lee él mismo el firmware desde `/vendor`, como el de Samsung (`scsc`),
+la partición va en `bluetooth.firmware`: Óxido OS abre el chip desde una carpeta donde `/vendor` es
+esa partición. Un kernel con Bluetooth propio (`CONFIG_BT`) puede quedarse con el chip: ahí el
+dispositivo no estará libre.
+
 ## Lo que falta
 
-- Sin Android no hay manejo del Wi-Fi, ni audífonos ni Bluetooth para el sonido.
+- Sin Android no hay manejo del Wi-Fi. Los audífonos con cable están escritos, sin comprobar en un
+  equipo real. El Bluetooth está probado en un solo equipo, con un solo parlante.
+- El Bluetooth de los chips que piden su firmware por el mismo canal (la mayoría de los Broadcom,
+  Qualcomm y Realtek en un puerto serie): Óxido OS todavía no sabe cargárselo.
 - Imágenes de arranque con cabecera distinta de la versión 1, y equipos con el arranque
   repartido en varias particiones.
 - Kernels cuyos controladores de pantalla o táctil son módulos con dependencias.

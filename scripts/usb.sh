@@ -40,7 +40,10 @@ case "${1:-ayuda}" in
   foto | screenshot | photo)
     comprobar
     DESTINO="${2:-captura.png}"
-    "${ADB[@]}" exec-out captura > "$DESTINO"
+    "${ADB[@]}" exec-out captura > "$DESTINO.parcial"
+    # exec-out no dice si la orden resultó: si no llegó un PNG, lo que llegó es la explicación.
+    [ "$(head -c 4 "$DESTINO.parcial" | tail -c 3)" = PNG ] || { cat "$DESTINO.parcial" >&2; echo >&2; rm -f "$DESTINO.parcial"; exit 1; }
+    mv "$DESTINO.parcial" "$DESTINO"
     echo "captura guardada en $DESTINO"
     ;;
   traer | pull)

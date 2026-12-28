@@ -18,10 +18,13 @@ pub mod directo;
 pub mod sonido;
 
 mod apps;
+pub mod bloqueo;
+pub mod bluetooth;
 mod guide;
 mod keyboard;
 pub mod memoria;
 mod music;
+mod pin;
 mod tunes;
 // PDFCraft es un proyecto aparte: solo entra en la compilación «con PDFCraft»
 // (con-pdfcraft/Cargo.toml). Sin él, el sistema es el mismo con una app menos.
@@ -37,6 +40,8 @@ mod tests;
 mod tests_perfil;
 #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
 mod tests_directo;
+#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+mod tests_bluetooth;
 #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
 mod tests_puerto;
 #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
@@ -226,8 +231,13 @@ pub struct Settings {
     pub brightness: f32,
     pub wallpaper: usize,
     pub icon_size: f32,
+    /// Minutos sin usarla tras los que la pantalla se apaga sola (0 = nunca).
+    pub apagar_tras: u32,
     pub page: usize,
 }
+
+/// Lo que se puede elegir en Ajustes para `apagar_tras`, en minutos.
+pub const APAGAR_TRAS: [u32; 6] = [1, 2, 5, 10, 30, 0];
 
 pub struct Note {
     pub title: String,
@@ -307,12 +317,21 @@ pub struct OsApp {
     pub puerto: plataforma::PuertoUsb,
     /// Los archivos por USB: Documentos y Música, en el administrador de archivos de un computador.
     pub archivos_usb: plataforma::PuertoUsb,
+    /// El Bluetooth, cuando lo maneja Óxido OS.
+    pub bluetooth: bluetooth::Bluetooth,
     pub charging: bool,
     pub battery: f32,
     pub boot_time: f64,
     pub toast: Option<(String, f64)>,
     rng: u64,
     lock_drag: f32,
+    /// El PIN de la pantalla de bloqueo, si la persona puso uno.
+    pub bloqueo: bloqueo::Bloqueo,
+    /// El teclado de números: en la pantalla de bloqueo, o en Ajustes al cambiar el PIN.
+    pub(crate) teclado_pin: Option<pin::TecladoPin>,
+    /// Óxido OS maneja la pantalla del equipo y la puede apagar sola. (En el PC y en Android la
+    /// maneja otro.)
+    pub apaga_la_pantalla: bool,
     shot_path: Option<String>,
     frame: u64,
     shot_requested_at: Option<u64>,
@@ -360,12 +379,16 @@ impl OsApp {
             music: music::MusicState::new(data.join("Música")),
             store: store::StoreState::new(),
             installed: store::load_installed(&data),
+            bloqueo: bloqueo::Bloqueo::leer(&data),
+            teclado_pin: None,
+            apaga_la_pantalla: false,
             data_dir: data,
             guardado: memoria::Registro::default(),
             equipo: plataforma::Equipo::simulado(),
             pedidos: Vec::new(),
             puerto: plataforma::PuertoUsb::default(),
             archivos_usb: plataforma::PuertoUsb::default(),
+            bluetooth: Default::default(),
             charging: false,
             phase: if skip_intro { Phase::Desktop } else { Phase::Boot(0.0) },
             open: Vec::new(),
@@ -381,6 +404,7 @@ impl OsApp {
                 dnd: false,
                 autorotate: true,
                 saver: false,
+                apagar_tras: 5,
                 brightness: 0.85,
                 wallpaper: 0,
                 icon_size: 76.0,
@@ -482,9 +506,45 @@ impl OsApp {
     pub fn boton_de_volumen(&mut self, sube: bool, t: f64) {
         let paso = if sube { 1.0 } else { -1.0 };
         self.music.set_volume(((self.music.volume * 10.0).round() + paso) / 10.0);
+        self.avisar_volumen(t);
+    }
+
+    /// Dice en pantalla en cuánto quedó el volumen.
+    pub fn avisar_volumen(&mut self, t: f64) {
         // Sin sonido (un equipo cuyo perfil no dice cómo sacarlo) se dice, para no aparentar.
         let nota = if self.music.audio_off { " · el sonido aún no está disponible" } else { "" };
-        self.toast = Some((format!("Volumen {:.0} %{nota}", self.music.volume * 100.0), t));
+        let de_que = match self.music.destino {
+            plataforma::Destino::Parlante => "Volumen",
+            plataforma::Destino::Audifonos => "Volumen de los audífonos",
+            plataforma::Destino::Bluetooth => "Volumen por Bluetooth",
+        };
+        self.toast = Some((format!("{de_que} {:.0} %{nota}", self.music.volume * 100.0), t));
+    }
+
+    /// Cambió por dónde sale el sonido (audífonos enchufados, uno por Bluetooth, o ya no): la
+    /// música cambia de salida, y se avisa.
+    pub fn salida_de_sonido(&mut self, destino: plataforma::Destino, t: f64) {
+        use plataforma::Destino;
+        let antes = self.music.destino;
+        if antes == destino {
+            return;
+        }
+        let sonaba = self.music.playing;
+        self.music.usar_salida(destino, t);
+        let volumen = format!("volumen {:.0} %", self.music.volume * 100.0);
+        let fuera = if antes == Destino::Bluetooth { "Bluetooth desconectado" } else { "Audífonos fuera" };
+        self.avisar_a(
+            match destino {
+                Destino::Audifonos => format!("Audífonos puestos · {volumen}"),
+                Destino::Bluetooth => {
+                    let nombre = self.bluetooth.vista.con_sonido().map(|a| a.nombre.as_str()).unwrap_or("Bluetooth");
+                    format!("El sonido sale por «{nombre}» · {volumen}")
+                }
+                Destino::Parlante if sonaba => format!("{fuera}: la música quedó en pausa"),
+                Destino::Parlante => fuera.to_string(),
+            },
+            t,
+        );
     }
 
     /// Memoria total del equipo en MiB: la real, o la de la tablet en el simulador.
@@ -562,7 +622,7 @@ impl OsApp {
             }
             TermAction::Lock => {
                 self.term.lines.push("pantalla bloqueada".into());
-                self.phase = Phase::Lock;
+                self.bloquear();
             }
         }
     }
@@ -572,7 +632,30 @@ impl OsApp {
         self.current = None;
         self.show_recents = false;
         self.quick_panel = false;
+        self.teclado_pin = None;
         self.phase = Phase::Boot(now);
+    }
+
+    /// Muestra la pantalla de bloqueo.
+    pub fn bloquear(&mut self) {
+        self.phase = Phase::Lock;
+        self.teclado_pin = None;
+        self.lock_drag = 0.0;
+    }
+
+    /// Está bloqueada y hace falta el PIN para entrar.
+    pub fn pide_pin(&self) -> bool {
+        self.phase != Phase::Desktop && self.bloqueo.hay_pin()
+    }
+
+    /// Entra al escritorio sin pasar por la pantalla de bloqueo (una orden desde fuera, una
+    /// opción al partir). Con la tablet bloqueada con PIN no entra, y devuelve `false`.
+    pub fn entrar(&mut self) -> bool {
+        if self.pide_pin() {
+            return false;
+        }
+        self.phase = Phase::Desktop;
+        true
     }
 
     fn colors(&self) -> Palette {
@@ -944,12 +1027,19 @@ impl OsApp {
             self.kb.target = None;
         }
         // Un PC pide pasar por el puerto de diagnóstico: se pregunta por encima de todo,
-        // también de la pantalla de bloqueo. Para ver los archivos se pregunta solo con el
-        // equipo desbloqueado.
-        if self.puerto.pregunta {
+        // también de la pantalla de bloqueo, salvo que tenga PIN: ahí contesta solo quien lo
+        // sabe. Para ver los archivos se pregunta solo con el equipo desbloqueado.
+        if self.puerto.pregunta && !self.pide_pin() {
             self.ui_pregunta_usb(&ctx, full, pal, false);
         } else if self.archivos_usb.pregunta && self.phase == Phase::Desktop {
             self.ui_pregunta_usb(&ctx, full, pal, true);
+        } else if self.phase == Phase::Desktop {
+            self.ui_pregunta_bluetooth(&ctx, full, pal);
+        }
+
+        // El teclado del PIN, cuando se pone o se cambia desde Ajustes.
+        if self.phase == Phase::Desktop && self.teclado_pin.is_some() {
+            self.ui_cambiar_pin(&ctx, full, pal, now);
         }
 
         // Brillo: si el equipo no cambia el brillo de verdad, se oscurece el dibujo.
@@ -984,35 +1074,28 @@ impl OsApp {
                 "Un computador conectado por el cable USB pide usar el puerto de diagnóstico. Podrá ver la pantalla, manejar la tablet y leer y cambiar sus datos, hasta que se desconecte.",
             )
         };
-        let mut respuesta = None;
-        egui::Area::new(Id::unique("pregunta_del_puerto")).order(Order::Foreground).fixed_pos(full.min).show(ctx, |ui| {
-            // El fondo se oscurece y se queda con los toques: nada de atrás responde mientras tanto.
-            labeled(ui, full, Id::unique("pregunta_del_puerto_fondo"), Sense::click_and_drag(), "Fondo de la pregunta");
-            ui.painter().rect_filled(full, 0.0, Color32::from_black_alpha(170));
-            let caja = Rect::from_center_size(full.center(), vec2(full.width().min(560.0) - 32.0, 250.0));
-            ui.painter().rect_filled(caja, 18.0, pal.panel);
-            ui.painter().rect_stroke(caja, 18.0, Stroke::new(1.0, pal.line), StrokeKind::Inside);
-            let dentro = caja.shrink(24.0);
-            ui.scope_builder(UiBuilder::new().max_rect(dentro), |ui| {
-                ui.label(egui::RichText::new(titulo).size(21.0).color(pal.text));
-                ui.add_space(4.0);
-                ui.label(egui::RichText::new(explicacion).size(15.0).color(pal.sub));
-            });
-            let alto = 46.0;
-            let ancho = (dentro.width() - 16.0) / 2.0;
-            let no = Rect::from_min_size(pos2(dentro.left(), dentro.bottom() - alto), vec2(ancho, alto));
-            let si = Rect::from_min_size(pos2(no.right() + 16.0, no.top()), vec2(ancho, alto));
-            if ui.put(no, egui::Button::new(egui::RichText::new("No permitir").size(16.0).color(pal.text)).fill(pal.panel2)).clicked() {
-                respuesta = Some(false);
-            }
-            if ui.put(si, egui::Button::new(egui::RichText::new("Permitir").size(16.0).color(Color32::WHITE)).fill(pal.accent)).clicked() {
-                respuesta = Some(true);
-            }
-        });
-        if respuesta.is_some() {
+        if let Some(si) = pregunta_encima(ctx, full, pal, titulo, explicacion, "No permitir", Some("Permitir")) {
             let puerta = if documentos { &mut self.archivos_usb } else { &mut self.puerto };
-            puerta.respuesta = respuesta;
+            puerta.respuesta = Some(si);
             puerta.pregunta = false;
+        }
+    }
+
+    /// Lo que un aparato Bluetooth necesita que la persona conteste para emparejarse.
+    fn ui_pregunta_bluetooth(&mut self, ctx: &egui::Context, full: Rect, pal: Palette) {
+        let Some(p) = &self.bluetooth.vista.pregunta else { return };
+        let (nombre, codigo) = (&p.nombre, p.codigo);
+        let codigo = format!("{:03} {:03}", codigo / 1000, codigo % 1000);
+        let respuesta = if p.escribirlo {
+            let texto = format!("Escribe este número en «{nombre}» y confirma ahí:\n\n{codigo}");
+            pregunta_encima(ctx, full, pal, "Emparejar por Bluetooth", &texto, "Cancelar", None)
+        } else {
+            let texto = format!("¿«{nombre}» muestra este mismo número?\n\n{codigo}\n\nSi es otro, alguien más podría estar metiéndose entre los dos.");
+            pregunta_encima(ctx, full, pal, "Emparejar por Bluetooth", &texto, "No es el mismo", Some("Es el mismo"))
+        };
+        if let Some(si) = respuesta {
+            self.bluetooth.vista.pregunta = None;
+            self.bluetooth.pedir(bluetooth::Pedido::Contestar(si));
         }
     }
 
@@ -1128,24 +1211,28 @@ impl OsApp {
         let skip = labeled(ui, full, Id::unique("boot"), Sense::click(), "Saltar arranque");
         if t > total + 0.4 || skip.clicked() {
             self.boot_time = now;
-            self.phase = Phase::Lock;
+            self.bloquear();
         }
     }
 
     // ---------- pantalla de bloqueo ----------
     fn ui_lock(&mut self, ui: &mut Ui, full: Rect) {
+        if self.teclado_pin.is_some() {
+            self.ui_lock_pin(ui, full);
+            return;
+        }
         let resp = labeled(ui, full, Id::unique("lock"), Sense::click_and_drag(), "Desbloquear");
         if resp.dragged() {
             self.lock_drag = (self.lock_drag - resp.drag_delta().y).max(0.0);
         }
         if resp.drag_stopped() {
             if self.lock_drag > 120.0 {
-                self.phase = Phase::Desktop;
+                self.abrir_bloqueo();
             }
             self.lock_drag = 0.0;
         }
         if resp.clicked() || ui.input(|i| i.key_pressed(egui::Key::Space) || i.key_pressed(egui::Key::Enter)) {
-            self.phase = Phase::Desktop;
+            self.abrir_bloqueo();
             self.lock_drag = 0.0;
         }
         let off = -self.lock_drag;
@@ -1180,7 +1267,8 @@ impl OsApp {
             Color32::from_white_alpha(220),
         );
         // Bloqueada, pero si un computador la está manejando o mirando por USB, que se vea.
-        if let Some(letrero) = self.letrero_usb() {
+        let pide_pasar = self.puerto.pregunta && self.bloqueo.hay_pin();
+        if let Some(letrero) = if pide_pasar { Some("Un computador pide pasar: desbloquea para contestarle") } else { self.letrero_usb() } {
             p.text(lc + vec2(0.0, 84.0), Align2::CENTER_CENTER, letrero, FontId::proportional(13.0), Color32::from_rgb(255, 196, 120));
         }
     }
@@ -1507,8 +1595,17 @@ impl OsApp {
             }
             x -= 26.0;
         }
-        if self.settings.bluetooth && !self.settings.airplane {
-            p.text(pos2(x, y), Align2::RIGHT_CENTER, "BT", FontId::proportional(12.0), Color32::WHITE);
+        // Donde lo maneja Óxido OS, se ve si está andando de verdad y si hay algo conectado.
+        let bt = if self.bluetooth.disponible {
+            use bluetooth::{Encendido, Enlace};
+            let v = &self.bluetooth.vista;
+            let conectado = v.aparatos.iter().any(|a| matches!(a.enlace, Enlace::Conectado | Enlace::Sonido));
+            (v.encendido == Encendido::Listo).then_some(if conectado { Color32::WHITE } else { Color32::from_white_alpha(90) })
+        } else {
+            (self.settings.bluetooth && !self.settings.airplane).then_some(Color32::WHITE)
+        };
+        if let Some(color) = bt {
+            p.text(pos2(x, y), Align2::RIGHT_CENTER, "BT", FontId::proportional(12.0), color);
         }
         let ch = r.center();
         let cs = Stroke::new(1.5, Color32::from_white_alpha(120));
@@ -1628,7 +1725,7 @@ impl OsApp {
             p.text(
                 r.center() + vec2(0.0, 32.0),
                 Align2::CENTER_CENTER,
-                if *on { "Activado" } else { "Desactivado" },
+                if i == 1 && self.bluetooth.disponible { self.bluetooth.en_una_palabra(*on) } else if *on { "Activado" } else { "Desactivado" },
                 FontId::proportional(10.5),
                 Color32::from_white_alpha(190),
             );
@@ -1636,16 +1733,17 @@ impl OsApp {
                 flip = Some(i);
             }
         }
-        // Con un equipo real, Wi-Fi, Bluetooth y modo avión no son interruptores de mentira:
-        // o los maneja Android (se abren sus ajustes) o todavía no se pueden cambiar.
+        // Con un equipo real, Wi-Fi, Bluetooth y modo avión no son interruptores de mentira: o los
+        // maneja Android (se abren sus ajustes), o Óxido OS (el Bluetooth, en los equipos cuyo
+        // perfil dice cómo), o todavía no se pueden cambiar.
         if let (Some(i), true) = (flip, self.equipo.es_real()) {
-            if i <= 2 {
+            if i <= 2 && !(i == 1 && self.bluetooth.disponible) {
                 flip = None;
                 if self.equipo.accion("ajustes-android") {
                     self.quick_panel = false;
                 } else {
                     let ctx = ui.ctx().clone();
-                    self.notify(&ctx, "Sin Android, Óxido OS todavía no maneja las conexiones");
+                    self.notify(&ctx, if i == 1 { "Óxido OS no sabe manejar el Bluetooth de este equipo" } else { "Sin Android, Óxido OS todavía no maneja las redes" });
                 }
             }
         }
@@ -1801,13 +1899,13 @@ pub fn desktop_main() -> eframe::Result<()> {
             let mut app = OsApp::new(cc, shot);
             // `--abrir <app>` abre una app al empezar (p. ej. --abrir guia).
             if let Some(id) = open_arg.as_deref().and_then(AppId::from_name) {
-                app.phase = Phase::Desktop;
-                app.open_app(id);
+                if app.entrar() {
+                    app.open_app(id);
+                }
             }
             // `--pdf <archivo>` abre ese PDF en PDFCraft (o uno de la biblioteca por su nombre).
             #[cfg(feature = "pdfcraft")]
-            if let Some(f) = pdf_arg.as_deref() {
-                app.phase = Phase::Desktop;
+            if let Some(f) = pdf_arg.as_deref().filter(|_| app.entrar()) {
                 app.open_app(AppId::Pdf);
                 app.pdf.ensure_docs();
                 let direct = std::path::PathBuf::from(f);
@@ -1823,4 +1921,36 @@ pub fn desktop_main() -> eframe::Result<()> {
             Ok(Box::new(app))
         }),
     )
+}
+
+/// Una pregunta por encima de todo lo demás. Devuelve lo que la persona contestó, cuando contesta.
+fn pregunta_encima(ctx: &egui::Context, full: Rect, pal: Palette, titulo: &str, explicacion: &str, no_dice: &str, si_dice: Option<&str>) -> Option<bool> {
+    let mut respuesta = None;
+    egui::Area::new(Id::unique("pregunta_del_puerto")).order(Order::Foreground).fixed_pos(full.min).show(ctx, |ui| {
+        // El fondo se oscurece y se queda con los toques: nada de atrás responde mientras tanto.
+        labeled(ui, full, Id::unique("pregunta_del_puerto_fondo"), Sense::click_and_drag(), "Fondo de la pregunta");
+        ui.painter().rect_filled(full, 0.0, Color32::from_black_alpha(170));
+        let caja = Rect::from_center_size(full.center(), vec2(full.width().min(560.0) - 32.0, 250.0));
+        ui.painter().rect_filled(caja, 18.0, pal.panel);
+        ui.painter().rect_stroke(caja, 18.0, Stroke::new(1.0, pal.line), StrokeKind::Inside);
+        let dentro = caja.shrink(24.0);
+        ui.scope_builder(UiBuilder::new().max_rect(dentro), |ui| {
+            ui.label(egui::RichText::new(titulo).size(21.0).color(pal.text));
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new(explicacion).size(15.0).color(pal.sub));
+        });
+        let alto = 46.0;
+        let ancho = (dentro.width() - 16.0) / 2.0;
+        let no = Rect::from_min_size(pos2(dentro.left(), dentro.bottom() - alto), vec2(ancho, alto));
+        let si = Rect::from_min_size(pos2(no.right() + 16.0, no.top()), vec2(ancho, alto));
+        if ui.put(no, egui::Button::new(egui::RichText::new(no_dice).size(16.0).color(pal.text)).fill(pal.panel2)).clicked() {
+            respuesta = Some(false);
+        }
+        if let Some(si_dice) = si_dice {
+            if ui.put(si, egui::Button::new(egui::RichText::new(si_dice).size(16.0).color(Color32::WHITE)).fill(pal.accent)).clicked() {
+                respuesta = Some(true);
+            }
+        }
+    });
+    respuesta
 }

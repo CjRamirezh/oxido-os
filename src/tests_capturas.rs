@@ -133,6 +133,34 @@ fn genera_las_capturas() {
     e.os.phase = Phase::Lock;
     e.guardar(c, "bloqueo");
 
+    // Bloqueada con PIN, a medio escribirlo y después de un error.
+    let mut e = Escena::nueva();
+    e.os.bloqueo.poner("2468").unwrap();
+    e.os.phase = Phase::Lock;
+    e.esperar(0.2);
+    e.intro();
+    e.escribir("1357");
+    e.intro();
+    e.escribir("24");
+    e.guardar(c, "pin");
+
+    let mut e = Escena::con(AppId::Settings);
+    e.os.settings.page = 4;
+    e.guardar(c, "seguridad");
+
+    // El Bluetooth, en un equipo que lo maneja: un audífono sonando y otros aparatos cerca.
+    let mut e = Escena::con(AppId::Settings);
+    e.os.equipo = crate::plataforma::Equipo::con_puente(Box::new(crate::tests::KernelDePrueba));
+    e.os.settings.bluetooth = true;
+    e.os.bluetooth.disponible = true;
+    e.os.bluetooth.vista = {
+        use crate::bluetooth::{Aparato, Direccion, Encendido, Enlace, Vista};
+        let aparato = |n: u8, nombre: &str, clase, guardado, enlace| Aparato { direccion: Direccion([n; 6]), nombre: nombre.into(), clase, guardado, enlace, aviso: None };
+        let aparatos = vec![aparato(1, "Audífonos de estudio", 0x240404, true, Enlace::Sonido), aparato(2, "Parlante de la cocina", 0x240414, true, Enlace::Suelto), aparato(3, "Parlante portátil", 0x240414, false, Enlace::Suelto)];
+        Vista { encendido: Encendido::Listo, aparatos, ..Default::default() }
+    };
+    e.guardar(c, "bluetooth");
+
     Escena::nueva().guardar(c, "escritorio");
 
     let mut e = Escena::nueva();
@@ -153,7 +181,7 @@ fn genera_las_capturas() {
 
     // Ajustes, en «Acerca de la tablet»: lo que dice el perfil del equipo.
     let mut e = Escena::con(AppId::Settings);
-    e.os.settings.page = 4;
+    e.os.settings.page = 5;
     e.guardar(c, "ajustes");
 
     // Monitor, con unos segundos de historia en el gráfico.

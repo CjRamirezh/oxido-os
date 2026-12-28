@@ -25,7 +25,8 @@ use std::time::{Duration, Instant};
 const PEDIDOS: &str = "/sys/class/firmware";
 /// Dónde el kernel busca por su cuenta antes de pedirle a nadie.
 const DONDE_BUSCA_EL_KERNEL: &str = "/sys/module/firmware_class/parameters/path";
-const MONTAJE: &str = "/tmp/firmware";
+/// Dónde queda montada la partición del fabricante.
+pub const MONTAJE: &str = "/tmp/firmware";
 
 /// Lo que se ha entregado (o no se pudo) en este arranque, para contarlo.
 static ANOTADO: Mutex<Vec<String>> = Mutex::new(Vec::new());

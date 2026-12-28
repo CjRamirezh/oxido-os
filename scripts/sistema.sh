@@ -17,6 +17,7 @@
 #   scripts/sistema.sh documentos <cerrado|preguntar|siempre>
 #                                    lo mismo para los documentos por USB (la tablet en el
 #                                    administrador de archivos de un computador)
+#   scripts/sistema.sh pin quitar    saca el PIN de la pantalla de bloqueo, para quien lo olvidó
 #   scripts/sistema.sh datos         qué hay en la partición de datos de Óxido OS (solo lee)
 #   scripts/sistema.sh datos formatear
 #                                    BORRA la partición de datos del perfil y la deja en ext4, lista
@@ -192,6 +193,13 @@ case "${1:-}" in
       || { echo "No se pudo dejar el pedido en el disco de datos." >&2; exit 1; }
     echo "En el próximo arranque de Óxido OS los documentos por USB quedan: $2"
     ;;
+  pin)
+    [ "${2:-}" = quitar ] || { echo "pin quitar" >&2; exit 64; }
+    comprobar
+    en "mkdir -p $MD && mount -t ext4 $DATOS $MD && rm -f $MD/oxido/bloqueo.json && sync && umount $MD" \
+      || { echo "No se pudo quitar el PIN del disco de datos." >&2; exit 1; }
+    echo "Sin PIN: en el próximo arranque Óxido OS se desbloquea deslizando. Lo demás quedó como estaba."
+    ;;
   datos)
     comprobar
     NOMBRE_DATOS="$(perfil sin_android.particion_datos)"
@@ -267,5 +275,5 @@ case "${1:-}" in
     [ "$(en "dd if=$PARTICION bs=4096 count=$BLOQUES 2>/dev/null | sha256sum" | cut -d' ' -f1)" = "$(suma_local "$RESPALDO")" ] || { echo "¡La partición no quedó igual al respaldo!" >&2; exit 1; }
     echo "Restaurado y verificado."
     ;;
-  *) sed -n 2,22p "$0" ;;
+  *) sed -n '2,/^set -/{/^#/p}' "$0" ;;
 esac
