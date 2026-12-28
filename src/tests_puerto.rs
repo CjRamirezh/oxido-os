@@ -497,16 +497,24 @@ fn bloqueado_con_pin_el_puerto_no_deja_mas_que_el_dedo() {
 fn el_registro_del_arranque_anterior_junta_lo_que_guardo_el_kernel() {
     use crate::directo::puerto::ordenes::registro_del_arranque_anterior;
     let carpeta = std::env::temp_dir().join(format!("oxido-pstore-{}", std::process::id()));
+    let suelto = std::env::temp_dir().join(format!("oxido-last-kmsg-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&carpeta);
-    // Sin la carpeta (el kernel no ofrece guardar nada) y con la carpeta vacía: no hay registro.
-    assert!(registro_del_arranque_anterior(&carpeta).is_err());
+    let _ = std::fs::remove_file(&suelto);
+    let fuentes = [carpeta.as_path(), suelto.as_path()];
+    // Sin nada (el kernel no ofrece guardar) y con la carpeta vacía: no hay registro.
+    assert!(registro_del_arranque_anterior(&fuentes).is_err());
     std::fs::create_dir_all(&carpeta).unwrap();
-    assert_eq!(registro_del_arranque_anterior(&carpeta).unwrap_err(), "el kernel no guardó nada del arranque anterior");
-    // Con archivos: van todos, en orden, cada uno con su nombre; lo que no es texto no estorba.
+    std::fs::write(&suelto, b"").unwrap();
+    assert_eq!(registro_del_arranque_anterior(&fuentes).unwrap_err(), "el kernel no guardó nada del arranque anterior");
+    // Con archivos: van todos, los de la carpeta en orden y después el suelto, cada uno con su
+    // nombre; lo que no es texto no estorba.
     std::fs::write(carpeta.join("dmesg-ramoops-0"), b"Kernel panic - not syncing\n").unwrap();
     std::fs::write(carpeta.join("console-ramoops-0"), b"ultima linea \xff\n").unwrap();
-    let texto = registro_del_arranque_anterior(&carpeta).unwrap();
-    let (consola, caida) = (texto.find("=== console-ramoops-0 (15 bytes) ===").unwrap(), texto.find("=== dmesg-ramoops-0 (27 bytes) ===").unwrap());
-    assert!(consola < caida && texto.contains("ultima linea") && texto.ends_with("Kernel panic - not syncing\n\n"), "{texto}");
+    std::fs::write(&suelto, b"registro entero\n").unwrap();
+    let texto = registro_del_arranque_anterior(&fuentes).unwrap();
+    let donde = |que: &str| texto.find(que).unwrap_or_else(|| panic!("falta «{que}» en {texto}"));
+    let (consola, caida, entero) = (donde("=== console-ramoops-0 (15 bytes) ==="), donde("=== dmesg-ramoops-0 (27 bytes) ==="), donde(&format!("=== {} (16 bytes) ===", suelto.file_name().unwrap().to_string_lossy())));
+    assert!(consola < caida && caida < entero && texto.contains("ultima linea") && texto.ends_with("registro entero\n\n"), "{texto}");
     let _ = std::fs::remove_dir_all(&carpeta);
+    let _ = std::fs::remove_file(&suelto);
 }

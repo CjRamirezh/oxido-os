@@ -20,12 +20,12 @@
 //!
 //! **Cancelar una copia.** Cuando el computador cancela, manda un pedido de control con seis
 //! bytes de datos. En el kernel 4.4 de la SM-T510 (el 4.4.177 y el 4.4.302), leer esos seis
-//! bytes puede botar el equipo entero: se reinicia sin dejar rastro. La causa está en el
-//! controlador USB del kernel (`dwc3`), que al terminar un pedido de control con pocos datos
-//! «desmapea» una memoria que nunca mapeó; si por el control de esta interfaz todavía no salió
-//! ningún dato hacia el computador, la dirección que usa es cero y el kernel se cae. El arreglo
-//! es un parche del kernel (`kernel/sm-t510/parches/`). Mientras no se sepa que el kernel lo
-//! lleva, aquí:
+//! bytes puede botar el equipo entero: deja de responder y lo reinicia el perro guardián, sin
+//! un mensaje del kernel. El controlador USB del kernel (`dwc3`), al terminar un pedido de
+//! control con pocos datos, «desmapea» una memoria que nunca mapeó; si por el control de esta
+//! interfaz todavía no salió ningún dato hacia el computador, la dirección que usa es cero, y
+//! ahí es cuando el equipo muere (comprobado en la tablet). El arreglo propuesto es un parche
+//! del kernel (`kernel/sm-t510/parches/`). Mientras no se sepa que el kernel lo lleva, aquí:
 //!
 //! - El pedido de cancelar no se lee: se rechaza (al computador le llega un error en lugar de
 //!   un «cancelado») y se toma nota de que quiso cancelar.

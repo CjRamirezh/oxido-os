@@ -54,22 +54,25 @@ Cómo arranca:
 - **Leer por el control de FunctionFS un dato corto que manda el computador puede botar el
   equipo.** Se vio el 26-12-2026 con los documentos por USB: el computador cancela una copia y
   manda el pedido de control «cancelar», que trae 6 bytes; cuando Óxido OS los leía, el equipo
-  se reiniciaba sin dejar nada en el registro del kernel (el cargador lo anota como «Safe
-  Kernel PANIC»). Está en los dos kernels, el 4.4.177 y el 4.4.302.
+  dejaba de responder y se reiniciaba. El kernel no alcanza a escribir nada: su registro del
+  arranque anterior termina en los mensajes de rutina de antes, y el cargador anota un
+  reinicio por perro guardián (`WDT_RST`). Está en los dos kernels, el 4.4.177 y el 4.4.302.
 
   **La causa** (28-12-2026) está en el controlador USB, `drivers/usb/dwc3`. Un pedido de
   control con datos hacia el equipo, cuyo largo no es múltiplo del paquete, pasa por un búfer
   intermedio. El código de Samsung solo prepara para el chip («mapea») la memoria del pedido
   cuando no cabe en ese búfer (más de 512 bytes), pero al terminar la suelta («desmapea»)
   siempre. Con un pedido chico suelta una dirección que quedó de un uso anterior, o cero si el
-  pedido es nuevo: con cero, la dirección no existe y el kernel se cae; con una vieja, le borra
-  la caché a memoria que ya es de otro.
+  pedido es nuevo. Con cero es cuando el equipo muere (la dirección no existe); con una vieja
+  sigue andando, pero le borra la caché a memoria que ya es de otro. Que el código hace eso
+  está leído; que eso es lo que mata al equipo se deduce de la prueba que sigue, porque el
+  kernel no deja dicho dónde murió.
 
   **Comprobado en la tablet**, con el kernel 4.4.302 y una lectura de prueba de un solo uso:
 
   | Antes del «cancelar» | Al leer sus 6 bytes |
   |---|---|
-  | Ningún dato había salido hacia el computador por ese control (2 veces) | El equipo se reinicia |
+  | Ningún dato había salido hacia el computador por ese control (3 veces) | El equipo se reinicia |
   | Se contestó un «¿cómo estás?» (4 bytes hacia el computador, que sí se mapean) (1 vez) | Se leen bien; el equipo sigue en pie |
 
   Lo de la «copia a medio recibir», que era como se describía antes, resultó no ser la
@@ -88,10 +91,12 @@ Cómo arranca:
   se borra antes de leer. Con `depurar-archivos-usb` al lado queda una bitácora en
   `archivos-usb.log`.
 
-- **El kernel no guarda nada de sus caídas.** Reserva memoria para el final del registro del
-  arranque anterior (pstore; Óxido OS lo muestra con `adb shell kernel anterior`), pero después
-  de las dos caídas provocadas quedó vacía. No se sabe si el kernel no alcanza a anotar o si el
-  cargador borra esa memoria. Por eso el defecto de arriba se encontró leyendo el código.
+- **Qué queda de un arranque que terminó mal.** `adb shell kernel anterior` muestra lo que el
+  kernel guardó del arranque anterior. En esta tablet es `/proc/last_kmsg` (2 MiB): el
+  registro entero del kernel y, al final, lo que anotó el cargador, con la causa del reinicio
+  (`SW_RST` en un reinicio pedido, `WDT_RST` cuando lo bota el perro guardián). Comprobado con
+  un reinicio normal y con una caída provocada. La otra reserva (pstore) quedó vacía las dos
+  veces: solo se llena si el kernel alcanza a anotar su caída, y en estas no alcanzó.
 
 - **Un aviso al arrancar el 4.4.302**: `WARNING` en `drivers/cpufreq/cpufreq_stats.c:88`, una
   vez, a los 0,03 s. Es una cuenta de consumo por proceso que corre antes de que exista la

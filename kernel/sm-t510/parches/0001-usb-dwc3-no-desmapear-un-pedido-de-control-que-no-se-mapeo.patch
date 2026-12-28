@@ -10,12 +10,13 @@ que agregó Samsung) y otra después.
 
 Con un pedido chico, req->dma es lo que haya quedado de un uso anterior, o cero si el pedido es
 nuevo. Desmapear esa dirección le invalida la caché a memoria ajena; con cero, la dirección
-no existe y el kernel se cae.
+no existe.
 
 Visto en la tablet con FunctionFS: el pedido «cancelar» de MTP (0x21, 0x64, 6 bytes) leído
 por ep0 antes de que por ese mismo pedido de FunctionFS haya salido algún dato hacia el
-computador reinicia el equipo, sin dejar rastro. Después de contestar un «¿cómo estás?»
-(0xA1, 0x67), que sí mapea, el mismo «cancelar» se lee bien.
+computador deja al equipo sin responder, sin un solo mensaje del kernel, hasta que lo reinicia
+el perro guardián (tres veces de tres). Después de contestar un «¿cómo estás?» (0xA1, 0x67),
+que sí mapea, el mismo «cancelar» se lee bien (una vez).
 
 Con este cambio, lo que cabe en el búfer de rebote no se desmapea nunca, y lo que no cabe, una
 sola vez, después de avisar.

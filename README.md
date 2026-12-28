@@ -441,7 +441,7 @@ intérprete de Unix: entiende sus propias órdenes y nada más.
 | Para | Orden |
 |---|---|
 | Saber cómo está | `adb shell estado` |
-| Leer lo que anotó el sistema, o el kernel | `adb shell registro` · `adb shell kernel` · `adb shell kernel anterior` (lo que el kernel guardó del arranque anterior, si guarda algo) |
+| Leer lo que anotó el sistema, o el kernel | `adb shell registro` · `adb shell kernel` · `adb shell kernel anterior` (lo que el kernel guardó del arranque anterior, si guarda algo: sirve cuando el equipo se reinició solo) |
 | Ver qué lee el sensor de movimiento | `adb shell movimiento` · `adb shell movimiento 2` |
 | Manejar el Wi-Fi | `adb shell wifi` · `adb shell wifi buscar` · `adb shell "wifi conectar casa = la clave"` |
 | Ver la pantalla | `adb exec-out captura > foto.png` |
@@ -566,7 +566,7 @@ un PDF abierto en PDFCraft desde ahí y una canción copiada a Música aparecien
 Lo que costó, y conviene saber:
 
 - **El kernel de la SM-T510 puede caerse si se lee el dato del pedido de cancelar**: el equipo
-  entero se reinicia, sin dejar rastro en su registro. Costó cuatro reinicios dar con ello; lo
+  entero deja de responder y se reinicia, sin que el kernel alcance a anotar nada. Costó cuatro reinicios dar con ello; lo
   mostró una bitácora grabada a disco línea por línea. Óxido OS no lee ese dato: rechaza el
   pedido, toma nota de que el computador quiso cancelar y deja la copia a medias cuando llega
   su orden siguiente. La causa se encontró después, en el controlador USB del kernel, y hay un

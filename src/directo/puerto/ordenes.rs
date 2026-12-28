@@ -944,14 +944,31 @@ fn registro_del_kernel() -> Result<String, String> {
     Err("aquí no hay kernel Linux".into())
 }
 
-/// Lo que el kernel guardó del arranque anterior, si el equipo le reserva memoria para eso
-/// (pstore; lo monta `inicio`): el final de su registro y, si alcanzó a anotarla, su caída.
-pub(crate) fn registro_del_arranque_anterior(carpeta: &Path) -> Result<String, String> {
-    let mut archivos: Vec<_> = std::fs::read_dir(carpeta).map_err(|e| format!("{}: {e}", carpeta.display()))?.flatten().map(|a| a.path()).collect();
-    archivos.sort();
+/// Dónde deja un kernel lo que guardó del arranque anterior: la carpeta de pstore (la monta
+/// `inicio`; solo existe si el equipo le reserva memoria) y, en los kernels de Samsung, un
+/// archivo con el registro entero.
+pub(crate) const DEL_ARRANQUE_ANTERIOR: &[&str] = &["/sys/fs/pstore", "/proc/last_kmsg"];
+
+/// Lo que el kernel guardó del arranque anterior: el final de su registro y, si alcanzó a
+/// anotarla, su caída. Cada fuente es un archivo o una carpeta de archivos; van en ese orden.
+pub(crate) fn registro_del_arranque_anterior(fuentes: &[&Path]) -> Result<String, String> {
+    let mut archivos = Vec::new();
+    for fuente in fuentes {
+        match std::fs::read_dir(fuente) {
+            Ok(carpeta) => {
+                let mut suyos: Vec<_> = carpeta.flatten().map(|a| a.path()).collect();
+                suyos.sort();
+                archivos.extend(suyos);
+            }
+            Err(_) => archivos.push(fuente.to_path_buf()),
+        }
+    }
     let mut texto = String::new();
     for archivo in archivos {
         let Ok(bytes) = std::fs::read(&archivo) else { continue };
+        if bytes.is_empty() {
+            continue;
+        }
         let nombre = archivo.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         texto += &format!("=== {nombre} ({} bytes) ===\n{}\n", bytes.len(), String::from_utf8_lossy(&bytes));
     }
@@ -973,7 +990,7 @@ pub fn sin_el_sistema(orden: &str, entrada: Vec<u8>, datos: &Path, idioma: Idiom
             Ok(t) => Respuesta::bien(ultimas_lineas(&t, cuantas(orden))),
             Err(e) => Respuesta::mal(format!("{}: {e}", idioma.t("no hay registro en el disco de datos", "there is no log on the data disk"))),
         },
-        "kernel" | "dmesg" if matches!(verbo(argumento), "anterior" | "previous") => match registro_del_arranque_anterior(Path::new("/sys/fs/pstore")) {
+        "kernel" | "dmesg" if matches!(verbo(argumento), "anterior" | "previous") => match registro_del_arranque_anterior(&DEL_ARRANQUE_ANTERIOR.iter().map(Path::new).collect::<Vec<_>>()) {
             Ok(t) => Respuesta::bien(ultimas_lineas(&t, resto(argumento).parse::<usize>().ok().filter(|n| *n > 0).unwrap_or(400))),
             Err(e) => Respuesta::mal(e),
         },
