@@ -489,6 +489,9 @@ impl OsApp {
                 setting_row(ui, pal, "Modo oscuro", "Colores oscuros, cansan menos la vista", &mut self.settings.dark);
                 setting_row(ui, pal, "Rotación automática", "Gira la pantalla con la tablet", &mut self.settings.autorotate);
                 setting_row(ui, pal, "Teclado en pantalla", "Aparece al tocar un campo de texto", &mut self.kb.enabled);
+                if self.doble_toque_disponible {
+                    setting_row(ui, pal, "Despertar con dos toques", "Con la pantalla apagada, dos toques seguidos la encienden", &mut self.settings.doble_toque);
+                }
                 if self.apaga_la_pantalla {
                     card(ui, pal, |ui| {
                         ui.label(RichText::new("Apagar la pantalla sola").size(16.0).color(pal.text));

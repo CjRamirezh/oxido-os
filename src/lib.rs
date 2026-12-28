@@ -242,6 +242,8 @@ pub struct Settings {
     pub icon_size: f32,
     /// Minutos sin usarla tras los que la pantalla se apaga sola (0 = nunca).
     pub apagar_tras: u32,
+    /// Dormida, la pantalla se despierta con dos toques (en los equipos cuyo panel lo permite).
+    pub doble_toque: bool,
     pub page: usize,
 }
 
@@ -343,6 +345,8 @@ pub struct OsApp {
     /// Óxido OS maneja la pantalla del equipo y la puede apagar sola. (En el PC y en Android la
     /// maneja otro.)
     pub apaga_la_pantalla: bool,
+    /// El panel táctil de este equipo sabe despertar la pantalla con dos toques, y Óxido OS se lo puede pedir.
+    pub doble_toque_disponible: bool,
     shot_path: Option<String>,
     frame: u64,
     shot_requested_at: Option<u64>,
@@ -393,6 +397,7 @@ impl OsApp {
             bloqueo: bloqueo::Bloqueo::leer(&data),
             teclado_pin: None,
             apaga_la_pantalla: false,
+            doble_toque_disponible: false,
             data_dir: data,
             guardado: memoria::Registro::default(),
             equipo: plataforma::Equipo::simulado(),
@@ -418,6 +423,7 @@ impl OsApp {
                 autorotate: true,
                 saver: false,
                 apagar_tras: 5,
+                doble_toque: true,
                 brightness: 0.85,
                 wallpaper: 0,
                 icon_size: 76.0,

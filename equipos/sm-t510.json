@@ -30,6 +30,7 @@
     "particion_datos": "userdata",
     "particion_datos_de_reserva": "cache",
     "tactil_de_pruebas": "/dev/input/event1",
+    "doble_toque": { "archivo": "/sys/class/sec/tsp/cmd", "activar": "aot_enable,1", "desactivar": "aot_enable,0" },
     "usb": "04e8:685d",
     "usb_archivos": "04e8:6860"
   },

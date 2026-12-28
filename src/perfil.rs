@@ -146,6 +146,10 @@ pub struct SinAndroid {
     /// Dispositivo al que los scripts de prueba inyectan toques (el programa no lo usa).
     #[serde(default)]
     pub tactil_de_pruebas: String,
+    /// Cómo se le pide al panel táctil que, dormido, despierte al equipo con dos toques.
+    /// Sin esto, la pantalla se despierta solo con el botón de encendido.
+    #[serde(default)]
+    pub doble_toque: Option<DobleToque>,
     /// Con qué números de fabricante y producto se presenta el equipo por USB en el puerto de
     /// diagnóstico: «04e8:685d». Vacío = los genéricos de un equipo en depuración (18d1:4ee7).
     #[serde(default)]
@@ -155,6 +159,20 @@ pub struct SinAndroid {
     /// archivos y puerto).
     #[serde(default)]
     pub usb_archivos: String,
+}
+
+/// Despertar con dos toques: el archivo del kernel donde el controlador del panel táctil recibe
+/// órdenes, y qué escribir ahí para activarlo y desactivarlo. Con esto activado, al dormirse la
+/// pantalla el panel queda en bajo consumo, atento solo a ese gesto, y lo avisa como una tecla.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DobleToque {
+    /// `/sys/class/sec/tsp/cmd` en los paneles de Samsung.
+    pub archivo: String,
+    /// `aot_enable,1`
+    pub activar: String,
+    /// `aot_enable,0`
+    pub desactivar: String,
 }
 
 fn par_usb(texto: &str) -> Option<(u16, u16)> {

@@ -1038,6 +1038,11 @@ pub fn principal(mut o: Opciones) -> i32 {
     let mut dormida = false;
     // Cuándo se usó por última vez (para apagar la pantalla sola) y si ya se bajó la luz.
     os.apaga_la_pantalla = true;
+    // Despertar con dos toques, si el perfil dice cómo se le pide al panel táctil.
+    let doble_toque = crate::perfil::actual().sin_android.doble_toque.clone().filter(|d| Path::new(&d.archivo).exists());
+    os.doble_toque_disponible = doble_toque.is_some();
+    // Lo último que se le pidió al panel (para no repetirlo en cada vuelta).
+    let mut doble_toque_pedido: Option<bool> = None;
     let mut ultimo_uso = 0.0f64;
     let mut atenuada = false;
     let (mut vol_mas, mut vol_menos) = (false, false);
@@ -1299,6 +1304,15 @@ pub fn principal(mut o: Opciones) -> i32 {
                         os.boton_de_volumen(false, ahora);
                     }
                 }
+                // Dos toques en la pantalla dormida: el panel, en bajo consumo, lo avisa como una
+                // tecla. Despierta igual que el botón de encendido. (Despierta, esa tecla no dice nada.)
+                Aviso::Tecla { codigo: tactil::KEY_HOMEPAGE | tactil::KEY_GESTO_DORMIDA, pulsada } => {
+                    if pulsada && dormida && doble_toque_pedido == Some(true) {
+                        registrar("dos toques en la pantalla dormida: se despierta");
+                        dormida = false;
+                        despertar = true;
+                    }
+                }
                 // Los botones de música (el del cable de los audífonos), también dormida.
                 Aviso::Tecla { codigo, pulsada: true } => {
                     os.music.ensure_scanned();
@@ -1500,6 +1514,20 @@ pub fn principal(mut o: Opciones) -> i32 {
             }
             os.guardar_ahora();
             let _ = pantalla.encender(false);
+            // Antes de apagar el panel táctil se le dice si tiene que quedar atento a dos toques
+            // (así, al apagarlo, queda en bajo consumo en vez de apagado del todo).
+            if let Some(d) = &doble_toque {
+                let quiere = os.settings.doble_toque;
+                if doble_toque_pedido != Some(quiere) {
+                    match tactil::pedir_doble_toque(&d.archivo, if quiere { &d.activar } else { &d.desactivar }) {
+                        Ok(respuesta) => {
+                            registrar(&format!("panel táctil: despertar con dos toques {}: {respuesta}", if quiere { "activado" } else { "desactivado" }));
+                            doble_toque_pedido = Some(quiere);
+                        }
+                        Err(e) => registrar(&format!("panel táctil: no aceptó el pedido de despertar con dos toques: {e}")),
+                    }
+                }
+            }
             for d in entradas.iter().filter(|d| d.tactil) {
                 d.encender(false);
             }

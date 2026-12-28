@@ -728,6 +728,40 @@ fn enciende_el_panel_tactil_si_el_kernel_lo_dejo_apagado() {
 }
 
 #[test]
+fn dos_toques_con_la_pantalla_dormida_llegan_como_una_tecla() {
+    use crate::directo::tactil::{pedir_doble_toque, Aviso, KEY_GESTO_DORMIDA, KEY_HOMEPAGE};
+    // El panel en bajo consumo avisa el gesto como una tecla: cualquiera de las dos que usan los
+    // controladores de Samsung llega al sistema (que despierta la pantalla si estaba dormida).
+    let mut d = Dispositivo::de_prueba(1199, 1919);
+    for tecla in [KEY_HOMEPAGE, KEY_GESTO_DORMIDA] {
+        let mut avisos = Vec::new();
+        d.procesar(1, tecla, 1, &mut avisos);
+        d.procesar(0, 0, 0, &mut avisos);
+        d.procesar(1, tecla, 0, &mut avisos);
+        d.procesar(0, 0, 0, &mut avisos);
+        assert_eq!(avisos, vec![Aviso::Tecla { codigo: tecla, pulsada: true }, Aviso::Tecla { codigo: tecla, pulsada: false }]);
+    }
+    // El pedido al panel es escribir la orden en su archivo; lo que contesta queda al lado.
+    let dir = std::env::temp_dir().join(format!("oxido-doble-toque-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("cmd_result"), "aot_enable,1:OK\n").unwrap();
+    let archivo = dir.join("cmd");
+    assert_eq!(pedir_doble_toque(&archivo.to_string_lossy(), "aot_enable,1").unwrap(), "aot_enable,1:OK");
+    assert_eq!(std::fs::read_to_string(&archivo).unwrap(), "aot_enable,1");
+    // Un controlador que no deja leer la respuesta no es una falla; uno sin archivo, sí.
+    std::fs::remove_file(dir.join("cmd_result")).unwrap();
+    assert_eq!(pedir_doble_toque(&archivo.to_string_lossy(), "aot_enable,0").unwrap(), "");
+    assert!(pedir_doble_toque(&dir.join("no/existe").to_string_lossy(), "x").is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+    // El perfil de la tablet dice cómo pedírselo a su panel.
+    let p = crate::perfil::por_id("sm-t510").unwrap();
+    let dt = p.sin_android.doble_toque.as_ref().expect("la SM-T510 lo permite");
+    assert_eq!((dt.archivo.as_str(), dt.activar.as_str(), dt.desactivar.as_str()), ("/sys/class/sec/tsp/cmd", "aot_enable,1", "aot_enable,0"));
+    assert!(crate::perfil::por_id("generico").unwrap().sin_android.doble_toque.is_none());
+}
+
+#[test]
 fn los_botones_de_volumen_suben_y_bajan_y_lo_avisan() {
     let mut os = sistema();
     os.music.set_volume(0.8);

@@ -140,6 +140,9 @@ No comprobado:
 - **Del Bluetooth**: que los botones de volumen de un aparato real muevan el control de la tablet
   (probado contra un parlante simulado), sus botones de pausa y siguiente, el alcance en metros,
   cuánta batería gasta y otros modelos: se probó uno solo.
+- **Despertar con dos toques** (escrito el 28-12-2026): nadie ha dado todavía los dos toques con
+  un dedo. Consta en el registro del kernel que el panel acepta la orden, que al dormirse la
+  pantalla queda en bajo consumo atento al gesto, y que al despertar con el botón sale bien de ahí.
 - **Del giro automático**: las otras dos posiciones (cabeza abajo, y apaisada hacia el otro lado),
   que acostada en una mesa se quede como estaba, que no gire al sacudirla y desactivarlo en
   Ajustes. Las reglas están probadas en el PC con lecturas inventadas, no con la tablet en la mano.
@@ -417,6 +420,13 @@ La pantalla **se apaga sola** a los 5 minutos sin uso, y al apagarse se bloquea.
 baja la luz, y un toque la devuelve. El rato se elige en Ajustes › Pantalla (de 1 a 30 minutos, o
 nunca); en la pantalla de bloqueo es de un minuto como mucho. La música sigue sonando. Las
 órdenes del puerto de diagnóstico cuentan como uso, salvo `estado`.
+
+**Despertar con dos toques.** Apagada, la pantalla se enciende con el botón de encendido o con dos
+toques seguidos en ella (se desactiva en Ajustes › Pantalla). El panel táctil de la tablet trae el
+gesto: se le pide por un archivo de su controlador (`aot_enable`, que apareció en la lista de
+órdenes que el propio controlador publica en `/sys/class/sec/tsp/cmd_list`), y al dormirse la
+pantalla queda en bajo consumo, atento solo a eso; cuando lo ve, lo avisa como una tecla. Va en el
+perfil del equipo (`sin_android.doble_toque`).
 
 ## El puerto de diagnóstico: manejar el equipo por USB
 

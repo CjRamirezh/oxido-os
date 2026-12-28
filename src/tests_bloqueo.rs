@@ -246,3 +246,22 @@ fn cuando_se_apaga_la_pantalla_se_elige_y_se_recuerda() {
     otra.aplicar_estado(e);
     assert_eq!(otra.settings.apagar_tras, 5);
 }
+
+#[test]
+fn despertar_con_dos_toques_se_ofrece_donde_el_panel_lo_permite() {
+    let mut h = tablet(LANDSCAPE);
+    tap(&mut h, "Ajustes");
+    tap(&mut h, "Pantalla");
+    assert!(h.query_by_label("Despertar con dos toques").is_none(), "sin un panel que lo permita, no se ofrece");
+    h.state_mut().doble_toque_disponible = true;
+    h.run_steps(2);
+    let _ = h.get_by_label("Despertar con dos toques");
+    // Viene activado, y lo elegido se recuerda.
+    assert!(h.state().settings.doble_toque);
+    h.state_mut().settings.doble_toque = false;
+    let e = h.state().estado();
+    let mut otra = fresh_app();
+    assert!(otra.settings.doble_toque);
+    otra.aplicar_estado(e);
+    assert!(!otra.settings.doble_toque);
+}

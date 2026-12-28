@@ -35,6 +35,10 @@ pub const KEY_NEXTSONG: u16 = 163;
 pub const KEY_PLAYPAUSE: u16 = 164;
 pub const KEY_PREVIOUSSONG: u16 = 165;
 pub const KEY_MEDIA: u16 = 226;
+// Lo que avisa un panel táctil en bajo consumo cuando le dan dos toques: los controladores de
+// Samsung usan una de estas dos (la de «inicio», o una propia para gestos con la pantalla apagada).
+pub const KEY_HOMEPAGE: u16 = 172;
+pub const KEY_GESTO_DORMIDA: u16 = 0x1c7;
 
 /// Lo que pasó en el panel o los botones.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -280,7 +284,7 @@ impl Dispositivo {
             }
             // Se perdieron avisos: entre ellos pudo ir el del enchufe.
             (EV_SYN, SYN_DROPPED) => self.mirar_interruptores(),
-            (EV_KEY, KEY_POWER | KEY_VOLUMEUP | KEY_VOLUMEDOWN | KEY_MEDIA | KEY_PLAYPAUSE | KEY_NEXTSONG | KEY_PREVIOUSSONG) => {
+            (EV_KEY, KEY_POWER | KEY_VOLUMEUP | KEY_VOLUMEDOWN | KEY_MEDIA | KEY_PLAYPAUSE | KEY_NEXTSONG | KEY_PREVIOUSSONG | KEY_HOMEPAGE | KEY_GESTO_DORMIDA) => {
                 let c = codigo;
                 if valor != 2 {
                     avisos.push(Aviso::Tecla { codigo: c, pulsada: valor == 1 });
@@ -385,6 +389,15 @@ fn poner_interruptor(ruta: &Path, si: bool) -> bool {
         return false;
     }
     std::fs::write(ruta, if si { "1" } else { "0" }).is_ok() && leer_interruptor(ruta) == Some(si)
+}
+
+/// Le pide al panel táctil que despierte (o no) al equipo con dos toques cuando esté dormido:
+/// escribe la orden en el archivo del controlador. Devuelve lo que el controlador contestó, si
+/// deja leerlo (los de Samsung lo dejan en `cmd_result`, al lado).
+pub fn pedir_doble_toque(archivo: &str, orden: &str) -> io::Result<String> {
+    std::fs::write(archivo, orden)?;
+    let respuesta = Path::new(archivo).with_file_name("cmd_result");
+    Ok(std::fs::read_to_string(respuesta).map(|t| t.trim().to_string()).unwrap_or_default())
 }
 
 /// Cuántos dispositivos de entrada conoce el kernel ahora (para notar cuando aparece uno nuevo).
