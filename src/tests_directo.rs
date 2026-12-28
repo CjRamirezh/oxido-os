@@ -728,6 +728,46 @@ fn enciende_el_panel_tactil_si_el_kernel_lo_dejo_apagado() {
 }
 
 #[test]
+fn el_video_crudo_se_parte_en_sus_imagenes_y_el_nv12_se_pasa_a_colores() {
+    use crate::directo::video::{de_nv12, imagenes_de};
+    // Tres imágenes: cada una empieza con su separador (tipo 9); la primera trae además los
+    // datos del video (7 y 8) y una imagen entera (5), las otras una imagen predicha (1).
+    let separador4 = [0u8, 0, 0, 1, 9, 0xf0];
+    let separador3 = [0u8, 0, 1, 9, 0xf0];
+    let mut video = Vec::new();
+    video.extend_from_slice(&separador4);
+    video.extend_from_slice(&[0, 0, 0, 1, 0x67, 1, 2, 3, 0, 0, 0, 1, 0x68, 4, 0, 0, 1, 0x65, 9, 9, 9]);
+    let segunda = video.len();
+    video.extend_from_slice(&separador3);
+    video.extend_from_slice(&[0, 0, 1, 0x41, 7, 7]);
+    let tercera = video.len();
+    video.extend_from_slice(&separador4);
+    video.extend_from_slice(&[0, 0, 1, 0x41, 8]);
+    assert_eq!(imagenes_de(&video), vec![0, segunda, tercera]);
+    // Sin separadores no hay cómo partirlo aquí; y un archivo cortado no hace leer más allá.
+    assert!(imagenes_de(&[0, 0, 0, 1, 0x67, 1, 2, 0, 0, 1, 0x65, 3]).is_empty());
+    assert!(imagenes_de(&[0, 0, 1]).is_empty() && imagenes_de(&[]).is_empty());
+
+    // NV12: una hoja con el brillo y otra con el color a mitad de tamaño (un par por cada 2×2).
+    // Gris medio sin color, y los colores puros de la norma de televisión (BT.601).
+    let unico = |y: u8, u: u8, v: u8| {
+        let l = de_nv12(&[y; 8], &[u, v, u, v], 4, 4, 2);
+        (l.px[0] & 0xff, (l.px[0] >> 8) & 0xff, (l.px[0] >> 16) & 0xff, l.px.iter().all(|p| *p == l.px[0]) && l.px[0] >> 24 == 0xff)
+    };
+    assert_eq!(unico(126, 128, 128), (128, 128, 128, true));
+    assert_eq!(unico(16, 128, 128), (0, 0, 0, true));
+    assert_eq!(unico(235, 128, 128), (255, 255, 255, true));
+    let (r, g, b, _) = unico(81, 90, 240);
+    assert!(r > 250 && g < 5 && b < 5, "rojo: {r} {g} {b}");
+    let (r, g, b, _) = unico(41, 240, 110);
+    assert!(r < 5 && g < 5 && b > 250, "azul: {r} {g} {b}");
+    // Las filas de la memoria pueden ser más largas que la imagen: lo que sobra no se mira.
+    let brillo = [16u8, 235, 99, 99, 235, 16, 99, 99];
+    let l = de_nv12(&brillo, &[128, 128, 77, 77], 4, 2, 2);
+    assert_eq!(l.px.iter().map(|p| p & 0xff).collect::<Vec<_>>(), vec![0, 255, 255, 0]);
+}
+
+#[test]
 fn dos_toques_con_la_pantalla_dormida_llegan_como_una_tecla() {
     use crate::directo::tactil::{pedir_doble_toque, Aviso, KEY_GESTO_DORMIDA, KEY_HOMEPAGE};
     // El panel en bajo consumo avisa el gesto como una tecla: cualquiera de las dos que usan los

@@ -101,6 +101,9 @@ Comprobado en la tablet real (SM-T510; el 25-12-2026 con LineageOS 21 de 32 bits
   el eco en unos 15 ms y un servidor público en 44. Con una clave falsa, la pantalla dice «La clave
   no es correcta». Vuelve sola a la red guardada al encender el equipo y al apagar y encender el
   Wi-Fi, y sigue conectada con la pantalla dormida. Ver «El Wi-Fi».
+- **El decodificador de video por hardware** (28-12-2026): decodifica H.264 de 720p y 1080p, todos
+  los cuadros; en 720p, lo que entrega coincide con lo que decodifica un PC. Ver «El video por
+  hardware».
 - **Lo que se ve de la tablet desde la red** (28-12-2026), revisado con `nmap` desde otro equipo de
   la misma red: sin cortafuegos, los 65 535 puertos TCP cerrados y sin respuesta al eco; con el
   cortafuegos, ninguna respuesta a nada (300 puertos probados), mientras la tablet sigue pudiendo
@@ -784,6 +787,46 @@ scripts/emulador.sh correr` deja lo mismo andando para probar a mano (red «oxid
 la red (ni siquiera para poner la hora). Tampoco hay WPA3, redes ocultas ni IPv6, y la dirección física es una por equipo, no una
 por red.
 
+## El video por hardware (la base)
+
+El procesador de la tablet trae un chip que decodifica video sin gastar procesador. Óxido OS ya
+sabe usarlo sin Android, aunque todavía no hay un reproductor: lo que existe es la prueba,
+`adb shell video <archivo> [n]`, que decodifica un archivo H.264 crudo de la carpeta de datos y
+anota cuántas imágenes salieron y a qué ritmo (con `n`, guarda esa imagen como `video.png`).
+
+Medido en la SM-T510, con videos de prueba de 120 cuadros (con cuadros intermedios):
+
+| Video | Cuadros que salen | Ritmo |
+|---|---|---|
+| 1280×720 | 120 de 120 | 227 por segundo |
+| 1920×1080 | 120 de 120 | 133 por segundo |
+
+Para saber si lo que sale está bien, el video de 720p se decodificó también en un PC por software
+y se compararon cuadros sueltos (el primero, varios del medio y los dos últimos): coinciden, salvo
+el redondeo al pasar a colores (48 dB). Del de 1080p solo se contaron los cuadros.
+
+**Cómo se averiguó.** El kernel lo ofrece como un dispositivo de video corriente de Linux
+(`s5p-mfc-dec0`, V4L2), y en principio bastaría con las órdenes de siempre. No bastó, por cuatro
+cosas de este kernel que salieron leyendo su controlador y probando:
+
+- **Samsung cambió una constante de la interfaz de video de Linux** (el máximo de hojas por
+  imagen, de 8 a 17). Con eso cambia el tamaño de la estructura con que se dice el formato, y el
+  número de la orden lleva ese tamaño adentro: las órdenes de formato corrientes contestan «orden
+  inapropiada».
+- Para las imágenes no acepta memoria suya: hay que traérsela, de la que el kernel reparte para
+  compartir entre chips (ION, la misma de la pantalla), una por hoja.
+- No dice de la manera corriente si una memoria que devuelve trae imagen: hay que preguntárselo
+  aparte, con una pregunta propia.
+- El final del video se le avisa con una marca propia en el último trozo, y ese trozo no puede ir
+  vacío: lleva la marca de fin del propio H.264. (Vacío, el chip decodificaba otra vez los restos
+  de un cuadro anterior y entregaba un cuadro de más.)
+
+El firmware del chip lo carga el kernel desde la partición del fabricante, igual que los del sonido.
+
+**Lo que falta para ver un video**: leer los archivos de video corrientes (MP4, que trae el H.264
+adentro junto con el sonido), llevar las imágenes a la pantalla y acompasarlas con el sonido.
+Tampoco se probaron otros formatos (HEVC, VP9), que el chip anuncia.
+
 ## El giro automático
 
 La pantalla gira sola cuando se gira la tablet. Sin Android, eso es leer el sensor de movimiento
@@ -860,8 +903,8 @@ src/directo/        sin Android: pantalla (pantalla.rs elige entre DRM/KMS —km
                     principal, inicio.rs (ser el /init del sistema), usb.rs (el equipo como
                     dispositivo USB), puerto/ (el puerto de diagnóstico: el protocolo de adb),
                     archivos_usb/ (los archivos por USB: el protocolo MTP), firmware.rs
-                    (entregarles su firmware a los chips que lo piden) y acelerometro.rs (el
-                    sensor de movimiento)
+                    (entregarles su firmware a los chips que lo piden), acelerometro.rs (el
+                    sensor de movimiento) y video.rs (el decodificador de video por hardware)
 src/sonido/         el sonido sin Android: alsa.rs (mezclador, salidas y entradas, hablándole al
                     kernel), remuestreo.rs (cambiar de frecuencia) y el hilo que decodifica y toca
 src/wifi/           el Wi-Fi: netlink.rs y nl80211.rs (hablarle al Wi-Fi del kernel), wpa.rs

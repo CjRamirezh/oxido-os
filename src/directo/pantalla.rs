@@ -208,15 +208,16 @@ const ION_IOC_ALLOC: libc::c_ulong = iowr(b'I', 0, std::mem::size_of::<IonAlloc>
 const ION_IOC_FREE: libc::c_ulong = iowr(b'I', 1, 4);
 const ION_IOC_SHARE: libc::c_ulong = iowr(b'I', 4, std::mem::size_of::<IonFd>());
 
-/// Una imagen en memoria del kernel que el controlador de pantalla puede mostrar.
-struct BufferIon {
-    fd: i32,
-    mem: *mut u8,
-    len: usize,
+/// Un trozo de memoria del kernel que los chips pueden usar sin copiarla: el controlador de
+/// pantalla la muestra, y el decodificador de video deja ahí sus imágenes.
+pub(crate) struct BufferIon {
+    pub(crate) fd: i32,
+    pub(crate) mem: *mut u8,
+    pub(crate) len: usize,
 }
 
 impl BufferIon {
-    fn pedir(ion: i32, len: usize) -> io::Result<BufferIon> {
+    pub(crate) fn pedir(ion: i32, len: usize) -> io::Result<BufferIon> {
         // Montón «system» (máscara 1): memoria corriente; el chip la ve a través de su IOMMU.
         let mut a = IonAlloc { len, align: 4096, heap_id_mask: 1, flags: 0, handle: 0 };
         if unsafe { libc::ioctl(ion, ION_IOC_ALLOC as _, &mut a) } != 0 {

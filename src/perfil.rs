@@ -146,6 +146,10 @@ pub struct SinAndroid {
     /// Dispositivo al que los scripts de prueba inyectan toques (el programa no lo usa).
     #[serde(default)]
     pub tactil_de_pruebas: String,
+    /// El nombre con que el kernel presenta el decodificador de video por hardware entre sus
+    /// dispositivos de video (`/sys/class/video4linux/*/name`): «s5p-mfc-dec0» en los Exynos.
+    #[serde(default)]
+    pub decodificador_de_video: String,
     /// Cómo se le pide al panel táctil que, dormido, despierte al equipo con dos toques.
     /// Sin esto, la pantalla se despierta solo con el botón de encendido.
     #[serde(default)]

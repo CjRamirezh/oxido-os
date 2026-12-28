@@ -59,6 +59,7 @@ const NOMBRES: &[(&str, &[&str])] = &[
     ("suma", &["checksum"]),
     ("sonido", &["sound"]),
     ("movimiento", &["motion"]),
+    ("video", &[]),
     ("wifi", &[]),
     ("bluetooth", &[]),
     ("reiniciar", &["reboot", "restart"]),
@@ -110,6 +111,9 @@ Look
   show <file>             a file from /proc or /sys, exactly as the kernel gives it
   bench [n]               how long it takes to draw n full frames, off screen (60)
   bench copy [n]          how long it takes to bring a full frame to the screen, for each rotation
+  video <file> [n]        (experimental) decodes a raw H.264 file from the data folder with the
+                          video chip and logs how many frames came out and how fast; with n, it
+                          saves frame number n as video.png
   screenshot              the screen, as a PNG:  adb exec-out screenshot > shot.png
 
 Drive (x and y are pixels of the screenshot)
@@ -179,6 +183,9 @@ Ver
   ver <archivo>           un archivo de /proc o de /sys, tal cual lo entrega el kernel
   medir [n]               cuánto tarda en dibujar n fotogramas completos, sin pantalla (60)
   medir copia [n]         cuánto tarda en llevar un fotograma completo a la pantalla, con cada giro
+  video <archivo> [n]     (de prueba) decodifica con el chip de video un archivo H.264 crudo de la
+                          carpeta de datos y anota en el registro cuántas imágenes salieron y a qué
+                          ritmo; con n, guarda la imagen número n como video.png
   captura                 la pantalla, como PNG:  adb exec-out captura > foto.png
 
 Manejar (x e y son píxeles de la captura)
@@ -1029,6 +1036,37 @@ pub fn sin_el_sistema(orden: &str, entrada: Vec<u8>, datos: &Path, idioma: Idiom
         }
         "sonido" => sonido(argumento, datos, idioma),
         "movimiento" => movimiento(argumento, idioma),
+        "video" => {
+            // De prueba: decodifica con el chip de video un archivo H.264 crudo de la carpeta de
+            // datos, en un hilo aparte; el resultado queda en el registro.
+            let mut palabras = argumento.split_whitespace();
+            let Some(ruta) = palabras.next().and_then(|a| ruta_segura(datos, a)) else { return Respuesta::mal("uso: video <archivo.h264> [imagen que se guarda como video.png]\n") };
+            let cual = palabras.next().and_then(|n| n.parse::<usize>().ok());
+            let nombre = &crate::perfil::actual().sin_android.decodificador_de_video;
+            let Some(dispositivo) = (!nombre.is_empty()).then(|| crate::directo::video::buscar(nombre)).flatten() else {
+                return Respuesta::mal("este equipo no tiene anotado un decodificador de video, o el kernel no lo ofrece\n");
+            };
+            let salida = datos.join("video.png");
+            let lanzado = std::thread::Builder::new().name("video".into()).spawn(move || {
+                let guardar = cual.map(|c| (c, salida.as_path()));
+                match crate::directo::video::decodificar(&dispositivo, &ruta, guardar) {
+                    Ok(i) => crate::plataforma::registrar(&format!(
+                        "video: {}×{} · {} trozos entregados · {} imágenes en {:.2} s ({:.0} por segundo)",
+                        i.ancho,
+                        i.alto,
+                        i.entregadas,
+                        i.imagenes,
+                        i.segundos,
+                        if i.segundos > 0.0 { i.imagenes as f64 / i.segundos } else { 0.0 }
+                    )),
+                    Err(e) => crate::plataforma::registrar(&format!("video: no resultó: {e}")),
+                }
+            });
+            match lanzado {
+                Ok(_) => Respuesta::bien("decodificando; cómo salió: adb shell registro\n"),
+                Err(e) => Respuesta::mal(format!("{e}\n")),
+            }
+        }
         "suma" => {
             let Some(ruta) = ruta_segura(datos, argumento).filter(|_| !argumento.is_empty()) else { return Respuesta::mal(format!("{}: {fuera}", idioma.t("suma <archivo>", "checksum <file>"))) };
             // Sumar tarda, y mientras tanto este hilo no atiende al computador: `adb` da por

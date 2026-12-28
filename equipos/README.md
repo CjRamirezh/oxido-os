@@ -17,7 +17,7 @@ Lo que se vio funcionar en el equipo real, no lo que debería funcionar.
 
 | Equipo | Perfil | App de Android | Sin Android, sin reiniciar | Arranque solo | Como sistema del equipo | Notas |
 |---|---|---|---|---|---|---|
-| Samsung Galaxy Tab A 10.1 (2019), SM-T510 | `sm-t510` | Sí | Sí | Sí, desde la partición de recuperación | Sí, en la partición `system` | Pantalla por ION + DECON. Sin Android: sonido por los parlantes (audífonos con cable, sin comprobar), Bluetooth para parlantes y audífonos, giro automático con el sensor de movimiento, archivos y diagnóstico por USB. Wi-Fi con WPA2, comprobado con un router. |
+| Samsung Galaxy Tab A 10.1 (2019), SM-T510 | `sm-t510` | Sí | Sí | Sí, desde la partición de recuperación | Sí, en la partición `system` | Pantalla por ION + DECON. Sin Android: sonido por los parlantes (audífonos con cable, sin comprobar), Bluetooth para parlantes y audífonos, giro automático con el sensor de movimiento, archivos y diagnóstico por USB. Wi-Fi con WPA2, comprobado con un router. Decodificador de video por hardware (H.264), comprobado; sin reproductor todavía. |
 
 El camino completo para un equipo nuevo está en [PORTAR.md](../PORTAR.md).
 
@@ -53,6 +53,7 @@ reconoce el equipo solo, con las señas de `deteccion`; se le puede imponer uno 
 | `sin_android.particion_datos` | Nombre de la partición donde Óxido OS guarda sus datos al arrancar solo: los ajustes y las carpetas de la persona (Documentos, Música). Tiene que estar en ext4; `scripts/sistema.sh datos formatear` la deja así. Conviene la grande del equipo (`userdata`). |
 | `sin_android.particion_datos_de_reserva` | Otra partición, para cuando la anterior no se puede montar (por ejemplo, porque todavía tiene el formato que le dejó Android). Sin ella, en ese caso el sistema arranca pero no recuerda nada. |
 | `sin_android.tactil_de_pruebas` | Dispositivo táctil al que los scripts de prueba inyectan toques. |
+| `sin_android.decodificador_de_video` | El nombre con que el kernel presenta el decodificador de video por hardware (`adb shell ver /sys/class/video4linux/video6/name`, probando números): `s5p-mfc-dec0` en los Exynos. Hoy lo usa solo la prueba `adb shell video`. |
 | `sin_android.doble_toque` | Cómo se le pide al panel táctil que despierte la pantalla con dos toques: el `archivo` de su controlador donde recibe órdenes y qué escribir para `activar` y `desactivar` (en los paneles de Samsung: `/sys/class/sec/tsp/cmd`, `aot_enable,1` y `aot_enable,0`; `adb shell ver /sys/class/sec/tsp/cmd_list` dice qué órdenes entiende). El panel tiene que avisar el gesto como la tecla 172 o la 0x1c7. Si falta, la pantalla despierta solo con el botón. |
 | `sonido.tarjeta`, `sonido.salida` | Qué tarjeta de sonido y qué salida se usan sin Android (`adb shell sonido` las lista). Sin la sección `sonido`, el equipo no suena y Música avanza en silencio. |
 | `sonido.frecuencias` | Frecuencias de muestreo con que la salida suena bien, la preferida primero (`[48000, 44100]`). Una canción a otra frecuencia se convierte a la preferida. Si falta: solo 48 000. |

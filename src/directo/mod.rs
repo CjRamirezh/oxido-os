@@ -14,6 +14,7 @@ pub mod firmware;
 pub mod puerto;
 pub mod usb;
 pub mod tactil;
+pub mod video;
 
 use crate::plataforma::{registrar, Actividad, Destino, Equipo, Lectura, Proceso, Puente};
 use crate::raster::{Dano, Dibujante, Lienzo};
