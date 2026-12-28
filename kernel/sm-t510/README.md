@@ -1,9 +1,9 @@
 # Kernel de la Samsung Galaxy Tab A 10.1 (2019), SM-T510
 
-**Estado: la tablet corre un kernel compilado aquí** (28-12-2026): Linux 4.4.302, con los mismos
-controladores y la misma configuración del que traía (4.4.177). Además se
-encontró la causa del defecto que botaba el equipo por USB, y hay un parche que lo corrige; el
-kernel con el parche está compilado, pero todavía no se ha puesto en la tablet.
+**Estado: la tablet corre un kernel compilado aquí, con un parche propio** (28-12-2026): Linux
+4.4.302, con los mismos controladores y la misma configuración del que traía (4.4.177), más el
+parche que corrige el defecto que botaba el equipo por USB. Se presenta como
+`4.4.302-g669b9584-oxido1`. El arreglo está comprobado en la tablet (ver «Defectos conocidos»).
 
 Hay además otro camino que esta receta no contemplaba: un kernel Linux actual para esta misma
 tablet (ver «Los dos caminos»).
@@ -52,11 +52,12 @@ Cómo arranca:
 ## Defectos conocidos
 
 - **Leer por el control de FunctionFS un dato corto que manda el computador puede botar el
-  equipo.** Se vio el 26-12-2026 con los documentos por USB: el computador cancela una copia y
+  equipo. Corregido con un parche.** Se vio el 26-12-2026 con los documentos por USB: el computador cancela una copia y
   manda el pedido de control «cancelar», que trae 6 bytes; cuando Óxido OS los leía, el equipo
   dejaba de responder y se reiniciaba. El kernel no alcanza a escribir nada: su registro del
   arranque anterior termina en los mensajes de rutina de antes, y el cargador anota un
-  reinicio por perro guardián (`WDT_RST`). Está en los dos kernels, el 4.4.177 y el 4.4.302.
+  reinicio por perro guardián (`WDT_RST`). Está en los dos kernels tal como vienen, el 4.4.177
+  y el 4.4.302.
 
   **La causa** (28-12-2026) está en el controlador USB, `drivers/usb/dwc3`. Un pedido de
   control con datos hacia el equipo, cuyo largo no es múltiplo del paquete, pasa por un búfer
@@ -70,26 +71,30 @@ Cómo arranca:
 
   **Comprobado en la tablet**, con el kernel 4.4.302 y una lectura de prueba de un solo uso:
 
-  | Antes del «cancelar» | Al leer sus 6 bytes |
-  |---|---|
-  | Ningún dato había salido hacia el computador por ese control (3 veces) | El equipo se reinicia |
-  | Se contestó un «¿cómo estás?» (4 bytes hacia el computador, que sí se mapean) (1 vez) | Se leen bien; el equipo sigue en pie |
+  | Kernel | Antes del «cancelar» | Al leer sus 6 bytes |
+  |---|---|---|
+  | Sin el parche | Ningún dato había salido hacia el computador por ese control (3 veces) | El equipo se reinicia |
+  | Sin el parche | Se contestó un «¿cómo estás?» (4 bytes hacia el computador, que sí se mapean) (1 vez) | Se leen bien; el equipo sigue en pie |
+  | Con el parche | Ningún dato había salido: recién arrancado, el «cancelar» es el primer pedido (3 veces) | Se leen bien; el equipo sigue en pie |
 
   Lo de la «copia a medio recibir», que era como se describía antes, resultó no ser la
   condición: lo que importa es si por ese control ya había salido algún dato.
 
   **El arreglo** es [`parches/0001-…`](parches/): lo que cabe en el búfer no se desmapea nunca,
-  y lo que no cabe, una sola vez. Compila; **no está probado en la tablet todavía**.
+  y lo que no cabe, una sola vez. **Está en la tablet y comprobado** (28-12-2026): la última
+  fila de la tabla y, además, con Óxido OS aceptando ya el pedido, doce «cancelar» en un mismo
+  arranque, cortando copias de 300 MB en los dos sentidos; después de cada uno el computador
+  siguió viendo los documentos y pudo copiar. El registro del kernel no mostró nada nuevo.
 
-  Óxido OS lo esquiva sin tocar el kernel: no lee ese dato y rechaza el pedido
-  (`src/directo/archivos_usb/`). Con el kernel corregido podría aceptarlo, y cancelar sería más
-  limpio.
+  Óxido OS (`src/directo/archivos_usb/`) mira la versión del kernel. Si termina en `-oxido` y
+  un número, lleva el parche: lee el dato y acepta el pedido, como manda el protocolo. Con
+  cualquier otro kernel lo esquiva: no lee el dato y rechaza el pedido.
 
-  **Para reproducirlo** (bota el equipo: vuelve solo en medio minuto): dejar en la
-  carpeta de datos un archivo `leer-cancelar` (`echo 1 | adb shell -T escribir leer-cancelar`),
-  reiniciar, y cancelar desde el computador una copia hacia la tablet. El archivo vale una vez:
-  se borra antes de leer. Con `depurar-archivos-usb` al lado queda una bitácora en
-  `archivos-usb.log`.
+  **Para reproducirlo en un kernel sin el parche** (bota el equipo: vuelve solo en medio
+  minuto): dejar en la carpeta de datos un archivo `leer-cancelar`
+  (`echo 1 | adb shell -T escribir leer-cancelar`), reiniciar, y cancelar desde el computador
+  una copia hacia la tablet. El archivo vale una vez: se borra antes de leer. Con
+  `depurar-archivos-usb` al lado queda una bitácora en `archivos-usb.log`.
 
 - **Qué queda de un arranque que terminó mal.** `adb shell kernel anterior` muestra lo que el
   kernel guardó del arranque anterior. En esta tablet es `/proc/last_kmsg` (2 MiB): el
@@ -106,7 +111,7 @@ Cómo arranca:
 
 Por orden de provecho:
 
-1. **El defecto del USB**: encontrado y con parche; falta probar el parche en la tablet.
+1. **El defecto del USB**: hecho. Encontrado, con parche, y el parche comprobado en la tablet.
 2. **Los parches de la serie 4.4 que le faltaban** (de la 4.4.177 a la 4.4.302, la última):
    hecho, con un árbol que ya los traía juntados. Después de la 4.4.302 no hay más.
 3. **La configuración** de [`oxido.config`](oxido.config): que monte `/dev` solo y que proteja su
@@ -224,13 +229,18 @@ No se excluyen: lo primero es corto y no rompe nada; lo segundo es un porte.
    (nadie lo miró; se sabe por lo que el sistema dibujó), el panel táctil y los botones con el
    dedo, el despertar con dos toques, los audífonos, una canción entera por Bluetooth. Tampoco el uso
    largo: lleva minutos, no días.
+
+   El kernel con el parche (el que quedó puesto) cambia una sola función del USB. Con él se
+   repitió el arranque (primer fotograma a los 1,95 s), la copia a pantalla, el sensor de
+   movimiento, el chip Bluetooth, el puerto y los documentos por USB (una copia entera de
+   300 MB en 17 s), y el registro del kernel. El sonido, el Wi-Fi y el decodificador de video
+   no se repitieron con él.
 7. **Volver atrás.** Si el kernel nuevo no arranca: Encendido + Volumen arriba con el cable
    puesto entra a TWRP, y `kernel/sm-t510/instalar.sh restaurar` devuelve `respaldo/boot.img`.
    Si tampoco eso, el modo descarga con Heimdall (ver el README del repositorio).
 
 ## Lo que no se sabe todavía
 
-- Si el parche del USB arregla el defecto en la tablet (compila; la causa está comprobada).
 - Cómo se porta el 4.4.302 con el uso de días: lleva minutos.
 - Si arranca con los cambios de `oxido.config`. Compilar, compila (`OXIDO=1`).
 - Cuánto cuesta llevar Óxido OS al kernel actual del otro camino.

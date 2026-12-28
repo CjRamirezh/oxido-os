@@ -24,16 +24,18 @@
 //! un mensaje del kernel. El controlador USB del kernel (`dwc3`), al terminar un pedido de
 //! control con pocos datos, «desmapea» una memoria que nunca mapeó; si por el control de esta
 //! interfaz todavía no salió ningún dato hacia el computador, la dirección que usa es cero, y
-//! ahí es cuando el equipo muere (comprobado en la tablet). El arreglo propuesto es un parche
-//! del kernel (`kernel/sm-t510/parches/`). Mientras no se sepa que el kernel lo lleva, aquí:
+//! ahí es cuando el equipo muere (comprobado en la tablet). El arreglo es un parche del kernel
+//! (`kernel/sm-t510/parches/`, comprobado también). Los kernels compilados aquí con parches lo
+//! dicen en su versión (`parches_del_kernel`): con uno de esos, el pedido se atiende como manda
+//! el protocolo, leyendo sus seis bytes. Con cualquier otro, el pedido no se lee: se rechaza
+//! (al computador le llega un error en lugar de un «cancelado») y se toma nota de que quiso
+//! cancelar.
 //!
-//! - El pedido de cancelar no se lee: se rechaza (al computador le llega un error en lugar de
-//!   un «cancelado») y se toma nota de que quiso cancelar.
-//! - No se interrumpe nada que esté en curso por el cable. Si la copia venía hacia el equipo,
-//!   se espera lo próximo que mande el computador (su orden siguiente) y ahí se abandona el
-//!   archivo a medio llegar. Si la copia salía del equipo, el computador ya no va a leer lo
-//!   que quedó a medio mandar: se le da un momento y, si sigue pendiente, se retira el equipo
-//!   del cable y se vuelve a anunciar (el computador lo ve desenchufarse y enchufarse).
+//! Con los dos, no se interrumpe nada que esté en curso por el cable. Si la copia venía hacia
+//! el equipo, se espera lo próximo que mande el computador (su orden siguiente) y ahí se
+//! abandona el archivo a medio llegar. Si la copia salía del equipo, el computador ya no va a
+//! leer lo que quedó a medio mandar: se le da un momento y, si sigue pendiente, se retira el
+//! equipo del cable y se vuelve a anunciar (el computador lo ve desenchufarse y enchufarse).
 //!
 //! Para probar un kernel hay una lectura de un solo uso: ver `PRUEBA_DE_CANCELAR`.
 
@@ -59,7 +61,7 @@ static BITACORA: std::sync::OnceLock<Option<Mutex<std::fs::File>>> = std::sync::
 
 /// Para probar un kernel: si en la carpeta de datos hay un archivo `leer-cancelar`, el próximo
 /// pedido de cancelar se atiende como manda el protocolo, leyendo sus seis bytes, que es lo que
-/// cuelga el kernel 4.4.177 de la SM-T510 (ver arriba). Vale una sola vez: el archivo se borra
+/// bota el kernel 4.4 de la SM-T510 sin el parche (ver arriba). Vale una sola vez: el archivo se borra
 /// antes de leer, para que un equipo que se caiga vuelva prudente. Conviene encender también la
 /// bitácora.
 static PRUEBA_DE_CANCELAR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -73,6 +75,20 @@ fn toca_leer_el_cancelar() -> bool {
         let _ = carpeta.sync_all();
     }
     borrada
+}
+
+/// Cuántos parches de Óxido OS lleva un kernel, según su versión: los que se compilan con
+/// `kernel/sm-t510/compilar.sh` la terminan en «-oxido» y la cuenta
+/// («4.4.302-g669b9584-oxido1»). Cualquier otro kernel, cero.
+pub(crate) fn parches_del_kernel(version: &str) -> u32 {
+    version.trim().rsplit_once("-oxido").and_then(|(_, cuenta)| cuenta.parse().ok()).unwrap_or(0)
+}
+
+/// ¿El kernel que corre lleva el arreglo del pedido de cancelar? Es el primer parche
+/// (`kernel/sm-t510/parches/0001…`), así que basta con que lleve alguno. Se mira una vez.
+fn kernel_arreglado() -> bool {
+    static ARREGLADO: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ARREGLADO.get_or_init(|| std::fs::read_to_string("/proc/sys/kernel/osrelease").map(|v| parches_del_kernel(&v) >= 1).unwrap_or(false))
 }
 
 fn abrir_bitacora(datos: &std::path::Path) {
@@ -623,9 +639,19 @@ fn escuchar_el_control(extremos: Arc<Extremos>, c: Arc<Compartido>) {
             usb::AVISO_PEDIDO => {
                 let (tipo, pedido, largo) = (aviso[0], aviso[1], u16::from_le_bytes([aviso[6], aviso[7]]) as usize);
                 match (tipo, pedido) {
-                    // Cancelar lo que se está haciendo. Sus seis bytes de datos NO se leen (ver
-                    // arriba: leerlos con una copia a medio recibir cuelga el kernel de la
-                    // SM-T510). El pedido se rechaza y se toma nota de que quiso cancelar.
+                    // Cancelar lo que se está haciendo. Con un kernel arreglado se atiende como
+                    // manda el protocolo: se leen sus seis bytes (eso lo da por aceptado) y se
+                    // cancela.
+                    (0x21, 0x64) if kernel_arreglado() => {
+                        let mut datos = [0u8; 6];
+                        let leido = control.read(&mut datos[..largo.min(6)]);
+                        bitacora(|| format!("control: cancelar, aceptado -> {leido:?} {datos:02x?}"));
+                        c.pedir_cancelar();
+                        bitacora(|| "control: cancelar anotado".to_string());
+                    }
+                    // Con cualquier otro kernel, esos seis bytes NO se leen (ver arriba: leerlos
+                    // puede botar la SM-T510): el pedido se rechaza y se toma nota de que quiso
+                    // cancelar. Salvo que se haya pedido la prueba de un solo uso.
                     (0x21, 0x64) if toca_leer_el_cancelar() => {
                         registrar("archivos por USB: prueba pedida: se leen los datos del pedido de cancelar");
                         bitacora(|| format!("control: cancelar, PRUEBA: leyendo sus {largo} bytes"));

@@ -53,7 +53,7 @@ La lista completa, con el nombre de cada opción, está en `scripts/kernel.py`. 
 
 | Equipo | Kernel que usa | Receta | Estado |
 |---|---|---|---|
-| Samsung SM-T510 | Linux 4.4.302: el del fabricante con los parches de su serie, compilado aquí (traía el 4.4.177) | [sm-t510/](sm-t510/README.md) | La tablet corre el 4.4.302 compilado aquí, con la misma configuración; hay un parche para el USB, sin probar |
+| Samsung SM-T510 | Linux 4.4.302: el del fabricante con los parches de su serie, compilado aquí (traía el 4.4.177) | [sm-t510/](sm-t510/README.md) | La tablet corre el 4.4.302 compilado aquí, con la misma configuración y un parche propio que corrige un defecto del USB (comprobado) |
 
 ## Sumar un equipo
 

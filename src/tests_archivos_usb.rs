@@ -1008,3 +1008,20 @@ fn las_marcas_de_ejemplos_no_van_dentro_de_las_carpetas_de_la_persona() {
     assert_eq!(std::fs::read_dir(&carpeta).unwrap().count(), 0);
     borrar(&datos);
 }
+
+// ---------- El kernel y el pedido de cancelar ----------
+
+#[test]
+fn los_parches_del_kernel_se_leen_de_su_version() {
+    use crate::directo::archivos_usb::parches_del_kernel as parches;
+    assert_eq!(parches("4.4.302-g669b9584-oxido1\n"), 1);
+    assert_eq!(parches("4.4.302-g669b9584-oxido12"), 12);
+    // El de fábrica, uno compilado aquí sin parches y el de un PC: ninguno.
+    assert_eq!(parches("4.4.177-22494769"), 0);
+    assert_eq!(parches("4.4.302-g669b9584"), 0);
+    assert_eq!(parches("7.0.0-56-generic"), 0);
+    // Lo que no es una cuenta no cuenta.
+    assert_eq!(parches("4.4.302-oxido"), 0);
+    assert_eq!(parches("4.4.302-oxido1-otro"), 0);
+    assert_eq!(parches(""), 0);
+}

@@ -21,6 +21,10 @@ que sí mapea, el mismo «cancelar» se lee bien (una vez).
 Con este cambio, lo que cabe en el búfer de rebote no se desmapea nunca, y lo que no cabe, una
 sola vez, después de avisar.
 
+Comprobado en la tablet con el 4.4.302: recién arrancada y con ese «cancelar» como primer
+pedido, se lee bien y el equipo sigue en pie (tres veces de tres); después, doce seguidos en un
+mismo arranque.
+
 --- a/drivers/usb/dwc3/gadget.c
 +++ b/drivers/usb/dwc3/gadget.c
 @@ -330,16 +330,21 @@

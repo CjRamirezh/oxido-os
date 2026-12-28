@@ -565,12 +565,15 @@ un PDF abierto en PDFCraft desde ahí y una canción copiada a Música aparecien
 
 Lo que costó, y conviene saber:
 
-- **El kernel de la SM-T510 puede caerse si se lee el dato del pedido de cancelar**: el equipo
-  entero deja de responder y se reinicia, sin que el kernel alcance a anotar nada. Costó cuatro reinicios dar con ello; lo
-  mostró una bitácora grabada a disco línea por línea. Óxido OS no lee ese dato: rechaza el
-  pedido, toma nota de que el computador quiso cancelar y deja la copia a medias cuando llega
-  su orden siguiente. La causa se encontró después, en el controlador USB del kernel, y hay un
-  parche: ver [kernel/sm-t510](kernel/sm-t510/README.md), «Defectos conocidos».
+- **El kernel de la SM-T510, tal como viene, puede caerse si se lee el dato del pedido de
+  cancelar**: el equipo entero deja de responder y se reinicia, sin que el kernel alcance a
+  anotar nada. Costó cuatro reinicios dar con ello; lo mostró una bitácora grabada a disco
+  línea por línea. La causa se encontró después, en el controlador USB del kernel, y se
+  corrigió con un parche: ver [kernel/sm-t510](kernel/sm-t510/README.md), «Defectos
+  conocidos». Con un kernel que lleva el parche (el que corre hoy la tablet), Óxido OS acepta
+  el pedido como manda el protocolo. Con cualquier otro no lee ese dato: rechaza el pedido,
+  toma nota de que el computador quiso cancelar y deja la copia a medias cuando llega su orden
+  siguiente.
 - **Un envío que calza justo en paquetes completos se cierra con un paquete vacío**, y el
   computador no escucha la respuesta mientras no se lo reciban. Contestar sin leerlo deja a los
   dos esperándose un minuto.
