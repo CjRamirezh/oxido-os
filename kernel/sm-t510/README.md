@@ -55,7 +55,7 @@ Cómo arranca:
 
 Antes del kernel corre el cargador de Samsung (S-Boot). Lo que se sabe de él sale de su propio
 registro, que queda al final de `adb shell kernel anterior`, y de leer sus particiones desde
-la recuperación (29-12-2026). Nada de esto se ha escrito en la tablet todavía.
+la recuperación (29-12-2026). Desde ese día la tablet enciende con el logo de Óxido OS.
 
 - **El cargador no se puede cambiar.** Está firmado por el fabricante y el procesador
   comprueba la firma al encender. Está desbloqueado: arranca un kernel sin firma, y lo avisa.
@@ -85,11 +85,18 @@ la recuperación (29-12-2026). Nada de esto se ha escrito en la tablet todavía.
   ```
 
   Comprobado en el PC: las dos imágenes nuevas se leen con dos decodificadores distintos, y la
-  lista del tar, sus tamaños y sus fechas quedan iguales. **No está escrita en la tablet**: es
-  más delicado que cambiar el kernel, porque esa partición la lee el cargador antes que nada,
-  también para el modo descarga. El camino de vuelta es `respaldo/param.img` desde la
-  recuperación; si el cargador no llegara hasta ahí, queda el modo descarga, que es probable
-  que siga andando aunque sin imágenes (no comprobado).
+  lista del tar, sus tamaños y sus fechas quedan iguales.
+- **Para escribirlas** está `kernel/sm-t510/logo.sh` (`estado`, `instalar`, `restaurar`), con
+  la tablet en la recuperación. Es más delicado que cambiar el kernel, porque esa partición la
+  lee el cargador antes que nada, también para la recuperación y el modo descarga. Por eso
+  parte de lo que la partición tiene en ese momento (el cargador había cambiado datos suyos
+  desde el respaldo), escribe solo los bloques de las dos imágenes (168 de 512 bytes) y
+  después lee la partición entera y la compara. El camino de vuelta es `logo.sh restaurar`,
+  que devuelve las dos imágenes de `respaldo/param.img`.
+- **Escrito en la tablet el 29-12-2026.** El arranque siguiente fue normal: el registro del
+  cargador muestra que leyó las dos imágenes nuevas y las decodificó en el mismo tiempo que
+  las anteriores (unos 90 ms cada una), sin un reclamo, y entregó al kernel a los 14,2 s como
+  siempre. Lo que el registro no dice es cómo se ven en el panel: eso falta mirarlo.
 - **No se sabe** si cambiar la imagen de la advertencia quita la espera de 10 s. En otros
   equipos de Samsung la espera está en el cargador y se queda.
 
