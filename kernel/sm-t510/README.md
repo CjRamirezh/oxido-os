@@ -51,6 +51,48 @@ Cómo arranca:
 - En el arranque normal el cargador le pide al kernel ignorar el disco de inicio, montar la
   partición `system` y correr su `/init`. Así arranca hoy Óxido OS.
 
+## El cargador y lo que muestra al encender
+
+Antes del kernel corre el cargador de Samsung (S-Boot). Lo que se sabe de él sale de su propio
+registro, que queda al final de `adb shell kernel anterior`, y de leer sus particiones desde
+la recuperación (29-12-2026). Nada de esto se ha escrito en la tablet todavía.
+
+- **El cargador no se puede cambiar.** Está firmado por el fabricante y el procesador
+  comprueba la firma al encender. Está desbloqueado: arranca un kernel sin firma, y lo avisa.
+- **Tarda 14,2 s en entregarle al kernel**, y 10 de ellos son la advertencia de «cargador
+  desbloqueado», que espera con la imagen puesta (del segundo 3,4 al 13,5 de su registro). La
+  propia advertencia dice que se salta apretando Encendido; no se ha probado. Sumando lo de
+  Óxido OS, del botón al primer fotograma van unos 16 s.
+- **Sus imágenes están en la partición `param`** (8 MiB): un tar sin firma con 35 imágenes
+  JPEG que busca por nombre, y un archivo con su ambiente (`adv-env.img`). Después del tar, en
+  la misma partición, guarda datos suyos. `up_param` está vacía. En cada arranque lee
+  `logo.jpg` (1200×1920), `booting_warning.jpg` (580×315) y `svb_orange.jpg` (1200×1920, la
+  advertencia). Las demás son del modo descarga, de la carga con el equipo apagado y de las
+  pantallas de error.
+- **Esta tablet ya traía el logo cambiado** por alguien antes: no era el de Samsung, y
+  `booting_warning.jpg` es un rectángulo negro. Esos tres archivos tienen en el tar otra
+  fecha y otro dueño que el resto. O sea que el cargador acepta imágenes cambiadas.
+- **Para cambiarlas** está `scripts/arranque.py`: `ver` muestra lo que trae la partición,
+  `dibujar` hace el logo de Óxido OS y el aviso (acostados, como se usa la tablet), y `armar`
+  deja una copia de la partición con esas imágenes y nada más distinto. Cada imagen nueva
+  queda con las medidas, el tipo de JPEG y el tamaño en bytes exactos de la que reemplaza:
+  fuera de los datos de esas imágenes no cambia ni un byte, tampoco las cabeceras del tar.
+
+  ```sh
+  scripts/arranque.py dibujar dist/arranque
+  scripts/arranque.py armar respaldo/param.img dist/param-sm-t510-oxido.img \
+      logo.jpg=dist/arranque/logo.png svb_orange.jpg=dist/arranque/aviso.png
+  ```
+
+  Comprobado en el PC: las dos imágenes nuevas se leen con dos decodificadores distintos, y la
+  lista del tar, sus tamaños y sus fechas quedan iguales. **No está escrita en la tablet**: es
+  más delicado que cambiar el kernel, porque esa partición la lee el cargador antes que nada,
+  también para el modo descarga. El camino de vuelta es `respaldo/param.img` desde la
+  recuperación; si el cargador no llegara hasta ahí, queda el modo descarga, que es probable
+  que siga andando aunque sin imágenes (no comprobado).
+- **No se sabe** si cambiar la imagen de la advertencia quita la espera de 10 s. En otros
+  equipos de Samsung la espera está en el cargador y se queda.
+
 ## Defectos conocidos
 
 - **Leer por el control de FunctionFS un dato corto que manda el computador puede botar el
