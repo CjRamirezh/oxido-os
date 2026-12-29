@@ -1,0 +1,15 @@
+slide.new={"layout":"title","at":0,"title":"Bienvenida a DeckCraft","body":"Presentaciones en Óxido OS"}
+slide.delete={"index":1}
+slide.go={"index":0}
+slide.fromOutline={"markdown":true,"text":"# Qué abre\n- Presentaciones de PowerPoint: pptx y ppt\n- Presentaciones de DeckCraft\n- Cópialas a la carpeta Documentos por USB y aparecen solas\n# Cómo se usa\n- Toca una miniatura para ver esa diapositiva\n- Notas muestra lo que escribió quien la preparó\n- Presentar la pone a pantalla completa\n# Al presentar\n- Toca la derecha de la pantalla para avanzar\n- Toca la izquierda para volver\n- Estos renglones entran de a uno, con cada toque\n- La equis de arriba termina la presentación"}
+slide.last
+slide.new={"layout":"titleOnly","title":"Un gráfico de muestra"}
+insert.chart={"type":"column","rect":[120,140,720,360],"categories":["Enero","Febrero","Marzo","Abril"],"series":[{"name":"Visitas","values":[120,180,150,240]},{"name":"Ventas","values":[40,65,58,90]}]}
+chart.options={"title":"Visitas y ventas por mes"}
+design.theme={"name":"Harbor"}
+slide.go={"index":3}
+selection.select={"id":271}
+animation.set={"effect":"appear"}
+animation.options={"textBuild":"byParagraph"}
+slide.go={"index":0}
+slide.notes={"text":"Estas son las notas del orador: lo que quien presenta quiere recordar y el público no ve. Se muestran con el botón Notas."}

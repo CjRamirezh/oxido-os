@@ -1115,6 +1115,7 @@ impl OsApp {
             ui.painter().rect_filled(er, 0.0, pal.panel);
             ui.painter().line_segment([er.left_top(), er.left_bottom()], Stroke::new(1.0, pal.line));
             let mut action = 0;
+            let mut con_app: Option<AppId> = None;
             ui.scope_builder(UiBuilder::new().max_rect(er.shrink2(vec2(20.0, 14.0))).id_salt("files_edit"), |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(Vfs::name(&path)).size(18.0).strong().color(pal.text));
@@ -1136,9 +1137,9 @@ impl OsApp {
                     let tamano = crate::tamano_legible(self.fs.size(&path).unwrap_or(0));
                     ui.label(RichText::new(format!("{tamano} · no es un archivo de texto")).size(15.0).color(pal.text));
                     ui.add_space(6.0);
-                    let es_pdf = path.to_lowercase().ends_with(".pdf");
-                    if es_pdf && cfg!(feature = "pdfcraft") && self.is_installed(AppId::Pdf) {
-                        if ui.button(RichText::new(format!("Abrir en {}", AppId::Pdf.name())).size(15.0)).clicked() {
+                    con_app = crate::app_que_abre(&path).filter(|a| self.is_installed(*a));
+                    if let Some(app) = con_app {
+                        if ui.button(RichText::new(format!("Abrir en {}", app.name())).size(15.0)).clicked() {
                             action = 4;
                         }
                     } else {
@@ -1171,24 +1172,37 @@ impl OsApp {
                     self.files.open = None;
                 }
                 3 => self.files.open = None,
-                4 => self.abrir_pdf_desde_archivos(&ctx, &path),
+                4 => {
+                    if let Some(app) = con_app {
+                        self.abrir_desde_archivos(&ctx, &path, app);
+                    }
+                }
                 _ => {}
             }
         }
     }
 
-    /// Abre en PDFCraft un PDF elegido en Archivos.
-    fn abrir_pdf_desde_archivos(&mut self, ctx: &egui::Context, ruta: &str) {
-        #[cfg(feature = "pdfcraft")]
-        if let Some(en_disco) = self.fs.en_disco(ruta) {
-            match self.pdf.open(&en_disco, None) {
-                Ok(()) => self.open_app(AppId::Pdf),
-                Err(e) => self.notify(ctx, e),
-            }
+    /// Abre un archivo elegido en Archivos con la app de ArtCraft que lo entiende.
+    fn abrir_desde_archivos(&mut self, ctx: &egui::Context, ruta: &str, app: AppId) {
+        let Some(en_disco) = self.fs.en_disco(ruta) else {
+            self.notify(ctx, "No se pudo abrir el documento");
             return;
+        };
+        let abierto: Result<(), String> = match app {
+            #[cfg(feature = "pdfcraft")]
+            AppId::Pdf => self.pdf.open(&en_disco, None),
+            #[cfg(feature = "gridcraft")]
+            AppId::Grid => self.grid_abrir(&en_disco),
+            #[cfg(feature = "wordcraft")]
+            AppId::Word => self.word_abrir(&en_disco),
+            #[cfg(feature = "deckcraft")]
+            AppId::Deck => self.deck_abrir(&en_disco),
+            _ => Err(format!("No se pudo abrir {}", en_disco.display())),
+        };
+        match abierto {
+            Ok(()) => self.open_app(app),
+            Err(e) => self.notify(ctx, e),
         }
-        let _ = ruta;
-        self.notify(ctx, "No se pudo abrir el documento");
     }
 
     // ---------------- Monitor ----------------

@@ -108,7 +108,7 @@ egui_kittest = "0.37"
 
 # (La misma tabla que el manifiesto de la raíz; aquí el rasgo sí existe.)
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("pdfcraft"))'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("pdfcraft", "gridcraft", "wordcraft", "deckcraft", "tipografias"))'] }
 
 # Las mismas versiones de bibliotecas que usa PDFCraft (su espacio de trabajo las fija así).
 [patch.crates-io]

@@ -18,7 +18,7 @@ fn todos_los_perfiles_estan_bien_escritos() {
     }
     // Cada archivo de equipos/ está en la lista del programa, y dice lo mismo.
     let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let raiz = if raiz.ends_with("con-pdfcraft") { raiz.parent().unwrap() } else { raiz };
+    let raiz = if raiz.ends_with("con-pdfcraft") || raiz.ends_with("con-artcraft") { raiz.parent().unwrap() } else { raiz };
     let mut vistos = 0;
     for entrada in std::fs::read_dir(raiz.join("equipos")).unwrap().flatten() {
         let ruta = entrada.path();

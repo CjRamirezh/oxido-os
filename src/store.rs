@@ -73,6 +73,36 @@ pub fn meta(id: AppId) -> AppMeta {
             &["Leer y escribir documentos", "Traer PDF de la computadora"],
             false,
         ),
+        AppId::Grid => m(
+            crate::version_de_artcraft(id),
+            24.0,
+            "ArtCraft",
+            "Documentos",
+            "Hojas de cálculo",
+            "La hoja de cálculo hecha en Rust. Abre libros de Excel (xlsx, xls), de LibreOffice (ods) y archivos csv; calcula sus fórmulas, deja escribir números, textos y fórmulas en las celdas, deshace, rehace y guarda como xlsx. Funciona con el motor real de GridCraft.",
+            &["Leer y escribir documentos"],
+            false,
+        ),
+        AppId::Word => m(
+            crate::version_de_artcraft(id),
+            22.0,
+            "ArtCraft",
+            "Documentos",
+            "Lee documentos de texto",
+            "Lector de documentos hecho en Rust. Abre documentos de Word (docx, doc), de LibreOffice (odt), rtf, Markdown, HTML y texto; los pagina y los muestra como se imprimirían, con zoom, miniaturas, esquema de títulos y búsqueda. Funciona con el motor real de WordCraft.",
+            &["Leer documentos"],
+            false,
+        ),
+        AppId::Deck => m(
+            crate::version_de_artcraft(id),
+            20.0,
+            "ArtCraft",
+            "Documentos",
+            "Mira y presenta diapositivas",
+            "Visor de presentaciones hecho en Rust. Abre presentaciones de PowerPoint (pptx, ppt) y de DeckCraft, muestra sus diapositivas con las notas del orador y las presenta a pantalla completa, paso a paso. Funciona con el motor real de DeckCraft.",
+            &["Leer documentos"],
+            false,
+        ),
     }
 }
 
@@ -112,7 +142,7 @@ fn known_path(data: &Path) -> PathBuf {
 
 /// Apps que llegaron con una actualización del sistema: en una tablet que ya estaba en uso
 /// aparecen instaladas, igual que en una recién estrenada.
-const ADDED_LATER: [AppId; 1] = [AppId::Music];
+const ADDED_LATER: [AppId; 4] = [AppId::Music, AppId::Grid, AppId::Word, AppId::Deck];
 
 pub fn load_installed(data: &Path) -> Vec<AppId> {
     let Ok(text) = std::fs::read_to_string(list_path(data)) else { return default_installed() };

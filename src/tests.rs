@@ -90,6 +90,21 @@ fn swipe(h: &mut Harness<'static, OsApp>, a: Pos2, b: Pos2, steps: usize) {
     h.step();
 }
 
+/// Deja correr el sistema hasta que se cumpla algo que depende de un hilo aparte (abrir un
+/// documento). Si no pasa en un tiempo largo, la prueba falla diciendo qué se esperaba.
+#[allow(dead_code)]
+fn esperar_a_que(h: &mut Harness<'static, OsApp>, que: &str, listo: impl Fn(&OsApp) -> bool) {
+    let partida = std::time::Instant::now();
+    loop {
+        h.step();
+        if listo(h.state()) {
+            return;
+        }
+        assert!(partida.elapsed().as_secs() < 60, "se esperó un minuto a que {que}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 fn type_line(h: &mut Harness<'static, OsApp>, text: &str) {
     h.event(Event::Text(text.to_string()));
     h.step();
@@ -570,6 +585,14 @@ fn teclado_cabe_en_vertical() {
 include!("tests_gestor.rs");
 #[cfg(feature = "pdfcraft")]
 include!("tests_pdf.rs");
+#[cfg(feature = "gridcraft")]
+include!("tests_grid.rs");
+#[cfg(feature = "wordcraft")]
+include!("tests_word.rs");
+#[cfg(feature = "deckcraft")]
+include!("tests_deck.rs");
+#[cfg(all(feature = "gridcraft", feature = "wordcraft", feature = "deckcraft"))]
+include!("tests_artcraft.rs");
 
 // Pruebas de la app Música.
 include!("tests_music.rs");
@@ -939,13 +962,27 @@ fn uso_de_nucleos_desde_proc_stat() {
     assert!(plataforma::tiempos_de_nucleos("basura").is_empty());
 }
 
-/// PDFCraft vive en un segundo manifiesto (con-pdfcraft/Cargo.toml) que compila estas mismas
-/// fuentes. Los dos deben pedir lo mismo en todo lo demás: si uno cambia una biblioteca y el
-/// otro no, el sistema con PDFCraft y el sistema base dejarían de ser el mismo.
+/// Óxido OS es el único programa del equipo: si un motor de documentos falla por dentro con un
+/// archivo raro, eso tiene que volver como un error que se muestra, no botar el sistema.
 #[test]
-fn los_dos_manifiestos_piden_lo_mismo() {
-    let aqui = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let raiz = if aqui.ends_with("con-pdfcraft") { aqui.parent().unwrap() } else { aqui };
+fn una_falla_interna_de_un_motor_vuelve_como_error() {
+    let bien = plataforma::protegido("sumar", || 2 + 2);
+    assert_eq!(bien, Ok(4));
+    let mal: Result<u32, String> = plataforma::protegido("abrir un archivo de prueba", || panic!("esto es una falla de prueba, no un error del sistema"));
+    let aviso = mal.unwrap_err();
+    assert!(aviso.contains("abrir un archivo de prueba"), "{aviso}");
+    assert!(!aviso.contains("falla de prueba"), "el detalle técnico va al registro, no a la pantalla: {aviso}");
+    // Y el programa sigue andando.
+    assert_eq!(plataforma::protegido("seguir", || "sigue"), Ok("sigue"));
+}
+
+/// Las apps de ArtCraft viven en otros dos manifiestos (con-pdfcraft/Cargo.toml y
+/// con-artcraft/Cargo.toml) que compilan estas mismas fuentes. Los tres deben pedir lo mismo en
+/// todo lo demás: si uno cambia una biblioteca y otro no, el sistema con esas apps y el sistema
+/// base dejarían de ser el mismo.
+#[test]
+fn los_manifiestos_piden_lo_mismo() {
+    let raiz = raiz_del_repositorio();
     let leer = |ruta: std::path::PathBuf| -> Vec<String> {
         let texto = std::fs::read_to_string(&ruta).unwrap_or_else(|e| panic!("{}: {e}", ruta.display()));
         let mut lineas: Vec<String> =
@@ -954,15 +991,33 @@ fn los_dos_manifiestos_piden_lo_mismo() {
         lineas
     };
     let base = leer(raiz.join("Cargo.toml"));
-    // Lo único propio de la variante: PDFCraft, las bibliotecas que él fija, y las rutas un nivel más arriba.
-    let solo_de_pdfcraft = ["pdfcraft-", "hayro", "lopdf", "vello_", "[patch.crates-io]", "pdfcraft = []"];
-    let mut variante: Vec<String> = leer(raiz.join("con-pdfcraft").join("Cargo.toml"))
-        .into_iter()
-        .filter(|l| !solo_de_pdfcraft.iter().any(|p| l.contains(p)))
-        .map(|l| l.replace("\"../", "\"").replace(", \"pdfcraft\"]", "]"))
-        .collect();
-    variante.sort();
-    assert_eq!(base, variante, "Cargo.toml y con-pdfcraft/Cargo.toml ya no coinciden");
+    // Lo único propio de cada variante: sus apps, las bibliotecas que ellas fijan, y las rutas un nivel más arriba.
+    let de_pdfcraft: &[&str] = &["pdfcraft-", "hayro", "lopdf", "vello_", "[patch.crates-io]", "pdfcraft = []"];
+    let de_artcraft: &[&str] = &["gridcraft", "wordcraft", "deckcraft", "tipografias = []", "epaint = { path"];
+    let variantes: [(&str, Vec<&str>, &str); 2] = [
+        ("con-pdfcraft", de_pdfcraft.to_vec(), ", \"pdfcraft\"]"),
+        ("con-artcraft", [de_pdfcraft, de_artcraft].concat(), ", \"pdfcraft\", \"gridcraft\", \"wordcraft\", \"deckcraft\"]"),
+    ];
+    for (carpeta, propias, rasgos) in variantes {
+        // Los rasgos de fábrica se comparan antes de filtrar: esa línea nombra a las apps.
+        let mut variante: Vec<String> = leer(raiz.join(carpeta).join("Cargo.toml"))
+            .into_iter()
+            .map(|l| l.replace("\"../", "\"").replace(rasgos, "]"))
+            .filter(|l| !propias.iter().any(|p| l.contains(p)) || base.contains(l))
+            .collect();
+        variante.sort();
+        assert_eq!(base, variante, "Cargo.toml y {carpeta}/Cargo.toml ya no coinciden");
+    }
+}
+
+/// La carpeta del repositorio, se compile con el manifiesto que se compile.
+fn raiz_del_repositorio() -> &'static std::path::Path {
+    let aqui = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    if aqui.ends_with("con-pdfcraft") || aqui.ends_with("con-artcraft") {
+        aqui.parent().unwrap()
+    } else {
+        aqui
+    }
 }
 
 // ---------- Documentos por USB ----------

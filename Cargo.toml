@@ -28,8 +28,9 @@ ventana = ["dep:eframe", "sonido"]
 android = ["ventana"]
 # Sonido real con Rodio (altavoces del PC o de la tablet).
 sonido = ["dep:rodio"]
-# La app PDFCraft no se pide aquí: vive en con-pdfcraft/Cargo.toml, que compila estas mismas
-# fuentes junto con el código de ese proyecto (ver README).
+# Las apps de ArtCraft no se piden aquí: viven en con-pdfcraft/Cargo.toml (PDFCraft) y en
+# con-artcraft/Cargo.toml (PDFCraft, GridCraft, WordCraft y DeckCraft), que compilan estas
+# mismas fuentes junto con el código de esos proyectos (ver README).
 
 [dependencies]
 egui = { version = "0.37", features = ["default_fonts"] }
@@ -86,7 +87,7 @@ opt-level = 2
 [dev-dependencies]
 egui_kittest = "0.37"
 
-# El código nombra el rasgo «pdfcraft» (#[cfg(feature = "pdfcraft")]) aunque este manifiesto
-# no lo ofrece: lo ofrece con-pdfcraft/Cargo.toml. Esto le dice al compilador que no es un error.
+# El código nombra los rasgos de las apps de ArtCraft (#[cfg(feature = "pdfcraft")]…) aunque este
+# manifiesto no los ofrece: los ofrecen los otros dos. Esto le dice al compilador que no es un error.
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("pdfcraft"))'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("pdfcraft", "gridcraft", "wordcraft", "deckcraft", "tipografias"))'] }

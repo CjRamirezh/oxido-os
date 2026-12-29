@@ -236,7 +236,12 @@ impl PdfState {
 
     fn rasterize(&mut self, ctx: &egui::Context, page: usize, scale: f32, name: &str) -> Option<Raster> {
         let r = self.renderer()?;
-        let out = r.render(RenderRequest { page, kind: RequestKind::Pixels, scale, preview: false, ..Default::default() });
+        // Protegido: una falla interna del motor con una página rara no debe botar el sistema.
+        let Ok(out) = crate::plataforma::protegido("dibujar una página de un PDF", || r.render(RenderRequest { page, kind: RequestKind::Pixels, scale, preview: false, ..Default::default() })) else {
+            // El dibujante pudo quedar a medias: la próxima vez se arma uno nuevo.
+            self.renderer = None;
+            return None;
+        };
         if out.error.is_some() || out.width == 0 || out.height == 0 {
             return None;
         }
@@ -248,7 +253,10 @@ impl PdfState {
             return Some(t.clone());
         }
         let r = self.renderer()?;
-        let out = r.render(RenderRequest { page, kind: RequestKind::Text, scale: 1.0, ..Default::default() });
+        let Ok(out) = crate::plataforma::protegido("leer el texto de una página de un PDF", || r.render(RenderRequest { page, kind: RequestKind::Text, scale: 1.0, ..Default::default() })) else {
+            self.renderer = None;
+            return None;
+        };
         let t = out.text?;
         self.texts.insert(page, t.clone());
         Some(t)
@@ -262,10 +270,9 @@ impl PdfState {
             self.session().close(d.id);
         }
         let shown = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let id = self
-            .session()
-            .open(shown, Some(path.to_string_lossy().into_owned()), Arc::new(bytes), password)
-            .map_err(|e| e.to_string())?;
+        let sesion = self.session();
+        // El error del motor pasa tal cual (por su texto se sabe si falta la contraseña).
+        let id = crate::plataforma::protegido("abrir el PDF", || sesion.open(shown, Some(path.to_string_lossy().into_owned()), Arc::new(bytes), password).map_err(|e| e.to_string()))??;
         self.doc = Some(OpenDoc { id, path: path.to_path_buf(), name });
         self.invalidate();
         self.page = 0;
@@ -440,11 +447,14 @@ fn to_raster(ctx: &egui::Context, name: &str, w: u32, h: u32, rgba: &[u8]) -> Ra
 /// Primera página de un PDF en pequeño, para la biblioteca.
 fn library_thumb(ctx: &egui::Context, path: &Path) -> Option<Raster> {
     let bytes = std::fs::read(path).ok()?;
-    let mut r = PageRenderer::new(Arc::new(bytes), RenderConfig::default().on_screen());
-    if r.page_count() == 0 {
-        return None;
-    }
-    let out = r.render(RenderRequest { page: 0, kind: RequestKind::Pixels, scale: 0.42, preview: true, ..Default::default() });
+    let out = crate::plataforma::protegido("dibujar la miniatura de un PDF", || {
+        let mut r = PageRenderer::new(Arc::new(bytes), RenderConfig::default().on_screen());
+        if r.page_count() == 0 {
+            return None;
+        }
+        Some(r.render(RenderRequest { page: 0, kind: RequestKind::Pixels, scale: 0.42, preview: true, ..Default::default() }))
+    })
+    .ok()??;
     if out.error.is_some() || out.width == 0 {
         return None;
     }

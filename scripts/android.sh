@@ -32,7 +32,7 @@ export "AR_${TRIPLE//-/_}=$BIN/llvm-ar"
 
 PERFIL="${PERFIL:-release}"
 cargo build --manifest-path "$MANIFIESTO" --lib --profile "$PERFIL" --target "$TRIPLE" \
-  --no-default-features --features "android${RASGO_PDFCRAFT:+,$RASGO_PDFCRAFT}"
+  --no-default-features --features "android${RASGOS_APPS:+,$RASGOS_APPS}"
 SO="$SALIDA_CARGO/$TRIPLE/$PERFIL/liboxido_os.so"
 
 OUT=dist; TMP="$SALIDA_CARGO/apk-$ABI"

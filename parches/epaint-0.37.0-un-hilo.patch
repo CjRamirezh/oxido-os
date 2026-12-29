@@ -1,0 +1,24 @@
+--- a/src/text/font_face.rs
++++ b/src/text/font_face.rs
+@@ -152,7 +152,10 @@
+             return None;
+         }
+ 
+-        let mut ctx = vello_cpu::RenderContext::new(width, height);
++        // Un solo hilo por letra. `RenderContext::new` usa hilos de trabajo cuando otra biblioteca
++        // de la compilación enciende el rasgo «multithreading» de vello_cpu: arma un grupo de hilos
++        // por cada letra y además falla en `render`, que así pide un `flush` antes.
++        let mut ctx = vello_cpu::RenderContext::new_with(width, height, vello_cpu::RenderSettings { num_threads: 0, ..Default::default() });
+         ctx.set_transform(kurbo::Affine::translate((-bounds.x0, -bounds.y0)));
+         ctx.set_paint(color::OpaqueColor::<color::Srgb>::WHITE);
+         ctx.fill_path(&path);
+@@ -225,7 +228,8 @@
+         );
+         let coords: Vec<i16> = location.coords().iter().map(|c| c.to_bits()).collect();
+ 
+-        let mut ctx = vello_cpu::RenderContext::new(canvas_size, canvas_size);
++        // Un solo hilo, por lo mismo que en `rasterize_glyph`.
++        let mut ctx = vello_cpu::RenderContext::new_with(canvas_size, canvas_size, vello_cpu::RenderSettings { num_threads: 0, ..Default::default() });
+         let mut resources = vello_cpu::Resources::new();
+         ctx.set_paint(color::OpaqueColor::<color::Srgb>::WHITE);
+         ctx.glyph_run(&mut resources, &font)

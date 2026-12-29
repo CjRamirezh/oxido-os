@@ -85,6 +85,28 @@ pub fn registrar_fallos() {
     }));
 }
 
+/// Corre un trabajo de un motor de ArtCraft (abrir un archivo, dibujar una página) de modo que
+/// una falla interna suya no bote el sistema: Óxido OS es el único programa del equipo, y si se
+/// cae, el equipo se reinicia. La falla queda anotada en el registro y aquí vuelve como error.
+pub fn protegido<T>(que: &str, trabajo: impl FnOnce() -> T) -> Result<T, String> {
+    let partida = std::time::Instant::now();
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(trabajo)) {
+        Ok(v) => {
+            // Lo que detiene la pantalla un rato largo queda anotado (sin el nombre del archivo).
+            let tardo = partida.elapsed().as_secs_f64();
+            if tardo >= 0.3 {
+                registrar(&format!("motor: {que} tardó {tardo:.2} s"));
+            }
+            Ok(v)
+        }
+        Err(causa) => {
+            let detalle = causa.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| causa.downcast_ref::<String>().cloned()).unwrap_or_default();
+            registrar(&format!("motor: falla interna al {que}: {detalle}"));
+            Err(format!("Hubo una falla interna al {que}. El archivo puede estar dañado o usar algo que esta app todavía no entiende."))
+        }
+    }
+}
+
 /// La versión del kernel en que corre el programa («Linux 4.4.177»); si no se puede leer,
 /// la que anota el perfil del equipo.
 pub fn version_del_kernel() -> String {

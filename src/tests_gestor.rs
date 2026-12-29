@@ -7,6 +7,20 @@ fn gestor_quita_y_pone_apps_y_lo_recuerda() {
 }
 
 /// Desinstala una app desde el Gestor de apps, comprueba que se recuerda, y la vuelve a instalar.
+/// Desliza la lista hacia arriba hasta que lo que tiene ese nombre quede en la parte de la
+/// pantalla que se puede tocar (sobre la barra de abajo).
+fn traer_a_la_vista(h: &mut Harness<'static, OsApp>, label: &str) {
+    for _ in 0..12 {
+        let r = h.get_by_label(label).rect();
+        if r.bottom() < LANDSCAPE[1] - NAV_H - 8.0 {
+            return;
+        }
+        swipe(h, pos2(500.0, 520.0), pos2(500.0, 340.0), 6);
+        h.run_steps(30);
+    }
+    panic!("«{label}» no llegó a quedar a la vista");
+}
+
 fn quita_y_pone_desde_el_gestor(id: AppId) {
     let nombre = id.name();
     let dir = fresh_dir();
@@ -16,7 +30,9 @@ fn quita_y_pone_desde_el_gestor(id: AppId) {
     h.run_steps(3);
     tap(&mut h, "Gestor de apps");
     assert_eq!(h.state().current, Some(AppId::Store));
-    // Desinstalar pide confirmación (segundo toque).
+    // Desinstalar pide confirmación (segundo toque). Con muchas apps la fila puede quedar más
+    // abajo de lo que se ve: se desliza la lista hasta tenerla a la vista, como haría una persona.
+    traer_a_la_vista(&mut h, &format!("Desinstalar {nombre}"));
     tap(&mut h, &format!("Desinstalar {nombre}"));
     assert!(h.state().is_installed(id));
     tap(&mut h, &format!("Sí, desinstalar {nombre}"));

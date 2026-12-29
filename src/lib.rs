@@ -34,6 +34,16 @@ pub mod wifi;
 mod pdfapp;
 #[cfg(feature = "pdfcraft")]
 mod samples;
+// Las otras apps de ArtCraft (GridCraft, WordCraft, DeckCraft): solo entran en la compilación
+// «con ArtCraft» (con-artcraft/Cargo.toml), cada una con su rasgo.
+#[cfg(any(feature = "gridcraft", feature = "wordcraft", feature = "deckcraft"))]
+mod artcraft;
+#[cfg(feature = "gridcraft")]
+mod gridapp;
+#[cfg(feature = "wordcraft")]
+mod wordapp;
+#[cfg(feature = "deckcraft")]
+mod deckapp;
 mod shell;
 mod store;
 #[cfg(test)]
@@ -54,6 +64,9 @@ mod tests_puerto;
 mod tests_archivos_usb;
 #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
 mod tests_sonido;
+// Capturas de las apps de ArtCraft, para mirarlas sin la tablet (no corre sola).
+#[cfg(all(test, feature = "gridcraft", feature = "wordcraft", feature = "deckcraft", any(target_os = "linux", target_os = "android")))]
+mod tests_capturas_artcraft;
 // El generador de las capturas de shots/ (scripts/capturas.sh): muestra el sistema base.
 #[cfg(all(test, not(feature = "pdfcraft"), any(target_os = "linux", target_os = "android")))]
 mod tests_capturas;
@@ -87,6 +100,73 @@ impl OsApp {
     }
 }
 
+/// Lo mismo para las otras apps de ArtCraft cuando la compilación no las trae.
+#[cfg(not(feature = "gridcraft"))]
+impl OsApp {
+    fn app_grid(&mut self, _ui: &mut Ui, _content: Rect, _pal: Palette) {}
+
+    fn grid_back(&mut self) -> bool {
+        false
+    }
+}
+
+#[cfg(not(feature = "wordcraft"))]
+impl OsApp {
+    fn app_word(&mut self, _ui: &mut Ui, _content: Rect, _pal: Palette) {}
+
+    fn word_back(&mut self) -> bool {
+        false
+    }
+}
+
+#[cfg(not(feature = "deckcraft"))]
+impl OsApp {
+    fn app_deck(&mut self, _ui: &mut Ui, _content: Rect, _pal: Palette) {}
+
+    fn deck_back(&mut self) -> bool {
+        false
+    }
+}
+
+/// La app de esta compilación que abre ese archivo, según su extensión. Los de texto (txt, md,
+/// html) no cuentan: esos los abre y edita la app Archivos.
+pub fn app_que_abre(ruta: &str) -> Option<AppId> {
+    let ext = std::path::Path::new(ruta).extension()?.to_string_lossy().to_lowercase();
+    let ext = ext.as_str();
+    #[cfg(feature = "pdfcraft")]
+    if ext == "pdf" {
+        return Some(AppId::Pdf);
+    }
+    #[cfg(feature = "gridcraft")]
+    if gridapp::TIPOS.contains(&ext) {
+        return Some(AppId::Grid);
+    }
+    #[cfg(feature = "wordcraft")]
+    if wordapp::TIPOS.contains(&ext) {
+        return Some(AppId::Word);
+    }
+    #[cfg(feature = "deckcraft")]
+    if deckapp::TIPOS.contains(&ext) {
+        return Some(AppId::Deck);
+    }
+    let _ = ext;
+    None
+}
+
+/// Qué versión de cada app de ArtCraft trae esta compilación (vacía si no la trae).
+pub fn version_de_artcraft(id: AppId) -> &'static str {
+    match id {
+        AppId::Pdf => version_de_pdfcraft(),
+        #[cfg(feature = "gridcraft")]
+        AppId::Grid => gridapp::VERSION,
+        #[cfg(feature = "wordcraft")]
+        AppId::Word => wordapp::VERSION,
+        #[cfg(feature = "deckcraft")]
+        AppId::Deck => deckapp::VERSION,
+        _ => "",
+    }
+}
+
 pub const STATUS_H: f32 = 30.0;
 pub const NAV_H: f32 = 48.0;
 
@@ -116,6 +196,9 @@ pub enum AppId {
     Monitor,
     Guide,
     Pdf,
+    Grid,
+    Word,
+    Deck,
     Music,
     Store,
 }
@@ -133,6 +216,12 @@ impl AppId {
         AppId::Guide,
         #[cfg(feature = "pdfcraft")]
         AppId::Pdf,
+        #[cfg(feature = "gridcraft")]
+        AppId::Grid,
+        #[cfg(feature = "wordcraft")]
+        AppId::Word,
+        #[cfg(feature = "deckcraft")]
+        AppId::Deck,
         AppId::Music,
         AppId::Store,
     ];
@@ -149,6 +238,9 @@ impl AppId {
             AppId::Monitor => "monitor",
             AppId::Guide => "guia",
             AppId::Pdf => "pdfcraft",
+            AppId::Grid => "gridcraft",
+            AppId::Word => "wordcraft",
+            AppId::Deck => "deckcraft",
             AppId::Music => "musica",
             AppId::Store => "apps",
         }
@@ -165,6 +257,9 @@ impl AppId {
             AppId::Monitor => "Monitor",
             AppId::Guide => "Guía tablet",
             AppId::Pdf => "PDFCraft",
+            AppId::Grid => "GridCraft",
+            AppId::Word => "WordCraft",
+            AppId::Deck => "DeckCraft",
             AppId::Music => "Música",
             AppId::Store => "Gestor de apps",
         }
@@ -181,6 +276,9 @@ impl AppId {
             AppId::Monitor => (Color32::from_rgb(160, 120, 255), Color32::from_rgb(90, 60, 200)),
             AppId::Guide => (Color32::from_rgb(255, 140, 70), Color32::from_rgb(200, 70, 40)),
             AppId::Pdf => (Color32::from_rgb(214, 48, 64), Color32::from_rgb(140, 16, 36)),
+            AppId::Grid => (Color32::from_rgb(40, 170, 110), Color32::from_rgb(14, 100, 66)),
+            AppId::Word => (Color32::from_rgb(60, 130, 235), Color32::from_rgb(24, 70, 170)),
+            AppId::Deck => (Color32::from_rgb(240, 130, 50), Color32::from_rgb(190, 70, 20)),
             AppId::Music => (Color32::from_rgb(255, 110, 140), Color32::from_rgb(120, 50, 200)),
             AppId::Store => (Color32::from_rgb(70, 200, 220), Color32::from_rgb(30, 120, 190)),
         }
@@ -204,6 +302,9 @@ impl AppId {
             "monitor" => AppId::Monitor,
             "guia" | "guiatablet" | "tablet" | "guide" => AppId::Guide,
             "pdfcraft" | "pdf" => AppId::Pdf,
+            "gridcraft" | "hojas" | "hojadecalculo" | "grid" => AppId::Grid,
+            "wordcraft" | "documentos" | "word" => AppId::Word,
+            "deckcraft" | "presentaciones" | "diapositivas" | "deck" => AppId::Deck,
             "musica" | "música" | "reproductor" | "music" => AppId::Music,
             "apps" | "gestor" | "gestordeapps" | "tienda" | "store" => AppId::Store,
             _ => return None,
@@ -313,6 +414,12 @@ pub struct OsApp {
     pub kb: keyboard::Keyboard,
     #[cfg(feature = "pdfcraft")]
     pub pdf: pdfapp::PdfState,
+    #[cfg(feature = "gridcraft")]
+    pub grid: gridapp::GridState,
+    #[cfg(feature = "wordcraft")]
+    pub word: wordapp::WordState,
+    #[cfg(feature = "deckcraft")]
+    pub deck: deckapp::DeckState,
     pub music: music::MusicState,
     pub store: store::StoreState,
     pub installed: Vec<AppId>,
@@ -391,6 +498,12 @@ impl OsApp {
         OsApp {
             #[cfg(feature = "pdfcraft")]
             pdf: pdfapp::PdfState::new(data.join("Documentos")),
+            #[cfg(feature = "gridcraft")]
+            grid: gridapp::GridState::new(data.join("Documentos")),
+            #[cfg(feature = "wordcraft")]
+            word: wordapp::WordState::new(data.join("Documentos"), data.join("Tipografías")),
+            #[cfg(feature = "deckcraft")]
+            deck: deckapp::DeckState::new(data.join("Documentos"), data.join("Tipografías")),
             music: music::MusicState::new(data.join("Música")),
             store: store::StoreState::new(),
             installed: store::load_installed(&data),
@@ -512,6 +625,12 @@ impl OsApp {
     pub fn archivos_cambiaron(&mut self) {
         #[cfg(feature = "pdfcraft")]
         self.pdf.volver_a_mirar();
+        #[cfg(feature = "gridcraft")]
+        self.grid.volver_a_mirar();
+        #[cfg(feature = "wordcraft")]
+        self.word.volver_a_mirar();
+        #[cfg(feature = "deckcraft")]
+        self.deck.volver_a_mirar();
         self.music.volver_a_mirar();
     }
 
@@ -582,6 +701,7 @@ impl OsApp {
             AppId::Monitor => 90,
             AppId::Guide => 70,
             AppId::Pdf => 240,
+            AppId::Grid | AppId::Word | AppId::Deck => 160,
             AppId::Music => 110,
             _ => 60,
         };
@@ -834,6 +954,49 @@ fn draw_symbol(p: &egui::Painter, rect: Rect, id: AppId) {
             let band = Rect::from_center_size(pos2(c.x, page.bottom() - s * 0.13), vec2(s * 0.56, s * 0.17));
             p.rect_filled(band, s * 0.03, dark);
             p.text(band.center(), Align2::CENTER_CENTER, "PDF", FontId::proportional(s * 0.15), w);
+        }
+        AppId::Grid => {
+            // Una hoja cuadriculada con la fila de títulos y una celda marcada.
+            let hoja = Rect::from_center_size(c, vec2(s * 0.58, s * 0.5));
+            p.rect_filled(hoja, s * 0.04, w);
+            let titulos = Rect::from_min_max(hoja.min, pos2(hoja.right(), hoja.top() + hoja.height() / 4.0));
+            p.rect_filled(titulos, s * 0.04, Color32::from_rgb(190, 235, 210));
+            let raya = Stroke::new(s * 0.022, dark);
+            for k in 1..4 {
+                let y = hoja.top() + hoja.height() * k as f32 / 4.0;
+                p.line_segment([pos2(hoja.left(), y), pos2(hoja.right(), y)], raya);
+            }
+            for k in 1..3 {
+                let x = hoja.left() + hoja.width() * k as f32 / 3.0;
+                p.line_segment([pos2(x, hoja.top()), pos2(x, hoja.bottom())], raya);
+            }
+            let celda = Rect::from_min_size(pos2(hoja.left() + hoja.width() / 3.0, hoja.top() + hoja.height() / 2.0), vec2(hoja.width() / 3.0, hoja.height() / 4.0));
+            p.rect_filled(celda.shrink(s * 0.012), 0.0, dark);
+        }
+        AppId::Word => {
+            // Una hoja con un título y renglones de texto.
+            let hoja = Rect::from_center_size(c, vec2(s * 0.44, s * 0.58));
+            p.rect_filled(hoja, s * 0.04, w);
+            let x0 = hoja.left() + s * 0.07;
+            let x1 = hoja.right() - s * 0.07;
+            p.line_segment([pos2(x0, hoja.top() + s * 0.11), pos2(x0 + (x1 - x0) * 0.6, hoja.top() + s * 0.11)], Stroke::new(s * 0.05, dark));
+            for (k, largo) in [1.0, 1.0, 0.85, 1.0, 0.5].iter().enumerate() {
+                let y = hoja.top() + s * (0.21 + 0.07 * k as f32);
+                p.line_segment([pos2(x0, y), pos2(x0 + (x1 - x0) * largo, y)], Stroke::new(s * 0.026, dark.gamma_multiply(0.75)));
+            }
+        }
+        AppId::Deck => {
+            // Una pantalla de proyección con un gráfico de barras, sobre su pie.
+            let pantalla = Rect::from_center_size(c - vec2(0.0, s * 0.05), vec2(s * 0.6, s * 0.4));
+            p.rect_filled(pantalla, s * 0.04, w);
+            let base = pantalla.bottom() - s * 0.07;
+            for (k, alto) in [0.1, 0.2, 0.15, 0.26].iter().enumerate() {
+                let x = pantalla.left() + s * (0.1 + 0.11 * k as f32);
+                p.rect_filled(Rect::from_min_max(pos2(x, base - s * alto), pos2(x + s * 0.07, base)), 0.0, dark);
+            }
+            let st = Stroke::new(s * 0.04, w);
+            p.line_segment([pos2(c.x, pantalla.bottom()), pos2(c.x, pantalla.bottom() + s * 0.1)], st);
+            p.line_segment([pos2(c.x - s * 0.12, pantalla.bottom() + s * 0.12), pos2(c.x + s * 0.12, pantalla.bottom() + s * 0.12)], st);
         }
         AppId::Music => {
             // Corchea doble dibujada con formas.
@@ -1392,7 +1555,11 @@ impl OsApp {
         // Rejilla de apps.
         let size = self.settings.icon_size;
         let cell = vec2(size + 64.0, size + 46.0);
-        let cols = 4usize;
+        let home_apps: Vec<AppId> = AppId::ALL.iter().copied().filter(|a| self.installed.contains(a)).collect();
+        // Cuatro columnas; con la tablet apaisada, las que hagan falta para que las apps quepan
+        // en tres filas sin llegar a la barra de abajo (mientras el ancho alcance).
+        let caben = (((c1.left() - 16.0) - (area.left() + 16.0)) / cell.x).floor().max(4.0) as usize;
+        let cols = if portrait { 4usize } else { home_apps.len().div_ceil(3).clamp(4, caben) };
         let grid_w = cell.x * cols as f32;
         let dock_h = size + 28.0;
         let grid_top = if portrait { c2.bottom() + 50.0 } else { area.top() + 210.0 };
@@ -1400,7 +1567,6 @@ impl OsApp {
         let centered = area.center().x - grid_w / 2.0;
         let left = if portrait { centered } else { centered.min(c1.left() - 16.0 - grid_w).max(area.left() + 16.0) };
         let mut clicked = None;
-        let home_apps: Vec<AppId> = AppId::ALL.iter().copied().filter(|a| self.installed.contains(a)).collect();
         for (i, id) in home_apps.iter().enumerate() {
             let (r, c) = (i / cols, i % cols);
             let cell_rect = Rect::from_min_size(pos2(left + c as f32 * cell.x, grid_top + r as f32 * cell.y), cell);
@@ -1490,6 +1656,9 @@ impl OsApp {
                 AppId::Monitor => self.app_monitor(ui, content, pal),
                 AppId::Guide => self.app_guide(ui, content, pal),
                 AppId::Pdf => self.app_pdf(ui, content, pal),
+                AppId::Grid => self.app_grid(ui, content, pal),
+                AppId::Word => self.app_word(ui, content, pal),
+                AppId::Deck => self.app_deck(ui, content, pal),
                 AppId::Music => self.app_music(ui, content, pal),
                 AppId::Store => self.app_store(ui, content, pal),
             }
@@ -1715,6 +1884,11 @@ impl OsApp {
             self.store.detail = None;
         } else if self.current == Some(AppId::Pdf) && self.pdf_back() {
             // PDFCraft cerró una ventana o volvió a la biblioteca.
+        } else if (self.current == Some(AppId::Grid) && self.grid_back())
+            || (self.current == Some(AppId::Word) && self.word_back())
+            || (self.current == Some(AppId::Deck) && self.deck_back())
+        {
+            // Lo mismo en las otras apps de ArtCraft.
         } else {
             self.current = None;
         }

@@ -42,7 +42,7 @@ case "${1:-}" in
     # PERFIL=imagen compila más lento pero deja el programa más chico (para la imagen de arranque).
     PERFIL="${PERFIL:-release}"
     cargo build --manifest-path "$MANIFIESTO" --profile "$PERFIL" --no-default-features \
-      ${RASGO_PDFCRAFT:+--features "$RASGO_PDFCRAFT"} --bin oxido-directo --target "$TRIPLE"
+      ${RASGOS_APPS:+--features "$RASGOS_APPS"} --bin oxido-directo --target "$TRIPLE"
     mkdir -p dist
     SALIDA=dist/oxido-directo; [ "$ARQ" = aarch64 ] || SALIDA="dist/oxido-directo-$ARQ"
     cp "$SALIDA_CARGO/$TRIPLE/$PERFIL/oxido-directo" "$SALIDA"

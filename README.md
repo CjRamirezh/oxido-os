@@ -14,7 +14,8 @@ corre de cinco maneras:
 | Tablet, como su sistema | Lo que el kernel arranca al encender; Android ya no está | `scripts/sistema.sh` |
 
 Las apps (Ajustes, Notas, Terminal, Dibujo, Calculadora, Archivos, Monitor, Guía tablet,
-Música, Gestor de apps y, si está su código, PDFCraft) son las mismas en los cinco casos.
+Música, Gestor de apps y, si está su código, las de ArtCraft: PDFCraft, GridCraft, WordCraft y
+DeckCraft) son las mismas en los cinco casos.
 
 Sin Android el sistema hace él mismo lo que normalmente hace Android: pone los píxeles, lee el
 táctil, **saca el sonido** (le entrega su firmware a los chips de audio y le habla directo a
@@ -39,6 +40,16 @@ los píxeles en la tablet sin Android; `scripts/capturas.sh` las rehace cuando c
 
 Comprobado en la tablet real (SM-T510; el 25-12-2026 con LineageOS 21 de 32 bits, el 26 ya sin Android):
 
+- **Las apps de ArtCraft** (29-12-2026): con GridCraft, WordCraft y DeckCraft además de PDFCraft,
+  el sistema arranca igual (primer fotograma a los 1,9 segundos de partir el kernel) y cada app
+  abre su archivo de ejemplo con el motor de su proyecto: GridCraft calcula los totales de un
+  libro xlsx, dibuja su gráfico y acepta una fórmula escrita con el teclado en pantalla; WordCraft pagina y dibuja
+  un docx; DeckCraft muestra un pptx con sus notas y lo presenta a pantalla completa hasta el
+  final, con los renglones que entran de a uno. Un documento de 100 páginas abre en 2,8
+  segundos, sin detener la pantalla, y sus páginas se dibujan en menos de 0,3 cada una; una
+  presentación de 13 diapositivas con fotos, lo mismo. Manejado por el puerto de diagnóstico y
+  visto en capturas de la pantalla; falta el uso con el dedo de una persona y con documentos
+  propios. Ver «Las apps de ArtCraft».
 - **El sonido sin Android** (26-12-2026): la app Música suena por los parlantes de la tablet.
   Comprobado con el micrófono de la propia tablet, no de oído: se graba mientras suena una
   canción de notas conocidas y las notas aparecen en la grabación, a su altura y con su
@@ -176,28 +187,40 @@ Lo demás hace falta según a dónde se quiera llegar:
 - Para el emulador: QEMU y un kernel (se buscan en `~/Android/qemu`).
 - Para rescatar la tablet por el modo descarga: Heimdall.
 
-### PDFCraft es opcional
+### Las apps de ArtCraft son opcionales
 
-PDFCraft (la app de PDF) es un proyecto aparte, de código abierto
-([github.com/storytold/pdfcraft](https://github.com/storytold/pdfcraft)), y su código no viene en
-este repositorio. Sin él, Óxido OS es el mismo sistema con una app menos, y bastante más liviano:
-el programa que arranca solo pesa 7 MB en vez de 46.
+PDFCraft (PDF), GridCraft (hojas de cálculo), WordCraft (documentos de texto) y DeckCraft
+(presentaciones) son proyectos aparte, de código abierto, de la suite ArtCraft
+([github.com/storytold](https://github.com/storytold)), y su código no viene en este
+repositorio. Sin ellos, Óxido OS es el mismo sistema con menos apps, y bastante más liviano: el
+programa que arranca solo pesa 7 MB; con PDFCraft, 47; con las cuatro, 106.
 
-Para incluirlo, su código va (carpeta o enlace) en `externos/pdfcraft`:
+Para incluirlas, el código de cada una va (carpeta o enlace) en `externos/`:
 
 ```sh
-git clone https://github.com/storytold/pdfcraft externos/pdfcraft
-git -C externos/pdfcraft checkout b4486f9fa    # la revisión con que está probado (13-12-2026)
+for app in pdfcraft gridcraft wordcraft deckcraft; do
+  git clone https://github.com/storytold/$app externos/$app
+done
+# Las revisiones con que está probado:
+git -C externos/pdfcraft  checkout b4486f9fa    # 13-12-2026
+git -C externos/gridcraft checkout 5f6154dd     # 10-12-2026
+git -C externos/wordcraft checkout bdc7fc614    # 10-12-2026
+git -C externos/deckcraft checkout a198beff     # 09-12-2026
+scripts/tipografias.sh                          # opcional: las tipografías de oficina (ver abajo)
 ```
 
-Ese proyecto cambia a diario: con una revisión más nueva puede hacer falta ajustar `src/pdfapp.rs`.
+Esos proyectos cambian a diario: con una revisión más nueva puede hacer falta ajustar lo que los
+conecta (`src/pdfapp.rs`, `src/gridapp.rs`, `src/wordapp.rs`, `src/deckapp.rs`).
 Con el código en su lugar:
 
-- los scripts (`scripts/*.sh`) lo incluyen solos; `PDFCRAFT=0` adelante de cualquiera lo deja fuera;
-- a mano, se usa el segundo manifiesto: `cargo run --manifest-path con-pdfcraft/Cargo.toml`.
+- los scripts (`scripts/*.sh`) las incluyen solos: con las cuatro, el sistema completo; con solo
+  PDFCraft, el sistema con PDFCraft. `ARTCRAFT=0` adelante de cualquiera deja fuera las tres
+  nuevas, y `PDFCRAFT=0`, todas;
+- a mano, se usan los otros manifiestos: `cargo run --manifest-path con-artcraft/Cargo.toml`
+  (las cuatro; antes, una vez, `scripts/parches.sh`) o `--manifest-path con-pdfcraft/Cargo.toml`.
 
-Son dos manifiestos sobre las mismas fuentes porque Cargo exige que una dependencia local exista
-aunque sea opcional. Una prueba avisa si dejan de coincidir en todo lo que no es PDFCraft.
+Son tres manifiestos sobre las mismas fuentes porque Cargo exige que una dependencia local
+exista aunque sea opcional. Una prueba avisa si dejan de coincidir en todo lo que no son esas apps.
 
 ## Otros equipos
 
@@ -263,9 +286,9 @@ Lo que se sabe que falta para un equipo real por este camino:
 
 ```sh
 cargo run                      # el simulador (sistema base)
-scripts/simulador.sh           # el simulador, con PDFCraft si su código está
+scripts/simulador.sh           # el simulador, con las apps de ArtCraft cuyo código esté
 scripts/pruebas.sh             # todas las pruebas (tocan y deslizan como una persona)
-scripts/capturas.sh            # rehace las capturas de shots/
+scripts/capturas.sh            # rehace las capturas de shots/ (y las de las apps de ArtCraft, si están)
 cargo run --bin oxido-directo --no-default-features -- --png foto.png --abrir monitor
                                # el dibujante por software, sin pantalla: guarda una imagen
 ```
@@ -882,6 +905,99 @@ kernel los ofrece como otros dispositivos de entrada. Tampoco se usa la calibrac
 (el controlador la busca en una partición que Óxido OS no monta); para saber qué borde está arriba
 no hace falta.
 
+## Las apps de ArtCraft
+
+Cuatro apps de Óxido OS son en realidad la interfaz de tablet de cuatro programas de la suite
+ArtCraft: la pantalla está hecha aquí (para el dedo y las 10,1 pulgadas), y el trabajo con los
+archivos lo hace el código de cada proyecto, compilado dentro del mismo programa. No corren
+como programas aparte ni necesitan red.
+
+| App | Para qué | Qué usa del proyecto | Abre | Escribe |
+|---|---|---|---|---|
+| PDFCraft | leer, buscar y organizar PDF | su motor y su dibujante de páginas | pdf | pdf |
+| GridCraft | hojas de cálculo | su motor entero: abrir, calcular, editar, deshacer, guardar | xlsx, xlsm, xls, xlsb, ods, csv, tsv | xlsx |
+| WordCraft | leer documentos de texto | sus lectores de formatos, su paginador y su dibujante | docx, doc, odt, rtf, Markdown, html, txt | (solo lee) |
+| DeckCraft | ver y presentar diapositivas | sus lectores, su dibujante y su control de la presentación | pptx, ppsx, ppt, pps, deckcraft | (solo lee) |
+
+| | | |
+|---|---|---|
+| ![GridCraft](shots/gridcraft.png) | ![WordCraft](shots/wordcraft.png) | ![DeckCraft](shots/deckcraft.png) |
+
+Las cuatro miran la carpeta Documentos, la misma que se ofrece por USB: un archivo copiado desde
+un computador aparece en la biblioteca de su app. Desde la app Archivos, un archivo de esos
+tipos ofrece «Abrir en…» la app que corresponde. Cada app deja un archivo de ejemplo la primera
+vez; los de GridCraft y WordCraft los escribe la tablet con el propio motor, y el de DeckCraft
+viene hecho (`src/ejemplos/`, con las órdenes de DeckCraft que lo arman).
+
+**GridCraft.** La cuadrícula y los gráficos se dibujan aquí; cada cambio es una orden del motor (`cell.set`,
+`edit.undo`, `file.saveAs`…). Se toca una celda, se escribe arriba y se acepta; con Intro se
+sigue en la celda de abajo. Las fórmulas se pueden escribir a la española (`=SUMA(B4:B9)`,
+argumentos con punto y coma, coma decimal) o como las guarda el motor (`=SUM(B4:B9)`), y «12,5»
+se entiende como número. Guarda en xlsx; un libro que vino de xls, ods o csv se guarda como un
+xlsx nuevo, sin tocar el original.
+
+**WordCraft** es un lector: el documento se pagina entero al abrirlo y cada página se dibuja
+cuando aparece, con miniaturas, esquema de títulos, búsqueda y zoom.
+
+**DeckCraft** muestra las diapositivas con sus notas y las presenta a pantalla completa, tapando
+las barras del sistema: tocar la derecha avanza, la izquierda vuelve, y la equis termina. Respeta
+los pasos de cada diapositiva (lo que «entra» con un clic) y salta las ocultas.
+
+Lo que hay que saber:
+
+- **Los números se muestran a la inglesa** (punto decimal, coma de miles): el motor de GridCraft
+  todavía no sabe mostrarlos de otra manera. Las funciones en español que traduce son las más
+  usadas (SUMA, PROMEDIO, SI, CONTAR, BUSCARV y otras diez); el resto, con su nombre en inglés.
+- **Lo que GridCraft muestra de un libro**: los datos, las fórmulas, los colores de fondo, la
+  negrita, los bordes de las celdas, las celdas combinadas y los gráficos (el motor decide qué
+  formas van, con los datos del momento; aquí se pintan). Lo que todavía no: los paneles
+  inmovilizados, el formato condicional, los estilos de tabla, las imágenes, y crear o cambiar
+  un gráfico.
+- **WordCraft y DeckCraft no editan ni exportan.** No se trae el motor entero de esos proyectos
+  porque sus exportadores a PDF piden versiones distintas de una misma biblioteca y no pueden
+  compilarse juntos. Tampoco abren archivos con contraseña.
+- **DeckCraft no anima**: lo que entra, aparece de una vez, y entre diapositivas no hay
+  transición. Los videos de una presentación se ven como su imagen de portada, y no suenan.
+- **Las tipografías.** La tablet no tiene tipografías instaladas. Los motores traen algunas, y
+  `scripts/tipografias.sh` deja en `externos/tipografias` las de oficina (de las mismas medidas
+  que Calibri, Arial, Times New Roman, Courier New y Cambria) para incrustarlas en el programa;
+  sin ellas todo se ve, pero los renglones y las páginas cortan en otro lugar que en el programa
+  donde se escribió el documento. Otras se pueden dejar en la carpeta `Tipografías` de los datos
+  del sistema. Un documento que use una tipografía que no está se ve con una parecida.
+- **Abrir no detiene la pantalla; dibujar, sí.** WordCraft y DeckCraft leen y paginan el archivo
+  en un hilo aparte, con un aviso de «Abriendo…» (Atrás lo deja de esperar). Cada página o
+  diapositiva se dibuja en el hilo de la pantalla cuando aparece: en la tablet, menos de 0,3
+  segundos con los archivos probados; una muy pesada detendría la pantalla ese rato. Lo que
+  tarde 0,3 segundos o más queda anotado en el registro (`adb shell registro`), sin el nombre
+  del archivo. GridCraft abre en el hilo de la pantalla (los libros probados, en centésimas).
+- **Una falla de un motor no bota el sistema.** Óxido OS es el único programa del equipo: si se
+  cae, el equipo se reinicia. Abrir, dibujar y avanzar una presentación van protegidos, en las
+  cuatro apps: una falla interna del motor queda en el registro y en pantalla sale un aviso. No está protegido
+  lo que la cuadrícula de GridCraft le pregunta al motor mientras se dibuja.
+- **Un arreglo a una biblioteca.** WordCraft y DeckCraft encienden el uso de hilos en el
+  dibujante vectorial que comparten con egui, y con eso egui 0.37.0 falla al dibujar la primera
+  letra. `parches/` tiene el arreglo (una línea, en dos lugares) y `scripts/parches.sh` arma la
+  copia de la biblioteca que usa `con-artcraft/Cargo.toml`.
+
+Comprobado: las pruebas (`scripts/pruebas.sh`) abren, calculan, escriben, guardan, buscan y
+presentan con los motores de verdad, y desde Archivos abren cada tipo en su app; en el emulador,
+el sistema completo arranca con ellas; y en la tablet, lo que dice «Qué se ha comprobado y qué
+no». Con las tres apps abiertas el sistema ocupa 241 MiB de memoria (200 recién encendido); con
+un documento de 100 páginas abierto, 325.
+
+Además se pasó en el PC un barrido de resistencia (`barrido_de_archivos`, en
+`src/tests_capturas_artcraft.rs`) por 189 archivos: las plantillas y ejemplos de LibreOffice
+convertidos a docx, doc, rtf, xlsx, xls, csv, pptx y ppt, y los 30 docx con que el propio
+WordCraft calibra su revisor, casi todos dañados a propósito. Ninguno botó el programa: 187 abrieron y se dibujaron, y 2 (uno que no es un
+zip y uno con el XML roto) se rechazaron con su mensaje. Que abran no dice que se vean iguales
+que en el programa de origen: eso no se comparó.
+
+No comprobado: documentos grandes o complejos de otras personas, el uso con el dedo y las
+animaciones de una presentación hecha en PowerPoint (solo la de ejemplo, hecha con DeckCraft).
+La variante que corre como app de Android no se probó con estas apps: sus motores compilan para
+el procesador de 32 bits de esa variante, pero la variante misma no compila desde antes, por el
+código del sonido y del Wi-Fi sin Android, que supone 64 bits.
+
 ## El kernel
 
 Óxido OS corre sobre el kernel Linux que ya tiene cada equipo. La carpeta [`kernel/`](kernel/README.md)
@@ -904,7 +1020,10 @@ corregido y sin lo que solo le servía a Android.
 
 ```
 src/lib.rs          el sistema: arranque, bloqueo, escritorio, barras, panel rápido
-src/apps.rs …       las apps (pdfapp.rs, music.rs, store.rs, shell.rs, keyboard.rs, guide.rs)
+src/apps.rs …       las apps (music.rs, store.rs, shell.rs, keyboard.rs, guide.rs)
+src/pdfapp.rs …     las apps de ArtCraft: pdfapp.rs, gridapp.rs, wordapp.rs y deckapp.rs conectan
+                    cada una con el motor de su proyecto; artcraft.rs, lo que comparten las tres
+                    últimas (la biblioteca de archivos, los botones, las tipografías)
 src/bloqueo.rs      el PIN: cómo se guarda y cuánto se espera tras un error; pin.rs, su teclado
 src/memoria.rs      lo que el sistema recuerda entre encendidos (estado.json)
 src/movimiento.rs   el giro automático: de las lecturas del sensor al borde que quedó arriba
@@ -934,6 +1053,8 @@ REFERENCIAS.md      proyectos parecidos, en qué se distinguen, y piezas que pue
 kernel/             la otra mitad: revisar el kernel de un equipo, recetas y parches (GPL-2.0)
 scripts/            compilar, empaquetar, probar en la tablet, emulador e imagen
 con-pdfcraft/       el segundo manifiesto: las mismas fuentes, más PDFCraft
+con-artcraft/       el tercero: las mismas fuentes, más PDFCraft, GridCraft, WordCraft y DeckCraft
+parches/            el arreglo a una biblioteca que hace falta con esas apps (scripts/parches.sh)
 ```
 
 Tres cosas de esta tablet que costó descubrir y conviene saber:
@@ -1036,8 +1157,13 @@ Cubre todo lo que está en este repositorio: el código, los scripts, los perfil
 documentación, **menos la carpeta `kernel/`**, que va bajo GPL-2.0 (la licencia del kernel
 Linux, de donde derivan sus parches y configuraciones). Lo que no cubre:
 
-- **PDFCraft** es un proyecto aparte y su código no viene aquí: para él vale su propia licencia.
-  Lo que sí está aquí —`src/pdfapp.rs` y `con-pdfcraft/`, que lo conectan— va bajo la de Óxido OS.
+- **Las apps de ArtCraft** (PDFCraft, GridCraft, WordCraft, DeckCraft) son proyectos aparte y su
+  código no viene aquí: para cada una vale su propia licencia. Lo que sí está aquí —los archivos
+  `src/*app.rs`, `con-pdfcraft/` y `con-artcraft/`, que las conectan— va bajo la de Óxido OS.
+  La presentación de ejemplo (`src/ejemplos/`) se hizo aquí con DeckCraft y va bajo la de Óxido OS.
+- **Las tipografías de oficina** que `scripts/tipografias.sh` trae para incrustarlas (Carlito y
+  Liberation, bajo SIL OFL 1.1; Caladea, bajo Apache 2.0) no vienen en el repositorio. Un
+  programa compilado con ellas debe ir acompañado de sus avisos de licencia.
 - **Las bibliotecas de las que depende** siguen cada una con la suya. Todas son permisivas (MIT,
   Apache 2.0, BSD y parecidas: solo piden conservar su aviso), con dos cosas que conviene saber:
   el decodificador de audio Symphonia es MPL-2.0 (quien modifique ese código debe publicar sus

@@ -4,6 +4,7 @@ oxido-datos/
 *.keystore
 /dist/
 respaldo/
-# PDFCraft (proyecto aparte): su código va aquí como carpeta o enlace; ver README.
+# Las apps de ArtCraft (proyectos aparte): su código va aquí como carpeta o enlace; también lo
+# que arman scripts/parches.sh y scripts/tipografias.sh. Ver README.
 /externos/
 __pycache__/
