@@ -176,15 +176,15 @@ Lo que costó, y conviene saber:
 - **Sin el hipervisor el kernel arranca igual**, en el mismo nivel del procesador (EL1), y la
   memoria que se le reservaba (2 MiB) vuelve al sistema.
 
-Candidatas que quedan, sin decidir (están anotadas al final de `oxido.config`):
+Candidatas que quedan (están anotadas al final de `oxido.config`):
 
-- **Las cámaras.** No es algo de Android, pero su controlador carga una biblioteca cerrada
-  del fabricante dentro del kernel, y Óxido OS no usa las cámaras. Quitarlo es renunciar a
-  ellas en este kernel.
-- **Restos de teléfono** en una tablet sin teléfono (la comunicación con el módem y su parte
+- **Las cámaras: se conservan por ahora** (decidido el 29-12-2026), por si Óxido OS llega a
+  usarlas. No es algo de Android, pero su controlador carga una biblioteca cerrada del
+  fabricante dentro del kernel; quitarlo sería renunciar a ellas en este kernel.
+- Sin decidir: **restos de teléfono** en una tablet sin teléfono (la comunicación con el módem y su parte
   del receptor de GPS), **la radio FM** y **la protección de contenido** para video con
   derechos.
-- Las tres que piden parche, de arriba.
+- Sin decidir: las tres que piden parche, de arriba.
 
 ## Los dos caminos
 
