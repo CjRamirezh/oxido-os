@@ -890,6 +890,10 @@ scripts/kernel.py revisar              # el equipo conectado por adb
 Lee la configuración que el kernel lleva dentro y dice qué tiene, qué le falta y para qué
 alcanza. Los árboles del kernel van en repositorios aparte; aquí quedan las recetas.
 
+En la SM-T510 ese trabajo ya está hecho y probado: la tablet corre un kernel compilado con la
+[receta de aquí](kernel/sm-t510/README.md), al día con su serie, con un defecto del USB
+corregido y sin lo que solo le servía a Android.
+
 ## Cómo está hecho
 
 ```

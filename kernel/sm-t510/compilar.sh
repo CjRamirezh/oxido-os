@@ -64,9 +64,27 @@ export LOCALVERSION
 # La configuración: la del kernel que funciona, y encima (si se pide) lo de oxido.config.
 python3 "$RAIZ/scripts/kernel.py" config "$RESPALDO" > "$SALIDA/.config"
 if [ "${OXIDO:-0}" = 1 ]; then
-  grep -E '^(CONFIG_|# CONFIG_)' "$AQUI/oxido.config" >> "$SALIDA/.config"
+  grep -E '^(CONFIG_[A-Za-z0-9_]+=|# CONFIG_[A-Za-z0-9_]+ is not set$)' "$AQUI/oxido.config" >> "$SALIDA/.config"
 fi
 make -C "$SALIDA" olddefconfig > "$SALIDA/configurar.log" 2>&1 || { cat "$SALIDA/configurar.log" >&2; exit 1; }
+# Lo pedido en oxido.config tiene que haber quedado así: el kernel vuelve a encender por su
+# cuenta una opción que otra exige, y apaga la que depende de algo que falta.
+if [ "${OXIDO:-0}" = 1 ]; then
+  grep -E '^(CONFIG_[A-Za-z0-9_]+=|# CONFIG_[A-Za-z0-9_]+ is not set$)' "$AQUI/oxido.config" | while read -r LINEA; do
+    case "$LINEA" in
+      "# CONFIG_"*" is not set")
+        OPCION="${LINEA#\# }"; OPCION="${OPCION% is not set}"
+        if grep -q "^$OPCION=" "$SALIDA/.config"; then echo "AVISO: $OPCION no quedó apagada (otra opción la exige)"; fi ;;
+      *)
+        if ! grep -qxF "$LINEA" "$SALIDA/.config"; then echo "AVISO: no quedó $LINEA (le falta algo de lo que depende)"; fi ;;
+    esac
+  done
+fi
+
+# La copia guarda lo compilado la vez anterior, para no rehacerlo todo. Pero una carpeta que
+# con la configuración nueva ya no compila nada puede conservar su built-in.o viejo, y el
+# kernel lo enlazaría igual. Se borran todos: rehacerlos es solo volver a juntar.
+find "$SALIDA" -name built-in.o -delete
 
 echo "Compilando (el registro queda en $SALIDA/compilar.log)…"
 make -C "$SALIDA" -j"$(nproc)" Image > "$SALIDA/compilar.log" 2>&1 || {

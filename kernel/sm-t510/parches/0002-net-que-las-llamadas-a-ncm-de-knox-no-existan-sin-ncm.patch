@@ -1,0 +1,41 @@
+net: que las llamadas a NCM de Knox no existan cuando NCM no se compila
+
+NCM (Network Context Metadata) es la pieza de Knox que anota, por cada conexión, qué proceso
+la abrió, con qué nombre de dominio y por qué interfaz, para entregárselo a un programa de
+Android. Samsung la deja apagable (CONFIG_KNOX_NCM), pero su código de red la llama sin
+preguntar si está: sock.c, udp.c y nf_conntrack_core.c usan seis funciones que solo existen
+con NCM compilado, y sin él el kernel no enlaza.
+
+Con este cambio, cuando NCM no se compila esas seis funciones son vacías y dicen que no hay
+nada que anotar, así que las llamadas desaparecen al compilar. Con NCM compilado no cambia
+nada.
+
+--- a/include/net/ncm.h
++++ b/include/net/ncm.h
+@@ -132,12 +132,26 @@
+ };
+ 
+ /* The list of function which is being referenced by the af_inet.c class */
++#if IS_ENABLED(CONFIG_KNOX_NCM)
+ extern unsigned int check_ncm_flag(void);
+ extern void knox_collect_conntrack_data(struct nf_conn *ct, int startStop, int where);
+ extern bool kfifo_status(void);
+ extern void insert_data_kfifo_kthread(struct knox_socket_metadata* knox_socket_metadata);
+ extern unsigned int check_intermediate_flag(void);
+ extern unsigned int get_intermediate_timeout(void);
++#else
++/*
++ * The network core calls these without asking whether NCM was built.
++ * Without it there is nothing to collect: the flag is never set and
++ * the calls compile away.
++ */
++static inline unsigned int check_ncm_flag(void) { return 0; }
++static inline void knox_collect_conntrack_data(struct nf_conn *ct, int startStop, int where) { }
++static inline bool kfifo_status(void) { return false; }
++static inline void insert_data_kfifo_kthread(struct knox_socket_metadata *knox_socket_metadata) { }
++static inline unsigned int check_intermediate_flag(void) { return 0; }
++static inline unsigned int get_intermediate_timeout(void) { return 0; }
++#endif
+ 
+ /* Debug */
+ #define NCM_DEBUG        1

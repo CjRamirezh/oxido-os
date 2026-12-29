@@ -1,0 +1,24 @@
+gpu: arm: que el kernel se pueda compilar sin el controlador Mali
+
+drivers/gpu/Makefile enlaza siempre la carpeta drivers/gpu/arm, pero su Kbuild solo le da
+algo que compilar cuando CONFIG_MALI_TMIX está encendido. Apagado, kbuild no escribe el
+built-in.o de la carpeta: una compilación limpia termina en «no hay regla para
+drivers/gpu/arm/built-in.o», y una compilación sobre otra anterior enlaza en silencio el
+built-in.o viejo, con el controlador entero adentro.
+
+Con un nombre en obj-, kbuild escribe un built-in.o vacío.
+
+--- a/drivers/gpu/arm/Kbuild
++++ b/drivers/gpu/arm/Kbuild
+@@ -9,6 +9,11 @@
+ #
+ #
+ 
++# Without CONFIG_MALI_TMIX nothing is built here, but drivers/gpu/Makefile
++# still links this directory: a name in obj- makes kbuild write an empty
++# built-in.o instead of none (or a stale one left by an earlier build).
++obj- += dummy.o
++
+ ifeq ($(CONFIG_MALI_TMIX),y)
+ 	ifeq ($(CONFIG_MALI_TMIX_R0P0),y)
+ 		obj-y += tMIx/r0p0/

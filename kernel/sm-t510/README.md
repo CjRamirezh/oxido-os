@@ -1,10 +1,11 @@
 # Kernel de la Samsung Galaxy Tab A 10.1 (2019), SM-T510
 
-**Estado: la tablet corre un kernel compilado aquí, con un parche y dos opciones propias**
-(29-12-2026): Linux 4.4.302, con los mismos controladores del que traía (4.4.177), más el
-parche que corrige el defecto que botaba el equipo por USB y los dos cambios de
-[`oxido.config`](oxido.config). Se presenta como `4.4.302-g669b9584-oxido1`. El arreglo está
-comprobado en la tablet (ver «Defectos conocidos»).
+**Estado: la tablet corre un kernel compilado aquí, con tres parches y sin lo que solo le
+servía a Android** (29-12-2026): Linux 4.4.302, con los controladores del que traía (4.4.177)
+que Óxido OS usa, el parche que corrige el defecto que botaba el equipo por USB y los cambios
+de [`oxido.config`](oxido.config): dos opciones encendidas y 124 apagadas (ver «Lo que se le
+quitó»). Se presenta como `4.4.302-g669b9584-oxido3`. Todo está comprobado en la tablet por
+el puerto de diagnóstico.
 
 Hay además otro camino que esta receta no contemplaba: un kernel Linux actual para esta misma
 tablet (ver «Los dos caminos»).
@@ -120,7 +121,70 @@ Por orden de provecho:
    (ver el paso 6 de la receta). Que la protección de memoria esté activa se sabe por la
    configuración del kernel que corre; no se intentó escribir ahí para verla negarse.
 4. **Quitar lo que solo sirve a Android**, de a poco y midiendo: cada controlador que no se usa
-   es código que corre con todos los permisos.
+   es código que corre con todos los permisos. Hecho en cinco grupos (ver «Lo que se le
+   quitó»); queda una lista de candidatas sin decidir.
+
+## Lo que se le quitó
+
+Todo lo que sigue estaba en el kernel y Óxido OS no lo usa. Se apagó en
+[`oxido.config`](oxido.config) por grupos, del más seguro al más delicado, y después de cada
+grupo se instaló el kernel y se repitió la tabla entera del paso 6 de la receta
+(29-12-2026). Los cinco pasaron.
+
+| Grupo | Qué se va | Imagen |
+|---|---|---|
+| Base | (el 4.4.302 con el parche del USB y las dos opciones encendidas) | 25,22 MB |
+| 1 | Las interfaces para el sistema Android: binder, ashmem, su matador de procesos, alarmas, vibrador, cuentas de consumo y de red por aplicación, sus VPN, sdcardfs, las teclas de reinicio, el arranque verificado | 24,85 MB |
+| 2 | La seguridad de Android y de Knox: SELinux y la auditoría, TIMA, ICCC, DSMS, la protección de datos sobre eCryptfs, los controladores del sistema seguro (Trustonic), pruebas de fábrica y ayudantes de Samsung | 24,17 MB |
+| 3 | Las maneras de presentarse por USB hechas en el kernel: adb, MTP, PTP, sonido, MIDI, módem, red (RNDIS), diagnóstico, SideSync | 24,04 MB |
+| 4 | El controlador del chip gráfico (Mali), la vigilancia de red de Knox (NCM) y el protocolo Phonet | 23,45 MB |
+| 5 | El hipervisor de Knox: un programa cerrado de 214 KB que el kernel cargaba por debajo de sí mismo al arrancar | 23,24 MB |
+
+Lo medido entre la base y el final:
+
+| | Base | Final |
+|---|---|---|
+| Imagen de arranque | 25,22 MB | 23,24 MB (2,0 MB menos) |
+| Código del kernel | 12000 KiB | 11040 KiB |
+| Datos constantes y variables sin valor inicial | 5528 y 3017 KiB | 5132 y 1969 KiB |
+| Memoria que el kernel deja disponible al arrancar | 1 619 872 KiB | 1 624 908 KiB (4,9 MiB más) |
+| Opciones encendidas | 1630 | 1507 |
+| Primer fotograma en pantalla | 1,85 a 1,95 s | 1,90 a 1,94 s (igual) |
+
+Que cada cosa se fue de verdad se miró en la tabla de símbolos del kernel final, compilado
+desde cero: no queda ninguna función de binder, ashmem, SELinux, auditoría, Mali, Phonet,
+Trustonic, TIMA, Knox NCM, sdcardfs, MTP ni del hipervisor.
+
+Lo que costó, y conviene saber:
+
+- **Tres piezas no se dejan quitar** porque otro código de Samsung las llama sin preguntar si
+  están: la función USB de accesorios (`F_ACC`, la llama el controlador `dwc3`), la de red por
+  el cable (NCM, la llaman `configfs.c` y `usb_notifier.c`) y el registro de SELinux de
+  Samsung (`SEC_AVC_LOG`: el registro del panel táctil está escrito dentro de su `#ifdef`).
+  Quitarlas pide parches.
+- **Dos sí pidieron parche**, y van en [`parches/`](parches/): `0002`, para que el código de
+  red compile sin la vigilancia de Knox, y `0003`, para que el árbol compile sin el
+  controlador del chip gráfico.
+- **Compilar sobre lo ya compilado puede enlazar código viejo.** Con el controlador gráfico
+  apagado, su carpeta dejaba de escribir su archivo de enlace, y el kernel salía con el
+  controlador entero adentro, tomado de la compilación anterior, sin un solo aviso. Se notó
+  porque faltaba un símbolo. `compilar.sh` ahora borra esos archivos antes de compilar, y
+  avisa si una opción pedida en `oxido.config` no quedó como se pidió.
+- **Sin el controlador gráfico, el sensor de temperatura del chip gráfico reclama una vez** al
+  arrancar («Level is invalid»): su tabla de frecuencias para enfriar queda vacía. La
+  temperatura se sigue leyendo (27 °C con la tablet en reposo) y el chip queda sin uso.
+- **Sin el hipervisor el kernel arranca igual**, en el mismo nivel del procesador (EL1), y la
+  memoria que se le reservaba (2 MiB) vuelve al sistema.
+
+Candidatas que quedan, sin decidir (están anotadas al final de `oxido.config`):
+
+- **Las cámaras.** No es algo de Android, pero su controlador carga una biblioteca cerrada
+  del fabricante dentro del kernel, y Óxido OS no usa las cámaras. Quitarlo es renunciar a
+  ellas en este kernel.
+- **Restos de teléfono** en una tablet sin teléfono (la comunicación con el módem y su parte
+  del receptor de GPS), **la radio FM** y **la protección de contenido** para video con
+  derechos.
+- Las tres que piden parche, de arriba.
 
 ## Los dos caminos
 
@@ -174,7 +238,8 @@ No se excluyen: lo primero es corto y no rompe nada; lo segundo es un porte.
      `KCFLAGS=-DANDROID_VERSION=110000`: sin ella no compila. Además,
      `PLATFORM_VERSION=11 ANDROID_MAJOR_VERSION=r`.
    - **Dos archivos del fabricante** (`init/uh.elf` y `firmware/exynos7885_acpm_fvp.fw`) se
-     buscan con la ruta relativa a donde se compila.
+     buscan con la ruta relativa a donde se compila. (El primero es el hipervisor de Knox:
+     con `OXIDO=1` ya no entra en el kernel.)
    - **La imagen** es la cabecera de `respaldo/boot.img` con el kernel nuevo en lugar del viejo
      (`scripts/imagen.py --kernel`). Comprobado con el kernel del propio respaldo: sale la imagen
      original, byte por byte. El kernel no puede pasar de lo que cabe en la partición (32 MiB).
@@ -184,7 +249,9 @@ No se excluyen: lo primero es corto y no rompe nada; lo segundo es un porte.
      no se encuentran.
    - **Los parches** de [`parches/`](parches/) se aplican sobre la copia, en orden. Con
      parches, la versión del kernel termina en `-oxido` y cuántos lleva (`PARCHES=0` compila el
-     árbol tal cual).
+     árbol tal cual). Hoy son tres: el del USB y los dos que dejan quitar piezas.
+   - **Compilar desde cero** (en una carpeta de trabajo nueva) tarda unos 4 minutos; sobre una
+     compilación anterior, menos.
    - El kernel sale firmado «oxido@oxido», no con el nombre de quien lo compiló.
 4. **Revisar** lo que salió. El script termina comparando el kernel nuevo con el del respaldo
    (`scripts/kernel.py comparar`). Lo que dio el 28-12-2026:
@@ -246,6 +313,14 @@ No se excluyen: lo primero es corto y no rompe nada; lo segundo es un porte.
    movimiento; 120 de 120 imágenes de video; el puerto y los documentos por USB, con dos
    copias canceladas. El kernel monta `/dev` antes de partir Óxido OS, que le pone después
    sus restricciones. El registro del kernel no mostró nada nuevo.
+
+   El kernel final (29-12-2026, el que quedó puesto: los tres parches y todo `oxido.config`,
+   compilado desde cero) pasó la tabla entera, igual que cada uno de los cinco grupos
+   intermedios: primer fotograma a los 1,9 s; copia a pantalla igual; el tono de 880 Hz oído
+   por el micrófono; el Wi-Fi unido a la red guardada con su cortafuegos; el chip Bluetooth;
+   el sensor de movimiento; 120 de 120 imágenes de video; el puerto y los documentos por USB,
+   con dos copias canceladas. En el registro del kernel, de nuevo solo el reclamo del sensor
+   de temperatura del chip gráfico.
 7. **Volver atrás.** Si el kernel nuevo no arranca: Encendido + Volumen arriba con el cable
    puesto entra a TWRP, y `kernel/sm-t510/instalar.sh restaurar` devuelve `respaldo/boot.img`.
    Si tampoco eso, el modo descarga con Heimdall (ver el README del repositorio).
@@ -253,4 +328,6 @@ No se excluyen: lo primero es corto y no rompe nada; lo segundo es un porte.
 ## Lo que no se sabe todavía
 
 - Cómo se porta el 4.4.302 con el uso de días: lleva minutos.
+- Si algo de lo quitado hacía falta para suspender el equipo o para un accesorio por USB
+  (teclado, memoria, audífonos USB): Óxido OS todavía no usa nada de eso, y no se probó.
 - Cuánto cuesta llevar Óxido OS al kernel actual del otro camino.

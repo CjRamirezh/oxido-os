@@ -53,7 +53,7 @@ La lista completa, con el nombre de cada opción, está en `scripts/kernel.py`. 
 
 | Equipo | Kernel que usa | Receta | Estado |
 |---|---|---|---|
-| Samsung SM-T510 | Linux 4.4.302: el del fabricante con los parches de su serie, compilado aquí (traía el 4.4.177) | [sm-t510/](sm-t510/README.md) | La tablet corre el 4.4.302 compilado aquí, con un parche propio que corrige un defecto del USB y las dos opciones de su `oxido.config` (comprobado) |
+| Samsung SM-T510 | Linux 4.4.302: el del fabricante con los parches de su serie, compilado aquí (traía el 4.4.177) | [sm-t510/](sm-t510/README.md) | La tablet corre el 4.4.302 compilado aquí, con tres parches propios (uno corrige un defecto del USB) y sin lo que solo le servía a Android: 124 opciones apagadas en su `oxido.config` (comprobado) |
 
 ## Sumar un equipo
 
