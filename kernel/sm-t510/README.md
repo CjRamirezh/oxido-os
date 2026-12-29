@@ -55,23 +55,32 @@ Cómo arranca:
 
 Antes del kernel corre el cargador de Samsung (S-Boot). Lo que se sabe de él sale de su propio
 registro, que queda al final de `adb shell kernel anterior`, y de leer sus particiones desde
-la recuperación (29-12-2026). Desde ese día la tablet enciende con el logo de Óxido OS.
+la recuperación (29-12-2026). Lo que se ve al encender, en orden: el logo de Samsung, la
+advertencia de cargador desbloqueado (desde ese día, con el logo de Óxido OS), el logo de
+Samsung otra vez, y Óxido OS.
 
 - **El cargador no se puede cambiar.** Está firmado por el fabricante y el procesador
   comprueba la firma al encender. Está desbloqueado: arranca un kernel sin firma, y lo avisa.
 - **Tarda 14,2 s en entregarle al kernel**, y 10 de ellos son la advertencia de «cargador
-  desbloqueado», que espera con la imagen puesta (del segundo 3,4 al 13,5 de su registro). La
-  propia advertencia dice que se salta apretando Encendido; no se ha probado. Sumando lo de
-  Óxido OS, del botón al primer fotograma van unos 16 s.
-- **Sus imágenes están en la partición `param`** (8 MiB): un tar sin firma con 35 imágenes
+  desbloqueado», que espera con la imagen puesta (del segundo 3,4 al 13,5 de su registro).
+  Apretar Encendido durante la advertencia la salta (comprobado: apretándolo, el cargador
+  entregó a los 11,4 s). Sumando lo de Óxido OS, del botón al primer fotograma van unos 16 s
+  sin tocar nada.
+- **El logo de Samsung va dentro del propio cargador**, no en una partición aparte: leyendo
+  el cargador (`mmcblk0boot0`, 4 MiB) aparece un JPEG de 1200×1920 con ese logo, y su registro
+  lo decodifica sin leer ningún archivo. Como el cargador está firmado, ese logo no se puede
+  cambiar. Se ve dos veces: al encender (unos 2 s) y entre la advertencia y el primer
+  fotograma de Óxido OS (unos 2,5 s, casi todo lo que tarda el kernel en arrancar).
+- **Sus otras imágenes están en la partición `param`** (8 MiB): un tar sin firma con 35 imágenes
   JPEG que busca por nombre, y un archivo con su ambiente (`adv-env.img`). Después del tar, en
   la misma partición, guarda datos suyos. `up_param` está vacía. En cada arranque lee
-  `logo.jpg` (1200×1920), `booting_warning.jpg` (580×315) y `svb_orange.jpg` (1200×1920, la
-  advertencia). Las demás son del modo descarga, de la carga con el equipo apagado y de las
-  pantallas de error.
-- **Esta tablet ya traía el logo cambiado** por alguien antes: no era el de Samsung, y
-  `booting_warning.jpg` es un rectángulo negro. Esos tres archivos tienen en el tar otra
-  fecha y otro dueño que el resto. O sea que el cargador acepta imágenes cambiadas.
+  `booting_warning.jpg` (580×315) y `svb_orange.jpg` (1200×1920, la advertencia). Las demás
+  son del modo descarga, de la carga con el equipo apagado y de las pantallas de error. Hay
+  también un `logo.jpg`, que el cargador nombra pero que en el arranque normal no usa: cambiarlo
+  no cambió nada de lo que se ve (no se sabe en qué caso lo lee).
+- **Esta tablet ya traía tres imágenes cambiadas** por alguien antes: `logo.jpg` no era el de
+  Samsung (y por lo dicho arriba, nunca se vio), y `booting_warning.jpg` es un rectángulo
+  negro. Esos archivos tienen en el tar otra fecha y otro dueño que el resto.
 - **Para cambiarlas** está `scripts/arranque.py`: `ver` muestra lo que trae la partición,
   `dibujar` hace el logo de Óxido OS y el aviso (acostados, como se usa la tablet), y `armar`
   deja una copia de la partición con esas imágenes y nada más distinto. Cada imagen nueva
@@ -96,7 +105,8 @@ la recuperación (29-12-2026). Desde ese día la tablet enciende con el logo de 
 - **Escrito en la tablet el 29-12-2026.** El arranque siguiente fue normal: el registro del
   cargador muestra que leyó las dos imágenes nuevas y las decodificó en el mismo tiempo que
   las anteriores (unos 90 ms cada una), sin un reclamo, y entregó al kernel a los 14,2 s como
-  siempre. Lo que el registro no dice es cómo se ven en el panel: eso falta mirarlo.
+  siempre. Mirado en el panel: la advertencia nueva se ve bien y al derecho con la tablet
+  acostada; el logo de Samsung sigue saliendo antes y después, porque no viene de `param`.
 - **No se sabe** si cambiar la imagen de la advertencia quita la espera de 10 s. En otros
   equipos de Samsung la espera está en el cargador y se queda.
 
