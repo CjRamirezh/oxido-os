@@ -83,9 +83,13 @@ pub fn montar_lo_basico() {
     let mut errores = Vec::new();
     for (origen, destino, tipo, banderas, opciones) in pasos {
         if let Err(e) = montar(origen, destino, tipo, banderas, opciones) {
-            // EBUSY = ya estaba montado (el kernel monta /dev solo en algunos casos).
+            // EBUSY = ya estaba montado: el kernel monta /dev solo si se le configura así
+            // (CONFIG_DEVTMPFS_MOUNT), y lo deja sin restricciones. Se le ponen las mismas
+            // que habría tenido montado aquí.
             if e.raw_os_error() != Some(libc::EBUSY) {
                 errores.push(format!("no se pudo montar {destino}: {e}"));
+            } else if let Err(e) = montar(origen, destino, tipo, banderas | libc::MS_REMOUNT, "") {
+                errores.push(format!("{destino} ya estaba montado y no se le pudieron poner sus restricciones: {e}"));
             }
         }
     }

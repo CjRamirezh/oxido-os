@@ -1,9 +1,10 @@
 # Kernel de la Samsung Galaxy Tab A 10.1 (2019), SM-T510
 
-**Estado: la tablet corre un kernel compilado aquí, con un parche propio** (28-12-2026): Linux
-4.4.302, con los mismos controladores y la misma configuración del que traía (4.4.177), más el
-parche que corrige el defecto que botaba el equipo por USB. Se presenta como
-`4.4.302-g669b9584-oxido1`. El arreglo está comprobado en la tablet (ver «Defectos conocidos»).
+**Estado: la tablet corre un kernel compilado aquí, con un parche y dos opciones propias**
+(29-12-2026): Linux 4.4.302, con los mismos controladores del que traía (4.4.177), más el
+parche que corrige el defecto que botaba el equipo por USB y los dos cambios de
+[`oxido.config`](oxido.config). Se presenta como `4.4.302-g669b9584-oxido1`. El arreglo está
+comprobado en la tablet (ver «Defectos conocidos»).
 
 Hay además otro camino que esta receta no contemplaba: un kernel Linux actual para esta misma
 tablet (ver «Los dos caminos»).
@@ -115,7 +116,9 @@ Por orden de provecho:
 2. **Los parches de la serie 4.4 que le faltaban** (de la 4.4.177 a la 4.4.302, la última):
    hecho, con un árbol que ya los traía juntados. Después de la 4.4.302 no hay más.
 3. **La configuración** de [`oxido.config`](oxido.config): que monte `/dev` solo y que proteja su
-   propia memoria contra escritura.
+   propia memoria contra escritura. Hecho: la tablet arranca y funciona con las dos opciones
+   (ver el paso 6 de la receta). Que la protección de memoria esté activa se sabe por la
+   configuración del kernel que corre; no se intentó escribir ahí para verla negarse.
 4. **Quitar lo que solo sirve a Android**, de a poco y midiendo: cada controlador que no se usa
    es código que corre con todos los permisos.
 
@@ -163,7 +166,8 @@ No se excluyen: lo primero es corto y no rompe nada; lo segundo es un porte.
 
    - **La configuración** no hace falta encontrarla: es la del kernel que funciona, sacada del
      respaldo (`scripts/kernel.py config respaldo/boot.img`). Con `OXIDO=1` se le suma
-     [`oxido.config`](oxido.config).
+     [`oxido.config`](oxido.config), y las salidas se llaman `…-oxido.Image` y `…-oxido.img`
+     (se instala con `kernel/sm-t510/instalar.sh instalar dist/boot-sm-t510-oxido.img`).
    - **El árbol espera la versión de Android en el ambiente**, y por dos lados. Para la
      configuración, `ANDROID_VERSION=110000`: sin ella se pierden en silencio la protección de
      pila y una opción de la pantalla (`CONFIG_DPU_20`). Para el código C,
@@ -235,6 +239,13 @@ No se excluyen: lo primero es corto y no rompe nada; lo segundo es un porte.
    movimiento, el chip Bluetooth, el puerto y los documentos por USB (una copia entera de
    300 MB en 17 s), y el registro del kernel. El sonido, el Wi-Fi y el decodificador de video
    no se repitieron con él.
+
+   El kernel con el parche y `oxido.config` (29-12-2026, el que quedó puesto) pasó la tabla
+   entera otra vez: primer fotograma a los 1,85 s; copia a pantalla igual; el tono de 880 Hz
+   oído por el micrófono; el Wi-Fi unido a la red guardada; el chip Bluetooth; el sensor de
+   movimiento; 120 de 120 imágenes de video; el puerto y los documentos por USB, con dos
+   copias canceladas. El kernel monta `/dev` antes de partir Óxido OS, que le pone después
+   sus restricciones. El registro del kernel no mostró nada nuevo.
 7. **Volver atrás.** Si el kernel nuevo no arranca: Encendido + Volumen arriba con el cable
    puesto entra a TWRP, y `kernel/sm-t510/instalar.sh restaurar` devuelve `respaldo/boot.img`.
    Si tampoco eso, el modo descarga con Heimdall (ver el README del repositorio).
@@ -242,5 +253,4 @@ No se excluyen: lo primero es corto y no rompe nada; lo segundo es un porte.
 ## Lo que no se sabe todavía
 
 - Cómo se porta el 4.4.302 con el uso de días: lleva minutos.
-- Si arranca con los cambios de `oxido.config`. Compilar, compila (`OXIDO=1`).
 - Cuánto cuesta llevar Óxido OS al kernel actual del otro camino.

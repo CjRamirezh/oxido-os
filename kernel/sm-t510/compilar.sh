@@ -8,8 +8,8 @@
 #                copia, en la carpeta de trabajo (por defecto, «copia-oxido» al lado del árbol)
 #   compilador   la carpeta con aarch64-linux-android-gcc y compañía (GCC 4.9 de Android)
 #
-# OXIDO=1 suma los cambios de oxido.config; sin eso, la configuración queda igual a la del
-# kernel del respaldo, que es lo que conviene probar primero.
+# OXIDO=1 suma los cambios de oxido.config (así es el kernel que corre la tablet); sin eso, la
+# configuración queda igual a la del kernel del respaldo, que es lo que conviene probar primero.
 # Los parches de parches/ se aplican siempre, en orden; PARCHES=0 compila el árbol tal cual.
 #
 # Deja dist/kernel-sm-t510.Image y dist/boot-sm-t510.img (con OXIDO=1: …-oxido.Image y
