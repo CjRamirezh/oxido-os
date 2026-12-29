@@ -110,6 +110,29 @@ Samsung otra vez, y Óxido OS.
 - **No se sabe** si cambiar la imagen de la advertencia quita la espera de 10 s. En otros
   equipos de Samsung la espera está en el cargador y se queda.
 
+## En qué se le va el tiempo al kernel al arrancar
+
+Medido el 29-12-2026 con un kernel de diagnóstico: el mismo, con la anotación de tiempos del
+propio kernel encendida de fábrica (`initcall_debug`, que normalmente se pide por la línea de
+órdenes, y aquí la línea de órdenes la pone el cargador). Se arrancó una vez y se devolvió el
+kernel normal. Desde que parte el kernel hasta que parte Óxido OS van 1,75 s, y el primer
+fotograma sale a los 1,9 s. Los pasos que más pesan:
+
+| Paso | Cuánto | Cuándo empieza |
+|---|---|---|
+| Iniciar los buses I²C (`i2c_adap_s3c_init`) | 445 ms | 0,26 s |
+| El medidor de batería (`s2mu005_fuelgauge_init`) | 194 ms | 1,07 s |
+| El sonido (`exynos7885_audio_driver_init`) | 173 ms | 1,36 s |
+| El panel táctil (`fts_driver_init`) | 167 ms | 0,81 s |
+| La batería (`sec_battery_init`) | 155 ms | 1,61 s |
+| El bus del regulador (`exynos_speedy_init`) | 106 ms | 0,15 s |
+| La pantalla (`dsim_init` y `exynos_decon_register`) | 47 ms | 1,54 s |
+
+- Los 445 ms del primero son una pausa sin mensajes mientras se presenta el chip de carga de
+  la batería (`s2mu005`) en su bus. No se sabe qué espera ahí: leyendo el código no aparece.
+- La pantalla es de lo último que se inicia, aunque lo que necesita está listo desde antes.
+  Mientras tanto se sigue viendo lo último que dejó el cargador: el logo de Samsung.
+
 ## Defectos conocidos
 
 - **Leer por el control de FunctionFS un dato corto que manda el computador puede botar el
