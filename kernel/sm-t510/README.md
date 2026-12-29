@@ -13,8 +13,9 @@ tablet (ver «Los dos caminos»).
 ## El kernel que traía, y el de ahora
 
 El que traía se lee con `scripts/kernel.py revisar respaldo/boot.img`; el que corre, con la
-tablet conectada (`scripts/kernel.py revisar`). Lo que sigue es del que traía; el de ahora es
-el mismo código con los parches de la serie hasta la 4.4.302 (ver «La receta»).
+tablet conectada (`scripts/kernel.py revisar`). La tabla que sigue es del que traía; el de
+ahora es el mismo código con los parches de la serie hasta la 4.4.302 (ver «La receta»), menos
+lo que se le quitó.
 
 | | |
 |---|---|
@@ -25,7 +26,8 @@ el mismo código con los parches de la serie hasta la 4.4.302 (ver «La receta»
 | Parches | La serie 4.4 dejó de recibirlos en febrero de 2022 |
 
 Alcanza para todo lo que Óxido OS hace hoy en la tablet, y está comprobado en ella: correr sin
-Android, arrancar desde un disco de inicio, ser el sistema del equipo y el puerto de diagnóstico.
+Android, ser el sistema del equipo, el puerto de diagnóstico, los documentos por USB, el
+sonido, el Wi-Fi y el Bluetooth.
 
 Lo que Óxido OS usa de él:
 
@@ -37,16 +39,20 @@ Lo que Óxido OS usa de él:
   de los parlantes (TFA9896). Los dos piden firmware al arrancar, y el kernel sabe pedírselo
   a un programa (`CONFIG_FW_LOADER_USER_HELPER_FALLBACK`): se lo entrega Óxido OS desde la
   partición `vendor`, que por eso hay que dejar como está.
+- **Wi-Fi y Bluetooth**: el controlador SCSC, con el firmware cerrado del fabricante, que
+  también sale de `vendor`. Y el cortafuegos del kernel (netfilter) para el Wi-Fi.
+- **Sensor de movimiento** (acelerómetro LIS2DS) y **decodificador de video** (MFC).
 - **Batería, brillo y reloj.**
 
-Lo que trae y Óxido OS todavía no usa: el Wi-Fi y el Bluetooth (controlador SCSC, que necesita
-el firmware cerrado del fabricante), suspender el equipo, cifrado de disco (dm-crypt y cifrado
-de ext4, con AES del procesador), aislamiento de programas (seccomp) y cortafuegos (netfilter).
+Lo que trae y Óxido OS todavía no usa: las cámaras, el receptor de GPS, suspender el equipo,
+cifrado de disco (dm-crypt y cifrado de ext4, con AES del procesador) y aislamiento de
+programas (seccomp).
 
 Cómo arranca:
 
 - La imagen de arranque (`boot`, 32 MiB) lleva cabecera versión 1 y **solo el kernel**, sin
-  comprimir: 26 MiB. No trae disco de inicio, y a la partición le sobran 6 MiB.
+  comprimir: 26 MiB el que traía y 22 MiB el de ahora. No trae disco de inicio, y a la
+  partición le sobran 10 MiB.
 - El árbol de dispositivos va en particiones aparte (`dtb` y `dtbo`).
 - En el arranque normal el cargador le pide al kernel ignorar el disco de inicio, montar la
   partición `system` y correr su `/init`. Así arranca hoy Óxido OS.
@@ -403,6 +409,15 @@ No se excluyen: lo primero es corto y no rompe nada; lo segundo es un porte.
    el sensor de movimiento; 120 de 120 imágenes de video; el puerto y los documentos por USB,
    con dos copias canceladas. En el registro del kernel, de nuevo solo el reclamo del sensor
    de temperatura del chip gráfico.
+
+   Todo esto lo repite `kernel/sm-t510/comprobar.sh`: sin argumentos comprueba el kernel que
+   está corriendo, y con una imagen la instala primero y la arranca con el seguro. Es el guion
+   con que se probaron los grupos, pasado en limpio después; así, en limpio, se corrió sobre
+   el kernel ya instalado, no instalando uno.
+
+   Un cuidado al comparar la copia a pantalla entre dos kernels: hay que medirla a la misma
+   distancia del encendido. En el primer minuto la tablet corre al doble (ver «Rendimiento»
+   en el README del repositorio), y todas las medidas de esta receta son de ese primer minuto.
 7. **Volver atrás.** Si el kernel nuevo no arranca: Encendido + Volumen arriba con el cable
    puesto entra a TWRP, y `kernel/sm-t510/instalar.sh restaurar` devuelve `respaldo/boot.img`.
    Si tampoco eso, el modo descarga con Heimdall (ver el README del repositorio).
@@ -410,6 +425,8 @@ No se excluyen: lo primero es corto y no rompe nada; lo segundo es un porte.
 ## Lo que no se sabe todavía
 
 - Cómo se porta el 4.4.302 con el uso de días: lleva minutos.
+- Por qué la tablet corre al doble durante el primer minuto y después baja, y si conviene que
+  Óxido OS empuje los procesadores al tocar la pantalla.
 - Si algo de lo quitado hacía falta para suspender el equipo o para un accesorio por USB
   (teclado, memoria, audífonos USB): Óxido OS todavía no usa nada de eso, y no se probó.
 - Cuánto cuesta llevar Óxido OS al kernel actual del otro camino.

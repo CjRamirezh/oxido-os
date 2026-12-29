@@ -482,6 +482,12 @@ Lo que no hace: `adb push` y `adb pull` (para copiar están `llevar` y `traer`),
 `adb install`, ni una sesión interactiva (`adb shell` a secas). Y vive dentro de Óxido OS: si el
 sistema no llega a arrancar, no hay puerto; para eso sigue estando la recuperación.
 
+Un defecto conocido (visto el 29-12-2026, dos veces de dos): una orden que se demora unos 5
+segundos en contestar vuelve vacía, y la conexión de `adb` se corta y se rearma sola unos
+segundos después. Se vio con `medir copia`, que pasado el primer minuto de encendida tarda más
+que eso; con menos repeticiones (`medir copia 5`) contesta bien. No se sabe de dónde salen esos
+5 segundos: la espera que el puerto le da al sistema es de 10.
+
 Comprobado en la tablet real el 26-12-2026: `adb devices` la muestra como `oxido-sm-t510`;
 estado, capturas y manejo de la pantalla; archivos de varios megabytes de ida y vuelta con suma
 verificada (unos 20 MB por segundo); y `scripts/usb.sh actualizar`, que reemplazó el programa
@@ -1006,6 +1012,14 @@ obligaba a copiar todo). Medido en la SM-T510 (`adb shell medir copia`), la pant
 |---|---|---|
 | Vertical (0° y 180°) | 9,8 ms | 2,9 a 3,9 ms |
 | Apaisada (90° y 270°) | 51 a 52 ms | 10 ms |
+
+**Esas cifras son del primer minuto después de encender.** Medido el 29-12-2026: a los 7 y a
+los 33 s de encendida, la copia apaisada da 51 → 9 ms; a los 74 s y a los 135 s, la misma
+medida da 94 → 18 ms. La mejora entre «antes» y «ahora» se mantiene, pero las dos columnas
+valen el doble pasado ese primer minuto. Lo más probable es que el kernel de Samsung empuje los
+procesadores mientras arranca y después los deje en su frecuencia más baja, que una ráfaga
+corta no alcanza a subir (Android los empuja al tocar la pantalla; Óxido OS todavía no). No
+está comprobado, y es lo primero que mirar si la tablet se siente lenta al salir del reposo.
 
 Lo que no se usó: el procesador de la tablet trae un escalador y un motor 2D por hardware
 (`m2m1shot_scaler0`, `fimg2d`) que también saben girar. Con la copia en 10 ms dejaron de ser lo
