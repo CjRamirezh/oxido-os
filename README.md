@@ -36,6 +36,26 @@ verla y manejarla con `adb`.
 Hay más en `shots/`. Las pinta el propio sistema con su dibujante por software, el mismo que pone
 los píxeles en la tablet sin Android; `scripts/capturas.sh` las rehace cuando cambia la interfaz.
 
+> **Antes de instalarlo en un equipo.** El simulador y el emulador no arriesgan nada. Instalar
+> Óxido OS en una tablet sí: hay que desbloquear su cargador de arranque (eso borra sus datos y
+> suele dejarla sin garantía) y escribir en sus particiones, y un error puede dejarla sin sistema.
+> Está probado en un solo equipo, y se entrega tal cual, sin garantía de ningún tipo (ver
+> «Licencia»). Lo que hagas con tu equipo es responsabilidad tuya: guarda un respaldo y ten
+> probada la manera de rescatarlo antes de escribir nada. [PORTAR.md](PORTAR.md) va de menor a
+> mayor riesgo y dice qué se arriesga en cada paso.
+
+> **In English.** Óxido OS is a tablet operating system written in Rust: a desktop-like shell
+> with its own apps and its own software renderer. It runs as a simulator on a PC (`cargo run`),
+> as an Android app, or as the only program on top of a Linux kernel with no Android at all,
+> where it does display, touch, sound, Bluetooth, Wi-Fi and USB by itself. It is tested end to
+> end on one device, the Samsung Galaxy Tab A 10.1 (2019), SM-T510. It is a one-person hobby
+> project and everything in it (code, comments, documents) is written in Spanish; issues in
+> English are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md). Installing it on a real device
+> can brick it: there is no warranty.
+
+**Para participar:** [cómo aportar](CONTRIBUTING.md) · [código de conducta](CODE_OF_CONDUCT.md) ·
+[avisar de una falla de seguridad](SECURITY.md).
+
 ## Qué se ha comprobado y qué no
 
 Comprobado en la tablet real (SM-T510; el 25-12-2026 con LineageOS 21 de 32 bits, el 26 ya sin Android):
@@ -298,6 +318,7 @@ Lo que se sabe que falta para un equipo real por este camino:
 cargo run                      # el simulador (sistema base)
 scripts/simulador.sh           # el simulador, con las apps de ArtCraft cuyo código esté
 scripts/pruebas.sh             # todas las pruebas (tocan y deslizan como una persona)
+scripts/privacidad.py          # avisa si en los archivos hay datos que no deben publicarse
 scripts/capturas.sh            # rehace las capturas de shots/ (y las de las apps de ArtCraft, si están)
 cargo run --bin oxido-directo --no-default-features -- --png foto.png --abrir monitor
                                # el dibujante por software, sin pantalla: guarda una imagen
@@ -1369,8 +1390,18 @@ Las estructuras con que el programa le habla al kernel (framebuffer, DRM/KMS, IO
 entradas) describen interfaces del kernel Linux: se escribieron de nuevo en Rust siguiendo sus
 cabeceras, y cada archivo dice cuáles.
 
+### Marcas
+
+Óxido OS es un proyecto independiente. No está afiliado a Samsung, Google ni a ninguna de las
+empresas cuyos productos nombra, ni cuenta con su respaldo. Samsung, Galaxy y Exynos son marcas
+de Samsung Electronics; Android es una marca de Google; Linux, de Linus Torvalds; Bluetooth, de
+Bluetooth SIG; Wi-Fi, de Wi-Fi Alliance. Se nombran solo para decir con qué equipos y con qué
+normas funciona el sistema. Tampoco tiene relación con OxidOS, un sistema para automóviles de
+nombre parecido (ver [REFERENCIAS.md](REFERENCIAS.md)).
+
 ### Aportes
 
 Salvo que digas expresamente otra cosa, todo aporte que envíes para incluirlo en Óxido OS (en el
 sentido de la licencia Apache 2.0) se entiende entregado bajo la misma licencia doble, sin
-condiciones adicionales.
+condiciones adicionales; lo que vaya en la carpeta `kernel/`, bajo GPL-2.0. No se pide firmar
+nada. Cómo preparar un cambio y qué reglas sigue el proyecto: [CONTRIBUTING.md](CONTRIBUTING.md).

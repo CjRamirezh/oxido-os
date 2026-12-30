@@ -1,0 +1,52 @@
+name: Otro equipo / Another device
+description: Contar cómo le fue a Óxido OS en un equipo que no es la SM-T510, o pedir ayuda para llevarlo. / Report how Óxido OS did on another device.
+labels: ["equipo"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        El camino está en [PORTAR.md](https://github.com/CjRamirezh/oxido-os/blob/main/PORTAR.md), de menor a mayor riesgo. Contar hasta dónde llegaste ya sirve, aunque no sigas.
+        **Los pasos que escriben en el equipo pueden dejarlo sin sistema.** Nadie aquí puede garantizar que funcione en un equipo que no ha visto: guarda un respaldo y ten probada la manera de rescatarlo antes de escribir nada.
+        Lo que pegues no debe llevar números de serie ni otros datos tuyos.
+  - type: input
+    id: equipo
+    attributes:
+      label: Equipo
+      description: Marca, modelo y nombre clave.
+      placeholder: "Samsung Galaxy Tab A 8.0 (2019), SM-T290, gtowifi"
+    validations:
+      required: true
+  - type: input
+    id: sistema
+    attributes:
+      label: Qué sistema tiene hoy
+      placeholder: "LineageOS 21, kernel 4.9.227"
+    validations:
+      required: true
+  - type: dropdown
+    id: paso
+    attributes:
+      label: Hasta qué paso de PORTAR.md llegaste
+      options:
+        - Todavía ninguno
+        - 1. Perfil y simulador
+        - 2. Como app de Android
+        - 3. Sin Android, sin reiniciar
+        - 4. Ensayo como primer programa
+        - 5. Arranque solo
+        - 6. Como sistema del equipo
+    validations:
+      required: true
+  - type: textarea
+    id: kernel
+    attributes:
+      label: Lo que dice el revisor de kernels
+      description: La salida de `scripts/kernel.py revisar` con el equipo conectado. No arriesga nada.
+      render: text
+  - type: textarea
+    id: resultado
+    attributes:
+      label: Qué funcionó y qué no
+      description: Lo que viste en el equipo, separado de lo que supones.
+    validations:
+      required: true

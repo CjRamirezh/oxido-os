@@ -1,0 +1,65 @@
+name: Falla / Bug
+description: Algo no funciona como debería. / Something does not work as it should.
+labels: ["falla"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Gracias por avisar. Puedes escribir en español o en inglés.
+        **Antes de pegar registros o capturas:** revisa que no lleven números de serie, nombres de redes Wi-Fi o de aparatos Bluetooth, direcciones ni otros datos tuyos o de tus vecinos.
+        Una falla de seguridad no va aquí: usa el formulario privado (pestaña «Security»).
+  - type: dropdown
+    id: donde
+    attributes:
+      label: ¿De qué manera corrías Óxido OS?
+      options:
+        - Simulador en el PC (cargo run)
+        - Emulador (QEMU)
+        - En un equipo, como app de Android
+        - En un equipo, sin Android
+        - Solo compilando o corriendo las pruebas
+    validations:
+      required: true
+  - type: input
+    id: equipo
+    attributes:
+      label: Equipo
+      description: Modelo de la tablet o del computador y su sistema. Sin número de serie.
+      placeholder: "Samsung SM-T510 · o · PC con Ubuntu 24.04"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Versión
+      description: El commit (`git rev-parse --short HEAD`) o lo que dice `adb shell estado`.
+    validations:
+      required: true
+  - type: textarea
+    id: pasos
+    attributes:
+      label: Qué hiciste
+      description: Los pasos para repetirlo, uno por línea.
+    validations:
+      required: true
+  - type: textarea
+    id: esperado
+    attributes:
+      label: Qué esperabas y qué pasó
+    validations:
+      required: true
+  - type: textarea
+    id: registro
+    attributes:
+      label: Registro
+      description: Si es en un equipo, las últimas líneas de `adb shell registro` (y `adb shell kernel` si se reinició solo). Si es al compilar, el error completo.
+      render: text
+  - type: checkboxes
+    id: revisado
+    attributes:
+      label: Antes de enviar
+      options:
+        - label: Revisé que lo que pego no lleva datos personales.
+          required: true
+        - label: Esto lo vi pasar yo (no es una suposición).
+          required: true

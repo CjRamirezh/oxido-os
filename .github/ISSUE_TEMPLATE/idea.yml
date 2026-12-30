@@ -1,0 +1,36 @@
+name: Idea o cambio / Idea or change
+description: Proponer una función, un cambio grande o una dependencia nueva, antes de escribir el código. / Propose a feature or a large change before writing code.
+labels: ["idea"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Los cambios grandes se conversan antes de escribirlos, para que no trabajes en algo que después no entre. Con dos párrafos basta. Puedes escribir en español o en inglés.
+  - type: textarea
+    id: que
+    attributes:
+      label: Qué propones
+    validations:
+      required: true
+  - type: textarea
+    id: para-que
+    attributes:
+      label: Para qué sirve
+      description: Qué problema resuelve, o qué deja hacer que hoy no se puede.
+    validations:
+      required: true
+  - type: textarea
+    id: como
+    attributes:
+      label: Cómo lo harías
+      description: Opcional. Qué partes tocaría, si necesita una biblioteca nueva, cómo se probaría.
+  - type: dropdown
+    id: quien
+    attributes:
+      label: ¿Lo escribirías tú?
+      options:
+        - Sí, quiero mandar el cambio
+        - Podría ayudar a probarlo
+        - No, es solo la idea
+    validations:
+      required: true

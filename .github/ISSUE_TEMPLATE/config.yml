@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Falla de seguridad / Security problem
+    url: https://github.com/CjRamirezh/oxido-os/security/advisories/new
+    about: No en un issue público. Usa el formulario privado. / Not in a public issue; use the private form.
