@@ -1354,6 +1354,7 @@ pub fn principal(mut o: Opciones) -> i32 {
         }
         if let Some(w) = &mut wifi {
             let pedidos = std::mem::take(&mut os.wifi.pedidos);
+            crate::wifi::hora::querer(os.settings.hora_por_red);
             os.wifi.vista = w.atender(os.settings.wifi_directo && !os.settings.airplane, pedidos);
         }
         // Por dónde sale el sonido: lo inalámbrico primero, porque conectarlo fue a propósito.

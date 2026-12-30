@@ -27,6 +27,7 @@
 pub mod cortafuegos;
 pub mod dhcp;
 pub mod eco;
+pub mod hora;
 pub mod netlink;
 pub mod nl80211;
 pub mod wpa;
@@ -148,6 +149,10 @@ pub struct Vista {
     pub conexion: Option<Conexion>,
     /// La dirección física con que el equipo se está presentando.
     pub fisica: Option<[u8; 6]>,
+    /// La hora por la red: cuándo se preguntó por última vez (segundos desde 1970) y qué resultó;
+    /// o por qué no se pudo la última vez.
+    pub hora: Option<(i64, hora::Ajuste)>,
+    pub hora_falla: Option<String>,
 }
 
 /// Lo que se le puede pedir.

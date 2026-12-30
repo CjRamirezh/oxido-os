@@ -118,6 +118,13 @@ impl OsApp {
             return;
         }
         let v = self.wifi.vista.clone();
+        // La hora por la red: el interruptor, y debajo lo último que pasó.
+        let de_la_hora = if self.settings.hora_por_red {
+            format!("Con el Wi-Fi conectado se le pregunta la hora a un servidor público ({}). {}", crate::wifi::hora::SERVIDOR, crate::wifi::hora::en_palabras(&v.hora, &v.hora_falla, v.conexion.is_some()))
+        } else {
+            "El reloj queda como esté: el sistema no le pregunta la hora a nadie.".to_string()
+        };
+        setting_row(ui, pal, "Poner la hora por la red", &de_la_hora, &mut self.settings.hora_por_red);
         let rojizo = Color32::from_rgb(214, 96, 70);
         let ahora = ui.ctx().input(|i| i.time);
         let mut pedidos = Vec::new();

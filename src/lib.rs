@@ -367,6 +367,8 @@ pub struct Settings {
     pub apagar_tras: u32,
     /// Dormida, la pantalla se despierta con dos toques (en los equipos cuyo panel lo permite).
     pub doble_toque: bool,
+    /// Con el Wi-Fi conectado, el sistema le pregunta la hora a un servidor público y corrige el reloj.
+    pub hora_por_red: bool,
     pub page: usize,
 }
 
@@ -565,6 +567,7 @@ impl OsApp {
                 saver: false,
                 apagar_tras: 5,
                 doble_toque: true,
+                hora_por_red: true,
                 brightness: 0.85,
                 wallpaper: 0,
                 icon_size: 76.0,

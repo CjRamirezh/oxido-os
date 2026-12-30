@@ -755,3 +755,151 @@ fn la_tabla_del_cortafuegos_tiene_la_forma_que_espera_el_kernel() {
     assert_eq!(cuantas_reglas(&informe), Some(9));
     assert_eq!(cuantas_reglas(&informe[..70]), None);
 }
+
+// ---------- La hora por la red ----------
+
+/// La respuesta de un servidor de nombres a una pregunta: repite la pregunta y agrega un alias
+/// (que no es una dirección) y las direcciones dadas, con el nombre escrito «por referencia».
+fn respuesta_con_direcciones(pregunta: &[u8], direcciones: &[[u8; 4]], error: u8) -> Vec<u8> {
+    let mut r = pregunta.to_vec();
+    r[2] = 0x81;
+    r[3] = 0x80 | error;
+    r[6..8].copy_from_slice(&(direcciones.len() as u16 + 1).to_be_bytes());
+    // Un alias: nombre por referencia, tipo 5, y un nombre de cuatro letras.
+    r.extend([0xC0, 0x0C, 0, 5, 0, 1, 0, 0, 0, 60, 0, 6, 4, b'o', b't', b'r', b'o', 0]);
+    for d in direcciones {
+        r.extend([0xC0, 0x0C, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4]);
+        r.extend(d);
+    }
+    r
+}
+
+/// La respuesta de un servidor de hora a una pregunta, diciendo que son las `unix` (segundos desde 1970).
+fn respuesta_con_hora(pregunta: &[u8], unix: f64, pasos: u8) -> [u8; 48] {
+    let mut r = [0u8; 48];
+    r[0] = 0x24; // sin aviso, versión 4, «soy un servidor»
+    r[1] = pasos;
+    r[24..32].copy_from_slice(&pregunta[40..48]);
+    let segundos = (unix.floor() as u64 + 2_208_988_800) as u32;
+    let fraccion = ((unix - unix.floor()) * 4_294_967_296.0) as u32;
+    for en in [32, 40] {
+        r[en..en + 4].copy_from_slice(&segundos.to_be_bytes());
+        r[en + 4..en + 8].copy_from_slice(&fraccion.to_be_bytes());
+    }
+    r
+}
+
+#[test]
+fn las_preguntas_de_nombre_y_de_hora_y_sus_respuestas() {
+    use crate::wifi::hora;
+    use std::net::Ipv4Addr;
+    // La pregunta por un nombre, byte por byte.
+    let p = hora::pregunta_de_nombre(0x1234, "pool.ntp.org").unwrap();
+    assert_eq!(p, [0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 4, b'p', b'o', b'o', b'l', 3, b'n', b't', b'p', 3, b'o', b'r', b'g', 0, 0, 1, 0, 1]);
+    assert!(hora::pregunta_de_nombre(1, "con espacio.org").is_none() && hora::pregunta_de_nombre(1, "a..b").is_none());
+    // La respuesta: las direcciones, saltándose lo que no lo es.
+    let r = respuesta_con_direcciones(&p, &[[10, 1, 2, 3], [192, 0, 2, 7]], 0);
+    assert_eq!(hora::respuesta_de_nombre(0x1234, &r), Some(vec![Ipv4Addr::new(10, 1, 2, 3), Ipv4Addr::new(192, 0, 2, 7)]));
+    // La de otra pregunta, una con error, una pregunta que vuelve tal cual, o una cortada: no valen.
+    assert_eq!(hora::respuesta_de_nombre(0x4321, &r), None);
+    assert_eq!(hora::respuesta_de_nombre(0x1234, &respuesta_con_direcciones(&p, &[[10, 1, 2, 3]], 3)), None);
+    assert_eq!(hora::respuesta_de_nombre(0x1234, &p), None);
+    for corte in 0..r.len() {
+        let _ = hora::respuesta_de_nombre(0x1234, &r[..corte]);
+    }
+    assert_eq!(hora::respuesta_de_nombre(0x1234, &r[..r.len() - 2]), None);
+
+    // La pregunta por la hora no lleva la hora del equipo: lleva la marca, y nada más.
+    let marca = 0x0123_4567_89AB_CDEF;
+    let p = hora::pregunta_de_hora(marca);
+    assert_eq!((p[0], &p[1..40], &p[40..]), (0x23, &[0u8; 39][..], &marca.to_be_bytes()[..]));
+    // La respuesta trae la hora del servidor, con su fracción.
+    let (recibida, contestada) = hora::respuesta_de_hora(marca, &respuesta_con_hora(&p, 1_800_000_000.25, 2)).unwrap();
+    assert!((recibida - 1_800_000_000.25).abs() < 1e-6 && (contestada - 1_800_000_000.25).abs() < 1e-6);
+    // No valen: la de otra pregunta, la de un servidor que dice no tener la hora, una pregunta
+    // que vuelve tal cual, una con aviso de «sin sincronizar», una corta.
+    assert!(hora::respuesta_de_hora(marca + 1, &respuesta_con_hora(&p, 1.8e9, 2)).is_none());
+    assert!(hora::respuesta_de_hora(marca, &respuesta_con_hora(&p, 1.8e9, 0)).is_none());
+    assert!(hora::respuesta_de_hora(marca, &p).is_none());
+    let mut sin_hora = respuesta_con_hora(&p, 1.8e9, 2);
+    sin_hora[0] |= 0xC0;
+    assert!(hora::respuesta_de_hora(marca, &sin_hora).is_none());
+    assert!(hora::respuesta_de_hora(marca, &respuesta_con_hora(&p, 1.8e9, 2)[..47]).is_none());
+    // Después de 2036 el contador del protocolo da la vuelta: se entiende igual.
+    let (_, en_2040) = hora::respuesta_de_hora(marca, &respuesta_con_hora(&p, 2_208_988_800.0, 2)).unwrap();
+    assert!((en_2040 - 2_208_988_800.0).abs() < 1e-6);
+}
+
+/// De punta a punta, contra un servidor de nombres y uno de hora de mentira en este mismo
+/// computador: se busca el servidor, se le pregunta, y el reloj se corrige solo si hace falta.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn la_hora_se_pide_por_la_red_y_se_corrige_solo_si_hace_falta() {
+    use crate::wifi::hora;
+    use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+    use std::sync::{Arc, Mutex};
+    // Qué hora dice el servidor: una fija, o `None` = la de este computador. Y cuántos pasos lo separan de un reloj de verdad.
+    let dicho: Arc<Mutex<(Option<f64>, u8)>> = Arc::new(Mutex::new((Some(1_800_000_000.0), 2)));
+    let de_nombres = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let de_hora = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let (nombres, puerto) = (de_nombres.local_addr().unwrap(), de_hora.local_addr().unwrap().port());
+    std::thread::spawn(move || {
+        let mut b = [0u8; 512];
+        while let Ok((n, de)) = de_nombres.recv_from(&mut b) {
+            let _ = de_nombres.send_to(&respuesta_con_direcciones(&b[..n], &[[127, 0, 0, 1]], 0), de);
+        }
+    });
+    let para_el_servidor = dicho.clone();
+    std::thread::spawn(move || {
+        let mut b = [0u8; 512];
+        while let Ok((n, de)) = de_hora.recv_from(&mut b) {
+            let (hora, pasos) = *para_el_servidor.lock().unwrap();
+            let hora = hora.unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64());
+            if n == 48 {
+                let _ = de_hora.send_to(&respuesta_con_hora(&b[..n], hora, pasos), de);
+            }
+        }
+    });
+    let puesta: Arc<Mutex<Option<f64>>> = Arc::new(Mutex::new(None));
+    let poner = |p: Arc<Mutex<Option<f64>>>| move |t: f64| -> std::io::Result<()> {
+        *p.lock().unwrap() = Some(t);
+        Ok(())
+    };
+    // El servidor dice que es el año 2027: el reloj de este computador va muy corrido, y se corrige.
+    let a = hora::poner_al_dia(None, &[nombres], "pool.ntp.org", puerto, poner(puesta.clone())).unwrap();
+    assert!(a.cambiado && a.servidor == Ipv4Addr::LOCALHOST);
+    let t = puesta.lock().unwrap().take().expect("se puso el reloj");
+    assert!((t - 1_800_000_000.0).abs() < 1.0, "se puso en {t}");
+    assert!((a.correccion - (1_800_000_000.0 - std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64())).abs() < 2.0);
+    // El servidor dice la misma hora que tiene el computador: no se toca.
+    dicho.lock().unwrap().0 = None;
+    let a = hora::poner_al_dia(None, &[nombres], "pool.ntp.org", puerto, poner(puesta.clone())).unwrap();
+    assert!(!a.cambiado && a.correccion.abs() < 0.3, "{a:?}");
+    assert_eq!(*puesta.lock().unwrap(), None);
+    // Una hora que no puede ser (el año 2001) no se acepta, ni la de un servidor que dice no tenerla.
+    for raro in [(Some(1_000_000_000.0), 2), (Some(1_800_000_000.0), 0)] {
+        *dicho.lock().unwrap() = raro;
+        assert!(hora::poner_al_dia(None, &[nombres], "pool.ntp.org", puerto, poner(puesta.clone())).is_err());
+        assert_eq!(*puesta.lock().unwrap(), None);
+    }
+    // Sin servidor de nombres, o si nadie contesta, lo dice.
+    assert!(hora::poner_al_dia(None, &[], "pool.ntp.org", puerto, poner(puesta.clone())).unwrap_err().contains("nombres"));
+    let mudo = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let e = hora::poner_al_dia(None, &[SocketAddr::from(mudo.local_addr().unwrap())], "pool.ntp.org", puerto, poner(puesta.clone())).unwrap_err();
+    assert!(e.contains("pool.ntp.org"), "{e}");
+}
+
+#[test]
+fn lo_que_paso_con_la_hora_se_dice_en_palabras() {
+    use crate::wifi::hora::{en_palabras, Ajuste};
+    let servidor = std::net::Ipv4Addr::new(192, 0, 2, 1);
+    let ajuste = |correccion: f64, cambiado: bool| Some((1_800_000_000, Ajuste { correccion, cambiado, servidor }));
+    assert_eq!(en_palabras(&None, &None, false), "Se pregunta al conectarse a una red, y después una vez al día.");
+    assert_eq!(en_palabras(&None, &None, true), "Preguntando la hora…");
+    assert!(en_palabras(&ajuste(0.1, false), &None, true).ends_with("el reloj estaba en hora."));
+    assert!(en_palabras(&ajuste(2.34, true), &None, true).ends_with("el reloj iba 2,3 s atrasado y se corrigió."));
+    assert!(en_palabras(&ajuste(-600.0, true), &None, true).ends_with("el reloj iba 10 min adelantado y se corrigió."));
+    assert!(en_palabras(&ajuste(86400.0 * 400.0, true), &None, true).ends_with("el reloj iba 400 días atrasado y se corrigió."));
+    assert_eq!(en_palabras(&None, &Some("ningún servidor de hora contestó".into()), true), "Todavía no se ha podido: ningún servidor de hora contestó.");
+    assert!(en_palabras(&ajuste(0.0, false), &Some("x".into()), true).ends_with("Después no se pudo: x."));
+}

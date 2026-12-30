@@ -62,6 +62,8 @@ pub struct Ajustes {
     pub apagar_tras: u32,
     /// Despertar la pantalla con dos toques.
     pub doble_toque: bool,
+    /// Poner la hora por la red.
+    pub hora_por_red: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
@@ -95,6 +97,7 @@ impl Default for Ajustes {
             tamano_iconos: 76.0,
             apagar_tras: 5,
             doble_toque: true,
+            hora_por_red: true,
         }
     }
 }
@@ -155,6 +158,7 @@ impl OsApp {
                 ahorro: s.saver,
                 apagar_tras: s.apagar_tras,
                 doble_toque: s.doble_toque,
+                hora_por_red: s.hora_por_red,
                 brillo: s.brightness,
                 fondo: s.wallpaper,
                 tamano_iconos: s.icon_size,
@@ -197,6 +201,7 @@ impl OsApp {
             saver: a.ahorro,
             apagar_tras: if crate::APAGAR_TRAS.contains(&a.apagar_tras) { a.apagar_tras } else { 5 },
             doble_toque: a.doble_toque,
+            hora_por_red: a.hora_por_red,
             brightness: if a.brillo.is_finite() { a.brillo.clamp(0.15, 1.0) } else { 0.85 },
             wallpaper: a.fondo % crate::WALLPAPERS.len(),
             icon_size: if a.tamano_iconos.is_finite() { a.tamano_iconos.clamp(56.0, 110.0) } else { 76.0 },

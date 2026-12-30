@@ -971,7 +971,7 @@ fn el_puerto_de_diagnostico_ve_y_maneja_el_sistema() {
             frecuencia: 5540,
         });
         let t = texto(&pedir("wifi", &mut os));
-        assert!(t.starts_with("encendido\nconectado a «casa» · dirección 192.168.1.23 (máscara 255.255.255.0) · salida por 192.168.1.1 · nombres por 192.168.1.1, 9.9.9.9\n5 GHz · -58 dBm · 433 Mb/s\n"), "{t}");
+        assert!(t.starts_with("encendido\nconectado a «casa» · dirección 192.168.1.23 (máscara 255.255.255.0) · salida por 192.168.1.1 · nombres por 192.168.1.1, 9.9.9.9\nhora por la red: Preguntando la hora…\n5 GHz · -58 dBm · 433 Mb/s\n"), "{t}");
         assert!(t.contains("«casa» · WPA2 · guardada · conectada\n") && t.contains("«cafe» · abierta · pidiendo dirección…\n") && t.contains("«oficina» · de empresa\n"), "{t}");
         assert!(texto(&pedir("wifi status", &mut os)).contains("«cafe» · open · connecting"));
         // Cada orden pide lo suyo. La clave va después de « = » y puede traer espacios.

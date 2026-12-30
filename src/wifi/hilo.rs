@@ -230,6 +230,8 @@ struct Hilo {
     en_pausa: HashSet<String>,
     /// Desconexiones pedidas por este lado cuyo aviso todavía no llega.
     cortes_propios: u32,
+    /// La hora por la red: cuándo toca preguntarla y qué resultó.
+    hora: super::hora::Seguimiento,
 }
 
 fn al_azar<const N: usize>() -> [u8; N] {
@@ -321,6 +323,7 @@ fn correr(mesa: Arc<Mesa>, donde: Donde, datos: PathBuf) {
         avisos: HashMap::new(),
         en_pausa: HashSet::new(),
         cortes_propios: 0,
+        hora: Default::default(),
     };
     // Por si quedó algo de una vez anterior (el sistema se reinició sin apagar el Wi-Fi).
     let _ = interfaz::poner_direccion(&hilo.interfaz, std::net::Ipv4Addr::UNSPECIFIED, std::net::Ipv4Addr::UNSPECIFIED);
@@ -369,6 +372,14 @@ impl Hilo {
             }
             self.direccion();
             self.plazos();
+            // Con la red conectada (y su dirección puesta), la hora.
+            match self.intento.as_ref().filter(|i| i.etapa.is_none()).and_then(|i| i.concesion.as_ref()) {
+                Some(c) => {
+                    let nombres = c.dns.clone();
+                    self.hora.atender(&self.interfaz, &nombres);
+                }
+                None => self.hora.sin_red(),
+            }
         }
     }
 
@@ -392,7 +403,7 @@ impl Hilo {
                 conexion = Some(Conexion { nombre: i.nombre.clone(), ip: c.ip, mascara: c.mascara, puerta: c.puerta, dns: c.dns.clone(), senal: i.senal, velocidad: i.velocidad, frecuencia: i.red.frecuencia });
             }
         }
-        Vista { encendido: Encendido::Listo, buscando: self.buscando.is_some(), redes, conexion, fisica: Some(self.fisica) }
+        Vista { encendido: Encendido::Listo, buscando: self.buscando.is_some(), redes, conexion, fisica: Some(self.fisica), hora: self.hora.ultimo.clone(), hora_falla: self.hora.falla.clone() }
     }
 
     fn publicar(&self) {

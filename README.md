@@ -151,8 +151,9 @@ No comprobado:
 - **Del Wi-Fi en la tablet**: se probó con un solo router. Sin comprobar: redes abiertas, redes
   mixtas con cifrado antiguo, que el router cambie la clave del grupo, que el chip cambie solo de
   punto de acceso, renovar la dirección (en el emulador sí), sesiones largas, alcance y consumo.
-  Lo que se ve desde la red se revisó por TCP y con eco, no por UDP. Y ningún programa de Óxido OS
-  usa la red todavía.
+  Lo que se ve desde la red se revisó por TCP y con eco, no por UDP. Lo único que usa la red es
+  la hora (escrita el 30-12-2026), y eso no se ha probado con una red de verdad: solo en el PC,
+  contra servidores de mentira.
 - **Del reproductor de video**: nadie lo ha mirado todavía en la pantalla de la tablet. Lo que
   hay son cuentas y capturas (ver «El video»): falta que una persona diga si se ve derecho y
   parejo, si los controles quedan bien encima y si el sonido va junto con la imagen (para eso
@@ -826,8 +827,21 @@ maneja a Óxido OS por su puerto de diagnóstico y revisa cada paso. `WIFI=1 PUE
 scripts/emulador.sh correr` deja lo mismo andando para probar a mano (red «oxido-prueba», clave
 «clave de prueba 1»).
 
-**Lo que falta.** Darle uso: conectarse es la base, pero todavía ningún programa de Óxido OS usa
-la red (ni siquiera para poner la hora). Tampoco hay WPA3, redes ocultas ni IPv6, y la dirección física es una por equipo, no una
+**La hora por la red.** Es lo primero que usa la conexión (`src/wifi/hora.rs`). Sin Android
+nadie más pone el reloj: el equipo arranca con la hora de su reloj de respaldo, que se corre con
+los días. Con el Wi-Fi conectado, el sistema le pregunta la hora a un servidor público
+(`pool.ntp.org`) al conectarse y después una vez al día, y corrige el reloj si está corrido en
+más de medio segundo; deja además esa hora en el reloj de respaldo, para el próximo arranque. Son
+dos preguntas cortas hechas aquí: una al servidor de nombres que entregó la red (el sistema no
+tenía hasta ahora cómo buscar un nombre) y otra al servidor de hora. En la pregunta no va la
+hora del equipo sino un número al azar; la respuesta no viene firmada, así que una hora que no
+puede ser se descarta, y nada del sistema depende de la hora para decidir en qué confiar. Se
+apaga en Ajustes › Conexiones («Poner la hora por la red»), donde también se ve lo último que
+pasó; viene encendido. Probado en el PC contra un servidor de nombres y uno de hora de mentira;
+**con una red de verdad, todavía no**.
+
+**Lo que falta.** Darle más uso: conectarse es la base, y lo único que usa la red por ahora es
+la hora. Tampoco hay WPA3, redes ocultas ni IPv6, y la dirección física es una por equipo, no una
 por red.
 
 ## El video
@@ -1213,7 +1227,7 @@ src/sonido/         el sonido sin Android: alsa.rs (mezclador, salidas y entrada
                     kernel), remuestreo.rs (cambiar de frecuencia) y el hilo que decodifica y toca
 src/wifi/           el Wi-Fi: netlink.rs y nl80211.rs (hablarle al Wi-Fi del kernel), wpa.rs
                     (acordar las claves con la red), dhcp.rs (pedir dirección), cortafuegos.rs
-                    (botar lo que llega sin pedirlo), eco.rs (el «ping»), interfaz.rs, radio.rs
+                    (botar lo que llega sin pedirlo), eco.rs (el «ping»), hora.rs (la hora por la red), interfaz.rs, radio.rs
                     y paquetes.rs (los enchufes) y hilo.rs (el hilo que lo une)
 src/bluetooth/      el Bluetooth: hci.rs (hablarle al chip), pila.rs (conexiones, emparejar y
                     cifrar), avdtp.rs (la música), mando.rs (los botones), sdp.rs (la ficha con que

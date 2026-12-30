@@ -704,6 +704,7 @@ pub fn wifi(os: &mut crate::OsApp, argumento: &str, idioma: Idioma) -> Respuesta
                     Idioma::Es => format!("conectado a «{}» · dirección {} (máscara {}) · salida por {} · nombres por {}\n", c.nombre, c.ip, c.mascara, o_nada(c.puerta.map(|p| p.to_string())), o_nada((!c.dns.is_empty()).then(|| c.dns.iter().map(|d| d.to_string()).collect::<Vec<_>>().join(", ")))),
                     Idioma::En => format!("connected to «{}» · address {} (mask {}) · gateway {} · name servers {}\n", c.nombre, c.ip, c.mascara, o_nada(c.puerta.map(|p| p.to_string())), o_nada((!c.dns.is_empty()).then(|| c.dns.iter().map(|d| d.to_string()).collect::<Vec<_>>().join(", ")))),
                 };
+                t += &format!("{}: {}\n", idioma.t("hora por la red", "network time"), crate::wifi::hora::en_palabras(&v.hora, &v.hora_falla, true));
                 let mut detalle = c.banda().to_string();
                 if let Some(s) = c.senal {
                     detalle += &format!(" · {s} dBm");
