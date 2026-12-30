@@ -152,8 +152,7 @@ No comprobado:
   mixtas con cifrado antiguo, que el router cambie la clave del grupo, que el chip cambie solo de
   punto de acceso, renovar la dirección (en el emulador sí), sesiones largas, alcance y consumo.
   Lo que se ve desde la red se revisó por TCP y con eco, no por UDP. Lo único que usa la red es
-  la hora (escrita el 30-12-2026), y eso no se ha probado con una red de verdad: solo en el PC,
-  contra servidores de mentira.
+  la hora, probada una sola vez con una red de verdad.
 - **Del reproductor de video**: nadie lo ha mirado todavía en la pantalla de la tablet. Lo que
   hay son cuentas y capturas (ver «El video»): falta que una persona diga si se ve derecho y
   parejo, si los controles quedan bien encima y si el sonido va junto con la imagen (para eso
@@ -837,8 +836,10 @@ tenía hasta ahora cómo buscar un nombre) y otra al servidor de hora. En la pre
 hora del equipo sino un número al azar; la respuesta no viene firmada, así que una hora que no
 puede ser se descarta, y nada del sistema depende de la hora para decidir en qué confiar. Se
 apaga en Ajustes › Conexiones («Poner la hora por la red»), donde también se ve lo último que
-pasó; viene encendido. Probado en el PC contra un servidor de nombres y uno de hora de mentira;
-**con una red de verdad, todavía no**.
+pasó; viene encendido. Probado en el PC contra un servidor de nombres y uno de hora de mentira,
+y una vez en la tablet con una red de verdad (30-12-2026): a los pocos segundos de conectarse
+anotó que el reloj iba 1,3 s adelantado y lo corrigió. Sin comprobar: que el reloj de respaldo
+conserve esa hora tras apagar, la consulta diaria, y qué pasa en una red que no deja salir.
 
 **Lo que falta.** Darle más uso: conectarse es la base, y lo único que usa la red por ahora es
 la hora. Tampoco hay WPA3, redes ocultas ni IPv6, y la dirección física es una por equipo, no una
@@ -932,6 +933,9 @@ esas pasadas fue con el sonido saliendo por un parlante Bluetooth, que también 
 Pintando con el procesador, el mismo video de 30 por segundo se saltaba 199 de 360: pintar un
 cuadro toma 20 ms y llevarlo a la pantalla girada otros 21, y hay 33 para cada uno. Subirles la
 frecuencia a los procesadores no cambió eso.
+
+Un `.mkv` y un MP4 «en pedazos» (los dos sin sonido, 720p a 30) también se reprodujeron ahí:
+16 y 2 imágenes saltadas de unas 160, el primero con sus subtítulos a la vista.
 
 **Nadie lo ha visto todavía en la pantalla**: todo lo anterior son cuentas del propio sistema,
 la imagen que deja el escalador traída al PC (colores, tamaño y giro correctos) y capturas.
@@ -1035,9 +1039,11 @@ imágenes de ejemplo, pintadas por el propio programa.
 
 Comprobado en el PC, con pruebas que corren solas: cada formato, una foto de cámara de pie, una
 grande, una con transparencia, archivos que no son imágenes, las miniaturas y su guardado, y la
-app manejada a toques. **En la tablet no se ha probado**: falta ver cuánto tarda con fotos de
-cámara de verdad y cómo se siente acercar y correr la imagen, que hoy pinta el procesador. No
-hay todavía borrar, compartir ni presentación de diapositivas, y un GIF animado se ve quieto.
+app manejada a toques. En la tablet (30-12-2026), por el puerto de diagnóstico: la cuadrícula
+con sus miniaturas y una imagen de 4000×3000 abierta en grande; la miniatura tardó 0,8 s y
+abrirla, 1,9 s. Falta que una persona la use con el dedo, con fotos de cámara de verdad, y ver
+cómo se siente acercar y correr la imagen, que hoy pinta el procesador. No hay todavía borrar,
+compartir ni presentación de diapositivas, y un GIF animado se ve quieto.
 
 ## El giro automático
 
