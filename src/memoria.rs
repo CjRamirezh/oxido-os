@@ -38,6 +38,8 @@ pub struct Estado {
     pub puerto_usb: crate::plataforma::PermisoUsb,
     /// A quién se le muestran los documentos por USB.
     pub archivos_usb: crate::plataforma::PermisoUsb,
+    /// Dónde quedó cada video que se dejó a medias: su nombre dentro de la carpeta Videos y el segundo.
+    pub videos: Vec<(String, f64)>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -116,6 +118,7 @@ impl Default for Estado {
             volumen_bluetooth: crate::music::VOLUMEN_DE_BLUETOOTH,
             puerto_usb: Default::default(),
             archivos_usb: Default::default(),
+            videos: Vec::new(),
         }
     }
 }
@@ -175,6 +178,7 @@ impl OsApp {
             volumen_bluetooth,
             puerto_usb: self.puerto.permiso,
             archivos_usb: self.archivos_usb.permiso,
+            videos: self.video.donde_quedaron(),
         }
     }
 
@@ -235,6 +239,7 @@ impl OsApp {
         self.puerto.permiso = e.puerto_usb;
         self.archivos_usb.permiso = e.archivos_usb;
         self.music.recordar_volumenes([e.volumen, e.volumen_audifonos, e.volumen_bluetooth]);
+        self.video.recordar_donde_quedaron(e.videos);
     }
 
     /// Lee `estado.json`, si existe y se entiende. Un archivo dañado no impide arrancar.

@@ -429,7 +429,14 @@ impl Motor {
         entrada.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(self.densidad);
         let t0 = Instant::now();
         let antes = os.phase == Phase::Desktop;
+        // La imagen de un video se le entrega al dibujante tal como sale del decodificador.
+        os.video.dibujante_propio = true;
         let mut salida = self.ctx.run_ui(entrada, |ui| os.frame(ui));
+        match os.video.para_el_dibujante() {
+            crate::videoapp::ParaElDibujante::Poner(cuadro) => self.dibujante.poner_video(crate::videoapp::TEXTURA, cuadro),
+            crate::videoapp::ParaElDibujante::Quitar => self.dibujante.quitar_video(crate::videoapp::TEXTURA),
+            crate::videoapp::ParaElDibujante::Nada => {}
+        }
         self.muestra_escritorio = antes || os.phase == Phase::Desktop;
         let t1 = Instant::now();
         self.dibujante.actualizar_texturas(&mut salida.textures_delta);
@@ -615,7 +622,40 @@ fn musica_en_una_linea(os: &OsApp, ahora: f64, idioma: puerto::ordenes::Idioma) 
     }
 }
 
-/// Cómo están los archivos por USB (Documentos y Música), en una línea.
+/// El video abierto en la app Videos, en una línea.
+fn video_en_una_linea(os: &mut OsApp, ahora: f64, idioma: puerto::ordenes::Idioma) -> String {
+    let musica = &os.music;
+    let Some(a) = os.video.abierto.as_mut() else { return idioma.t("ningún video abierto", "no video open").to_string() };
+    let posicion = a.posicion(ahora, musica);
+    let (decodificadas, saltadas) = a.cuenta();
+    let d = a.datos().clone();
+    let como = if a.termino {
+        idioma.t("terminó", "ended")
+    } else if a.reproduciendo {
+        idioma.t("corriendo", "playing")
+    } else {
+        idioma.t("en pausa", "paused")
+    };
+    let sonido = match (d.con_sonido, a.suena()) {
+        (false, _) => idioma.t("sin sonido", "no sound"),
+        (true, true) => idioma.t("con sonido", "with sound"),
+        (true, false) => idioma.t("su sonido no está saliendo", "its sound is not playing"),
+    };
+    let completa = if a.completa { idioma.t(" · a pantalla completa", " · full screen") } else { "" };
+    let a_la_vista = a.a_la_vista().map(|c| format!("{:.3}", c.pts as f64 / 1e6)).unwrap_or_else(|| "-".into());
+    match idioma {
+        puerto::ordenes::Idioma::Es => format!(
+            "«{}» · {como} · {posicion:.3} s de {:.3} · imagen a la vista: {a_la_vista} · {} de {}×{} a {:.2} por segundo · {sonido} · imágenes: {decodificadas} decodificadas, {saltadas} saltadas{completa}",
+            a.titulo, d.duracion, d.codec.nombre(), d.ancho, d.alto, d.cuadros_por_segundo
+        ),
+        puerto::ordenes::Idioma::En => format!(
+            "«{}» · {como} · {posicion:.3} s of {:.3} · frame on screen: {a_la_vista} · {} {}×{} at {:.2} per second · {sonido} · frames: {decodificadas} decoded, {saltadas} skipped{completa}",
+            a.titulo, d.duracion, d.codec.nombre(), d.ancho, d.alto, d.cuadros_por_segundo
+        ),
+    }
+}
+
+/// Cómo están los archivos por USB (Documentos, Música y Videos), en una línea.
 fn documentos_por_usb(puerta: &crate::plataforma::PuertoUsb, idioma: puerto::ordenes::Idioma) -> String {
     if !puerta.disponible {
         return idioma.t("no disponible aquí", "not available here").to_string();
@@ -798,6 +838,36 @@ pub fn orden_del_sistema(
                 Idioma::En => format!("there is no app «{argumento}»"),
             }),
         },
+        "reproducir" => {
+            let mut palabras = argumento.split_whitespace();
+            let que = match palabras.next().unwrap_or("") {
+                "" | "estado" | "status" => "",
+                "pausa" | "pause" => "pausa",
+                "sigue" | "resume" => "sigue",
+                "saltar" | "seek" => "saltar",
+                "completa" | "fullscreen" => "completa",
+                "cerrar" | "close" => "cerrar",
+                // Lo que no es una de esas palabras es el archivo que hay que abrir.
+                _ => {
+                    let Some(ruta) = puerto::ordenes::ruta_segura(&os.data_dir, argumento) else { return Respuesta::mal(idioma.t("ese archivo queda fuera de la carpeta de datos\n", "that file is outside the data folder\n")) };
+                    if !os.entrar() {
+                        return puerto::ordenes::bloqueada_con_pin(idioma);
+                    }
+                    return match os.video_abrir(&ruta, ahora) {
+                        Ok(()) => {
+                            os.open_app(AppId::Video);
+                            Respuesta::bien(format!("{}\n", video_en_una_linea(os, ahora, idioma)))
+                        }
+                        Err(e) => Respuesta::mal(format!("{e}\n")),
+                    };
+                }
+            };
+            let momento = palabras.next().and_then(|m| m.parse::<f64>().ok());
+            if !que.is_empty() && os.video_pedir(que, momento, ahora).is_err() {
+                return Respuesta::mal(idioma.t("no hay un video abierto, o falta a qué segundo saltar\n", "there is no video open, or the second to seek to is missing\n"));
+            }
+            Respuesta::bien(format!("{}\n", video_en_una_linea(os, ahora, idioma)))
+        }
         "inicio" => {
             os.entrar();
             os.ir_al_escritorio();
@@ -1111,7 +1181,7 @@ pub fn principal(mut o: Opciones) -> i32 {
             serie: identidad_usb.serie.clone(),
         };
         // Cada carpeta compartida es, para el computador, un «almacenamiento» con su nombre.
-        let carpetas = vec![("Documentos".to_string(), os.carpeta_documentos()), ("Música".to_string(), os.carpeta_musica())];
+        let carpetas = vec![("Documentos".to_string(), os.carpeta_documentos()), ("Música".to_string(), os.carpeta_musica()), ("Videos".to_string(), os.carpeta_videos())];
         archivos_usb::ArchivosUsb::abrir(identidad_usb.clone(), senas, carpetas, o.datos.join("recibiendo"), os.archivos_usb.permiso)
     });
     // Lo que va llegando desde el computador (carpeta y nombre), para avisarlo de una vez
@@ -1225,7 +1295,7 @@ pub fn principal(mut o: Opciones) -> i32 {
         let mut botones = Vec::new();
         if let Some(b) = &mut bluetooth {
             let pedidos = std::mem::take(&mut os.bluetooth.pedidos);
-            (os.bluetooth.vista, botones) = b.atender(os.settings.bluetooth && !os.settings.airplane, os.music.playing, pedidos);
+            (os.bluetooth.vista, botones) = b.atender(os.settings.bluetooth && !os.settings.airplane, os.music.playing || os.video.sonando(), pedidos);
         }
         if let Some(w) = &mut wifi {
             let pedidos = std::mem::take(&mut os.wifi.pedidos);
@@ -1264,6 +1334,18 @@ pub fn principal(mut o: Opciones) -> i32 {
         // Los botones del audífono Bluetooth hacen lo mismo que los del cable.
         for b in botones {
             use crate::bluetooth::Boton;
+            // Con un video a la vista, los botones son para él.
+            let para_el_video = match b {
+                Boton::Tocar => "tocar",
+                Boton::Pausar => "pausar",
+                Boton::Alternar => "alternar",
+                Boton::Siguiente => "siguiente",
+                Boton::Anterior => "anterior",
+                Boton::Subir | Boton::Bajar => "",
+            };
+            if !para_el_video.is_empty() && os.video_boton(para_el_video, ahora) {
+                continue;
+            }
             os.music.ensure_scanned();
             match b {
                 Boton::Tocar if os.music.playing => {}
@@ -1316,6 +1398,15 @@ pub fn principal(mut o: Opciones) -> i32 {
                 }
                 // Los botones de música (el del cable de los audífonos), también dormida.
                 Aviso::Tecla { codigo, pulsada: true } => {
+                    let para_el_video = match codigo {
+                        tactil::KEY_MEDIA | tactil::KEY_PLAYPAUSE => "alternar",
+                        tactil::KEY_NEXTSONG => "siguiente",
+                        tactil::KEY_PREVIOUSSONG => "anterior",
+                        _ => "",
+                    };
+                    if !para_el_video.is_empty() && !dormida && os.video_boton(para_el_video, ahora) {
+                        continue;
+                    }
                     os.music.ensure_scanned();
                     match codigo {
                         tactil::KEY_MEDIA | tactil::KEY_PLAYPAUSE => os.music.toggle(ahora),
@@ -1486,7 +1577,8 @@ pub fn principal(mut o: Opciones) -> i32 {
             registrar("salida pedida desde el panel rápido");
             break;
         }
-        if despertar {
+        // Con un video corriendo la pantalla no se apaga sola: mirarlo es usarla.
+        if despertar || os.video.corriendo() {
             ultimo_uso = ahora;
         }
         // Sin uso, la pantalla se apaga sola. Un momento antes baja la luz.

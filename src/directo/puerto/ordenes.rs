@@ -60,6 +60,7 @@ const NOMBRES: &[(&str, &[&str])] = &[
     ("sonido", &["sound"]),
     ("movimiento", &["motion"]),
     ("video", &[]),
+    ("reproducir", &["play"]),
     ("wifi", &[]),
     ("bluetooth", &[]),
     ("reiniciar", &["reboot", "restart"]),
@@ -112,9 +113,10 @@ Look
   show <file>             a file from /proc or /sys, exactly as the kernel gives it
   bench [n]               how long it takes to draw n full frames, off screen (60)
   bench copy [n]          how long it takes to bring a full frame to the screen, for each rotation
-  video <file> [n]        (experimental) decodes a raw H.264 file from the data folder with the
-                          video chip and logs how many frames came out and how fast; with n, it
-                          saves frame number n as video.png
+  bench video [n]         how long it takes to paint a video frame full screen
+  video <file> [n]        (experimental) decodes a whole video from the data folder without showing
+                          it (an MP4, or a raw H.264 file) and logs how many frames came out and how
+                          fast; with a raw H.264 file and n, it saves frame number n as video.png
   screenshot              the screen, as a PNG:  adb exec-out screenshot > shot.png
 
 Drive (x and y are pixels of the screenshot)
@@ -124,6 +126,8 @@ Drive (x and y are pixels of the screenshot)
   enter                   the Enter key
   key power|volup|voldown a physical button
   open <app>              open an app (notes, terminal, settings…)
+  play <file>             open a video from the data folder in the Videos app (Videos/trip.mp4)
+  play [pause|resume|seek <seconds>|fullscreen|close]   drive the open video (no word: how it goes)
   home · back             the buttons of the bottom bar
   lock · unlock · sleep · wake · rotate
 
@@ -185,9 +189,10 @@ Ver
   ver <archivo>           un archivo de /proc o de /sys, tal cual lo entrega el kernel
   medir [n]               cuánto tarda en dibujar n fotogramas completos, sin pantalla (60)
   medir copia [n]         cuánto tarda en llevar un fotograma completo a la pantalla, con cada giro
-  video <archivo> [n]     (de prueba) decodifica con el chip de video un archivo H.264 crudo de la
-                          carpeta de datos y anota en el registro cuántas imágenes salieron y a qué
-                          ritmo; con n, guarda la imagen número n como video.png
+  medir video [n]         cuánto tarda en pintar una imagen de video a pantalla completa
+  video <archivo> [n]     (de prueba) decodifica entero, sin mostrarlo, un video de la carpeta de
+                          datos (un MP4, o un H.264 crudo) y anota en el registro cuántas imágenes
+                          salieron y a qué ritmo; con un H.264 crudo y n, guarda la imagen n como video.png
   captura                 la pantalla, como PNG:  adb exec-out captura > foto.png
 
 Manejar (x e y son píxeles de la captura)
@@ -197,6 +202,9 @@ Manejar (x e y son píxeles de la captura)
   intro                   la tecla Intro
   tecla encendido|subir|bajar   un botón físico
   abrir <app>             abrir una app (notas, terminal, ajustes…)
+  reproducir <archivo>    abrir un video de la carpeta de datos en la app Videos (Videos/paseo.mp4)
+  reproducir [pausa|sigue|saltar <segundos>|completa|cerrar]   manejar el video abierto
+                          (sin palabra: cómo va)
   inicio · atras          los botones de la barra de abajo
   bloquear · desbloquear · dormir · despertar · girar
 
@@ -238,8 +246,8 @@ Bluetooth
   bluetooth tono [segundos]   toca un tono de prueba (2 s) por el audífono conectado
 
 El equipo
-  compartir [cerrado|preguntar|siempre]   a quién se le muestran los archivos (Documentos y
-                              Música) por USB, en el administrador de archivos de un computador
+  compartir [cerrado|preguntar|siempre]   a quién se le muestran los archivos (Documentos,
+                              Música y Videos) por USB, en el administrador de archivos de un computador
                               (sin palabra: cómo está)
   reiniciar [recuperacion]    también: adb reboot  ·  adb reboot recovery
   apagar
@@ -307,7 +315,7 @@ pub fn lee_entrada(orden: &str) -> bool {
 pub fn es_del_sistema(orden: &str) -> bool {
     matches!(
         verbo(orden),
-        "estado" | "captura" | "tocar" | "deslizar" | "texto" | "intro" | "tecla" | "abrir" | "inicio" | "atras" | "bloquear" | "desbloquear" | "dormir" | "despertar" | "girar" | "compartir" | "bluetooth" | "wifi"
+        "estado" | "captura" | "tocar" | "deslizar" | "texto" | "intro" | "tecla" | "abrir" | "inicio" | "atras" | "bloquear" | "desbloquear" | "dormir" | "despertar" | "girar" | "compartir" | "bluetooth" | "wifi" | "reproducir"
     )
 }
 
@@ -1039,6 +1047,18 @@ pub fn sin_el_sistema(orden: &str, entrada: Vec<u8>, datos: &Path, idioma: Idiom
             }
             Respuesta::bien(t)
         }
+        "medir" if verbo(argumento) == "video" => {
+            // Cuánto cuesta pintar un video a pantalla completa, con la tablet acostada (sin tocar la pantalla).
+            let equipo = crate::perfil::actual();
+            let con_panel = if equipo.pantalla.ancho > 0 && equipo.pantalla.alto > 0 { equipo } else { crate::perfil::de_referencia() };
+            let (w, h) = (con_panel.pantalla.ancho.max(con_panel.pantalla.alto) as usize, con_panel.pantalla.ancho.min(con_panel.pantalla.alto) as usize);
+            let veces = resto(argumento).parse::<u32>().ok().filter(|n| (1..=200).contains(n)).unwrap_or(20);
+            let ms = crate::raster::medir_video(w, h, veces);
+            Respuesta::bien(match idioma {
+                Idioma::Es => format!("pintar una imagen de video de 1280×720 hasta llenar la pantalla ({w}×{h}), promedio de {veces}: {ms:.1} ms\n(a eso se suma llevarla a la pantalla: adb shell medir copia)\n"),
+                Idioma::En => format!("painting a 1280×720 video frame to fill the screen ({w}×{h}), average of {veces}: {ms:.1} ms\n(bringing it to the screen comes on top: adb shell bench copy)\n"),
+            })
+        }
         "medir" => {
             let n = argumento.parse::<u32>().ok().filter(|n| (1..=2000).contains(n)).unwrap_or(60);
             // Un sistema aparte, recién instalado y en memoria: no toca la pantalla ni los datos.
@@ -1080,7 +1100,28 @@ pub fn sin_el_sistema(orden: &str, entrada: Vec<u8>, datos: &Path, idioma: Idiom
             // De prueba: decodifica con el chip de video un archivo H.264 crudo de la carpeta de
             // datos, en un hilo aparte; el resultado queda en el registro.
             let mut palabras = argumento.split_whitespace();
-            let Some(ruta) = palabras.next().and_then(|a| ruta_segura(datos, a)) else { return Respuesta::mal("uso: video <archivo.h264> [imagen que se guarda como video.png]\n") };
+            let Some(ruta) = palabras.next().and_then(|a| ruta_segura(datos, a)) else { return Respuesta::mal("uso: video <archivo.mp4 | archivo.h264> [imagen que se guarda como video.png]\n") };
+            // Un MP4 se decodifica como lo hace el reproductor, con el decodificador del equipo.
+            if crate::app_que_abre(&ruta.to_string_lossy()) == Some(crate::AppId::Video) {
+                let lanzado = std::thread::Builder::new().name("video".into()).spawn(move || match crate::plataforma::protegido("medir un video", || crate::video::medir(&ruta)).and_then(|m| m) {
+                    Ok(m) => crate::plataforma::registrar(&format!(
+                        "video: {} de {}×{} · {} imágenes comprimidas · salieron {} en {:.2} s ({:.0} por segundo){}",
+                        m.datos.codec.nombre(),
+                        m.datos.ancho,
+                        m.datos.alto,
+                        m.comprimidas,
+                        m.imagenes,
+                        m.segundos,
+                        if m.segundos > 0.0 { m.imagenes as f64 / m.segundos } else { 0.0 },
+                        if m.en_orden { "" } else { " · sus momentos no vienen en orden" }
+                    )),
+                    Err(e) => crate::plataforma::registrar(&format!("video: no resultó: {e}")),
+                });
+                return match lanzado {
+                    Ok(_) => Respuesta::bien("decodificando; cómo salió: adb shell registro\n"),
+                    Err(e) => Respuesta::mal(format!("{e}\n")),
+                };
+            }
             let cual = palabras.next().and_then(|n| n.parse::<usize>().ok());
             let nombre = &crate::perfil::actual().sin_android.decodificador_de_video;
             let Some(dispositivo) = (!nombre.is_empty()).then(|| crate::directo::video::buscar(nombre)).flatten() else {

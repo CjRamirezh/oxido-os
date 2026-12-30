@@ -17,8 +17,10 @@
 use egui::epaint::textures::TextureFilter;
 use egui::epaint::{ImageDelta, Primitive};
 use egui::{ClippedPrimitive, ImageData, TextureId, TexturesDelta};
+use crate::video::{Colores, Cuadro};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 /// Lado de una baldosa, en píxeles.
 pub const LADO: usize = 64;
@@ -76,6 +78,9 @@ struct Textura {
     suave: bool,
     /// Cambia cada vez que cambia el contenido: así las baldosas que la usan se repintan.
     version: u64,
+    /// Una imagen de video, tal como sale del decodificador (brillo y color aparte): se pasa a
+    /// colores al pintarla, punto por punto, en vez de convertirla entera antes. `px` va vacío.
+    video: Option<(Arc<Cuadro>, Colores)>,
 }
 
 /// Dibujante con sus texturas (el atlas de letras de egui, páginas de PDF, carátulas…)
@@ -145,6 +150,9 @@ impl Textura {
     fn cerca(&self, u: f32, v: f32) -> u32 {
         let x = (u as i32).clamp(0, self.ancho as i32 - 1) as usize;
         let y = (v as i32).clamp(0, self.alto as i32 - 1) as usize;
+        if let Some((cuadro, colores)) = &self.video {
+            return cuadro.punto(x, y, colores);
+        }
         self.px[y * self.ancho + x]
     }
 
@@ -253,7 +261,7 @@ impl Dibujante {
         let version = self.versiones;
         match d.pos {
             None => {
-                self.texturas.insert(id, Textura { ancho: w, alto: h, px: nuevos, suave, version });
+                self.texturas.insert(id, Textura { ancho: w, alto: h, px: nuevos, suave, version, video: None });
             }
             Some([x0, y0]) => {
                 if let Some(t) = self.texturas.get_mut(&id) {
@@ -273,6 +281,22 @@ impl Dibujante {
 
     pub fn texturas(&self) -> usize {
         self.texturas.len()
+    }
+
+    /// Pone (o cambia) la imagen de video que se pinta donde egui pida la textura `id`. Una
+    /// imagen a la que le falte memoria para sus medidas no se acepta.
+    pub fn poner_video(&mut self, id: TextureId, cuadro: Arc<Cuadro>) {
+        if !cuadro.completo() {
+            return;
+        }
+        self.versiones += 1;
+        let colores = cuadro.colores();
+        self.texturas.insert(id, Textura { ancho: cuadro.ancho, alto: cuadro.alto, px: Vec::new(), suave: true, version: self.versiones, video: Some((cuadro, colores)) });
+    }
+
+    /// Saca la imagen de video (y suelta su memoria).
+    pub fn quitar_video(&mut self, id: TextureId) {
+        self.texturas.remove(&id);
     }
 
     /// Pinta un fotograma sobre `lienzo`, que debe ser el mismo del fotograma anterior:
@@ -475,6 +499,43 @@ impl Dibujante {
     }
 }
 
+/// Mide cuánto tarda pintar una imagen de video de 1280×720 agrandada hasta llenar una pantalla
+/// de `ancho`×`alto` píxeles (sin deformarla), como lo hace la app Videos a pantalla completa.
+/// No toca la pantalla: pinta en memoria. Devuelve los milisegundos por imagen.
+pub fn medir_video(ancho: usize, alto: usize, veces: u32) -> f64 {
+    use egui::{epaint::Vertex, pos2, vec2, Color32, Mesh, Rect};
+    let mut cuadro = Cuadro::default();
+    cuadro.preparar(1280, 720, 1280);
+    // Una imagen con algo en cada punto: un video de verdad no es un color parejo.
+    for (i, b) in cuadro.brillo.iter_mut().enumerate() {
+        *b = 16 + ((i.wrapping_mul(2_654_435_761) >> 8) % 220) as u8;
+    }
+    for (i, c) in cuadro.color.iter_mut().enumerate() {
+        *c = 64 + ((i.wrapping_mul(40_503) >> 4) % 128) as u8;
+    }
+    let cuadro = Arc::new(cuadro);
+    let id = TextureId::User(1);
+    let escala = (ancho as f32 / 1280.0).min(alto as f32 / 720.0);
+    let donde = Rect::from_center_size(pos2(ancho as f32 / 2.0, alto as f32 / 2.0), vec2(1280.0 * escala, 720.0 * escala));
+    let mut malla = Mesh::with_texture(id);
+    for (esquina, uv) in [(donde.left_top(), pos2(0.0, 0.0)), (donde.right_top(), pos2(1.0, 0.0)), (donde.right_bottom(), pos2(1.0, 1.0)), (donde.left_bottom(), pos2(0.0, 1.0))] {
+        malla.vertices.push(Vertex { pos: esquina, uv, color: Color32::WHITE });
+    }
+    malla.indices.extend([0, 1, 2, 0, 2, 3]);
+    let todo = Rect::from_min_size(pos2(0.0, 0.0), vec2(ancho as f32, alto as f32));
+    let primitivas = [ClippedPrimitive { clip_rect: todo, primitive: Primitive::Mesh(malla) }];
+    let mut dibujante = Dibujante::nuevo();
+    let mut lienzo = Lienzo::nuevo(ancho, alto);
+    let veces = veces.max(1);
+    let partida = std::time::Instant::now();
+    for _ in 0..veces {
+        // Cada vez es «otra» imagen: así se repinta entera, como al correr un video.
+        dibujante.poner_video(id, cuadro.clone());
+        dibujante.pintar(&mut lienzo, &primitivas, 1.0);
+    }
+    partida.elapsed().as_secs_f64() * 1000.0 / veces as f64
+}
+
 #[inline(always)]
 fn vertices(m: &Malla, k: usize) -> Option<(V, V, V)> {
     let i = &m.indices[k..k + 3];
@@ -513,19 +574,27 @@ fn huella_de(clave: u64, a: V, b: V, c: V) -> u64 {
 }
 
 /// Si dos triángulos seguidos forman un rectángulo derecho, de un solo color opaco y sin
-/// textura, devuelve los píxeles que cubre por completo.
+/// textura (o con una imagen de video, que también es opaca), devuelve los píxeles que cubre
+/// por completo.
 fn rectangulo_opaco(m: &Malla, t1: [V; 3], t2: [V; 3]) -> Option<Recorte> {
     let c = t1[0].c;
     if c >> 24 != 255 {
         return None;
     }
     let todos = [t1[0], t1[1], t1[2], t2[0], t2[1], t2[2]];
-    if todos.iter().any(|v| v.c != c || v.u != t1[0].u || v.v != t1[0].v) {
-        return None;
-    }
-    // El punto de textura debe ser blanco opaco (el de «sin textura» de egui).
-    if m.tex.cerca(t1[0].u, t1[0].v) != 0xFFFF_FFFF {
-        return None;
+    if m.tex.video.is_some() {
+        // Una imagen de video es opaca entera: tapa lo que tenga debajo si se pinta sin teñir.
+        if todos.iter().any(|v| v.c != 0xFFFF_FFFF) {
+            return None;
+        }
+    } else {
+        if todos.iter().any(|v| v.c != c || v.u != t1[0].u || v.v != t1[0].v) {
+            return None;
+        }
+        // El punto de textura debe ser blanco opaco (el de «sin textura» de egui).
+        if m.tex.cerca(t1[0].u, t1[0].v) != 0xFFFF_FFFF {
+            return None;
+        }
     }
     let min_x = todos.iter().map(|v| v.x).fold(f32::INFINITY, f32::min);
     let max_x = todos.iter().map(|v| v.x).fold(f32::NEG_INFINITY, f32::max);
@@ -595,7 +664,9 @@ fn triangulo(dst: Destino, rec: Recorte, tex: &Textura, a: V, b: V, c: V) {
     let texel_fijo = a.u == b.u && b.u == c.u && a.v == b.v && b.v == c.v;
     let opaco = (a.c & b.c & c.c) >> 24 == 255;
 
-    let modo = if texel_fijo {
+    let modo = if tex.video.is_some() {
+        Modo::Video
+    } else if texel_fijo {
         let texel = tex.cerca(a.u, a.v);
         if color_plano {
             Modo::Plano(modular(a.c, texel))
@@ -617,8 +688,9 @@ fn triangulo(dst: Destino, rec: Recorte, tex: &Textura, a: V, b: V, c: V) {
             *pl = (canal(a.c, i as u32), dx, dy);
         }
     }
-    let (dudx, dudy) = if texel_fijo { (0.0, 0.0) } else { grad(a.u, b.u, c.u) };
-    let (dvdx, dvdy) = if texel_fijo { (0.0, 0.0) } else { grad(a.v, b.v, c.v) };
+    let sin_textura = texel_fijo && tex.video.is_none();
+    let (dudx, dudy) = if sin_textura { (0.0, 0.0) } else { grad(a.u, b.u, c.u) };
+    let (dvdx, dvdy) = if sin_textura { (0.0, 0.0) } else { grad(a.v, b.v, c.v) };
     // Letras: la textura va punto por punto con la pantalla; no hace falta suavizar.
     let uno_a_uno = (dudx - 1.0).abs() < 0.01 && (dvdy - 1.0).abs() < 0.01 && dudy.abs() < 0.01 && dvdx.abs() < 0.01;
     let suave = tex.suave && !uno_a_uno;
@@ -704,6 +776,13 @@ fn triangulo(dst: Destino, rec: Recorte, tex: &Textura, a: V, b: V, c: V) {
                     }
                 }
             }
+            Modo::Video => {
+                let u = a.u + dudx * (xc - a.x) + dudy * (yc - a.y);
+                let v = a.v + dvdx * (xc - a.x) + dvdy * (yc - a.y);
+                if let Some((cuadro, colores)) = &tex.video {
+                    fila_de_video(tramo, cuadro, colores, (u, v), (dudx, dvdx), uno_a_uno);
+                }
+            }
             Modo::Textura => {
                 let mut u = a.u + dudx * (xc - a.x) + dudy * (yc - a.y);
                 let mut v = a.v + dvdx * (xc - a.x) + dvdy * (yc - a.y);
@@ -765,4 +844,78 @@ enum Modo {
     Degradado(u32),
     /// Hay que leer la textura en cada píxel (letras, imágenes).
     Textura,
+    /// Una imagen de video: se lee su brillo y su color y se pasan a rojo, verde y azul.
+    Video,
+}
+
+/// Pinta un tramo de una fila con una imagen de video. `(u, v)` es el punto de la imagen que
+/// cae en el primer píxel del tramo y `(du, dv)` cuánto se avanza en ella por cada píxel (en
+/// puntos de la imagen: así da lo mismo si va agrandada, achicada o girada).
+///
+/// El brillo se mezcla entre los cuatro puntos vecinos, para que un video agrandado no se vea
+/// a cuadritos; el color, que ya viene a la mitad del tamaño, se toma del punto más cercano.
+/// Es la parte del sistema que más píxeles mueve cuando hay un video a pantalla completa: por
+/// eso va en números enteros (con 16 bits de fracción) y sin ninguna cuenta que se pueda sacar
+/// del ciclo.
+fn fila_de_video(tramo: &mut [u32], cuadro: &Cuadro, colores: &Colores, (u, v): (f32, f32), (du, dv): (f32, f32), uno_a_uno: bool) {
+    let (ancho, alto, paso) = (cuadro.ancho as i32, cuadro.alto as i32, cuadro.paso);
+    // (Las medidas ya se revisaron al poner la imagen: `Dibujante::poner_video`.)
+    let (brillo, color) = (&cuadro.brillo[..], &cuadro.color[..]);
+    let fijo = |x: f32| (x.clamp(-32000.0, 32000.0) * 65536.0) as i32;
+    let (du, dv) = (fijo(du), fijo(dv));
+    let de_color = |x: usize, y: usize| -> (i32, i32) {
+        let i = (y / 2) * paso + (x & !1);
+        (color[i] as i32, color[i + 1] as i32)
+    };
+    if uno_a_uno {
+        // Al tamaño justo cada píxel es un punto de la imagen: no hay nada que mezclar.
+        let y = (v as i32).clamp(0, alto - 1) as usize;
+        let mut x = fijo(u);
+        for p in tramo.iter_mut() {
+            let xi = (x >> 16).clamp(0, ancho - 1) as usize;
+            let (cu, cv) = de_color(xi, y);
+            *p = colores.pixel(brillo[y * paso + xi] as i32, cu, cv);
+            x = x.wrapping_add(du);
+        }
+        return;
+    }
+    // Medio punto atrás: el píxel mezcla los cuatro puntos que rodean su centro.
+    let (mut x, mut y) = (fijo(u - 0.5), fijo(v - 0.5));
+    if dv == 0 {
+        // Sin giro, toda la fila sale de las mismas dos filas de la imagen.
+        let yc = y.clamp(0, (alto - 1) << 16);
+        let (y0, fy) = ((yc >> 16) as usize, (yc >> 8) & 255);
+        let y1 = (y0 + 1).min(alto as usize - 1);
+        let (fila0, fila1) = (&brillo[y0 * paso..y0 * paso + ancho as usize], &brillo[y1 * paso..y1 * paso + ancho as usize]);
+        // La fila de color que le toca al centro del píxel.
+        let yn = ((yc + 32768) >> 16).min(alto - 1) as usize;
+        let colores_de_la_fila = &color[(yn / 2) * paso..];
+        let tope = (ancho - 1) << 16;
+        for p in tramo.iter_mut() {
+            let xc = x.clamp(0, tope);
+            let (x0, fx) = ((xc >> 16) as usize, (xc >> 8) & 255);
+            let x1 = (x0 + 1).min(ancho as usize - 1);
+            let arriba = fila0[x0] as i32 * (256 - fx) + fila0[x1] as i32 * fx;
+            let abajo = fila1[x0] as i32 * (256 - fx) + fila1[x1] as i32 * fx;
+            let b = (arriba * (256 - fy) + abajo * fy) >> 16;
+            let i = (((xc + 32768) >> 16).min(ancho - 1) as usize) & !1;
+            *p = colores.pixel(b, colores_de_la_fila[i] as i32, colores_de_la_fila[i + 1] as i32);
+            x = x.wrapping_add(du);
+        }
+        return;
+    }
+    let (tope_x, tope_y) = ((ancho - 1) << 16, (alto - 1) << 16);
+    for p in tramo.iter_mut() {
+        let (xc, yc) = (x.clamp(0, tope_x), y.clamp(0, tope_y));
+        let (x0, fx) = ((xc >> 16) as usize, (xc >> 8) & 255);
+        let (y0, fy) = ((yc >> 16) as usize, (yc >> 8) & 255);
+        let (x1, y1) = ((x0 + 1).min(ancho as usize - 1), (y0 + 1).min(alto as usize - 1));
+        let arriba = brillo[y0 * paso + x0] as i32 * (256 - fx) + brillo[y0 * paso + x1] as i32 * fx;
+        let abajo = brillo[y1 * paso + x0] as i32 * (256 - fx) + brillo[y1 * paso + x1] as i32 * fx;
+        let b = (arriba * (256 - fy) + abajo * fy) >> 16;
+        let (cu, cv) = de_color(((xc + 32768) >> 16).min(ancho - 1) as usize, ((yc + 32768) >> 16).min(alto - 1) as usize);
+        *p = colores.pixel(b, cu, cv);
+        x = x.wrapping_add(du);
+        y = y.wrapping_add(dv);
+    }
 }

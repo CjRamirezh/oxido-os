@@ -399,7 +399,7 @@ impl OsApp {
                     card(ui, pal, |ui| {
                         ui.label(RichText::new("Archivos por USB").size(16.0).color(pal.text));
                         ui.label(
-                            RichText::new("La tablet aparece en el administrador de archivos de un computador conectado por el cable, para copiarle y sacarle documentos y música. El computador ve las carpetas Documentos y Música, y nada más.")
+                            RichText::new("La tablet aparece en el administrador de archivos de un computador conectado por el cable, para copiarle y sacarle documentos, música y videos. El computador ve las carpetas Documentos, Música y Videos, y nada más.")
                                 .size(13.0)
                                 .color(pal.sub),
                         );
@@ -1182,7 +1182,7 @@ impl OsApp {
         }
     }
 
-    /// Abre un archivo elegido en Archivos con la app de ArtCraft que lo entiende.
+    /// Abre un archivo elegido en Archivos con la app que lo entiende.
     fn abrir_desde_archivos(&mut self, ctx: &egui::Context, ruta: &str, app: AppId) {
         let Some(en_disco) = self.fs.en_disco(ruta) else {
             self.notify(ctx, "No se pudo abrir el documento");
@@ -1197,6 +1197,10 @@ impl OsApp {
             AppId::Word => self.word_abrir(&en_disco),
             #[cfg(feature = "deckcraft")]
             AppId::Deck => self.deck_abrir(&en_disco),
+            AppId::Video => {
+                let ahora = ctx.input(|i| i.time);
+                self.video_abrir(&en_disco, ahora)
+            }
             _ => Err(format!("No se pudo abrir {}", en_disco.display())),
         };
         match abierto {

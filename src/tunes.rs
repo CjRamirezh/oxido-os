@@ -206,6 +206,13 @@ fn lluvia() -> Song {
 }
 
 /// (nombre de archivo, contenido) de cada canción de ejemplo.
+/// La primera canción de ejemplo como muestras sueltas (un canal), con su frecuencia: es la
+/// música del video de ejemplo, que se arma con `scripts/video_de_ejemplo.sh`.
+#[cfg(test)]
+pub(crate) fn amanecer_en_muestras() -> (u32, Vec<i16>) {
+    (RATE, render(&amanecer()))
+}
+
 pub fn all() -> Vec<(&'static str, Vec<u8>)> {
     vec![
         ("Óxido - Amanecer en Rust.wav", wav(&render(&amanecer()), "Amanecer en Rust", "Óxido", "Canciones de ejemplo")),

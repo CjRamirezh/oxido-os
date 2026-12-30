@@ -6,9 +6,10 @@
 //! video comprimido y por otra salen las imágenes, en el formato NV12 (una hoja con el brillo y
 //! otra, de la mitad del tamaño, con el color).
 //!
-//! Por ahora esto es una prueba: decodifica un archivo H.264 «crudo» (sin contenedor, con sus
-//! separadores de imagen) y dice cuántas imágenes salieron y a qué ritmo. No hay todavía un
-//! reproductor que lo use.
+//! Aquí hay dos cosas: `Chip`, que es el decodificador que usa el reproductor de video
+//! (`crate::video`), y `decodificar`, la prueba con que se averiguó cómo se le habla: decodifica
+//! un archivo H.264 «crudo» (sin contenedor, con sus separadores de imagen) y dice cuántas
+//! imágenes salieron y a qué ritmo.
 //!
 //! **Lo que no es corriente.** Los kernel de Samsung cambiaron una constante de V4L2: el máximo
 //! de hojas por imagen, de 8 a 17. Con eso cambia el tamaño de la estructura con que se dice el
@@ -35,6 +36,9 @@ const IMAGENES: u32 = 9; // V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE: lo que sale
 const MEMORIA_DEL_KERNEL: u32 = 1; // V4L2_MEMORY_MMAP
 const MEMORIA_COMPARTIDA: u32 = 4; // V4L2_MEMORY_DMABUF
 const H264: u32 = u32::from_le_bytes(*b"H264");
+const HEVC: u32 = u32::from_le_bytes(*b"HEVC");
+/// Cuánto lugar se pide para cada imagen comprimida.
+const POR_TROZO: u32 = 2 * 1024 * 1024;
 const NV12: u32 = u32::from_le_bytes(*b"NM12");
 const MINIMO_DE_IMAGENES: u32 = 0x0098_0927; // V4L2_CID_MIN_BUFFERS_FOR_CAPTURE
 /// La marca con que este controlador reconoce el trozo que avisa el final (va en `reserved2`).
@@ -445,6 +449,260 @@ pub fn decodificar(dispositivo: &Path, archivo: &Path, guardar: Option<(usize, &
     let mut tipo = IMAGENES;
     let _ = pedir(fd, STREAMOFF, &mut tipo, "apagar");
     Ok(informe)
+}
+
+/// El chip de video como decodificador de un reproductor: recibe imágenes comprimidas de a una
+/// y va entregando las decodificadas, cada una con su momento. Hace con el chip lo mismo que
+/// `decodificar`, por partes.
+///
+/// Las imágenes se copian al salir: la memoria donde el chip las deja es suya (las sigue
+/// consultando para decodificar las que vienen), y se le devuelve de inmediato.
+pub struct Chip {
+    d: std::fs::File,
+    hojas_max: usize,
+    /// Los trozos de memoria para lo comprimido, y cuáles no están en uso.
+    entrada: Vec<Vec<Vista>>,
+    libres: Vec<usize>,
+    /// Lo de las imágenes se arma cuando el chip ya leyó el comienzo del video.
+    imagenes: Option<Imagenes>,
+    final_pedido: bool,
+    final_avisado: bool,
+    ultima: Instant,
+}
+
+struct Imagenes {
+    salida: Vec<[super::pantalla::BufferIon; 2]>,
+    ancho: usize,
+    alto: usize,
+    paso: usize,
+}
+
+// La memoria del chip que se ve desde aquí es de este decodificador y de nadie más: la usa el
+// hilo que lo tenga.
+unsafe impl Send for Chip {}
+
+/// El momento de cada imagen viaja en el campo de la hora, que el chip copia de lo comprimido a
+/// lo decodificado. Se le suma esto para que nunca sea negativo.
+const HORA_CERO: i64 = 3_600_000_000;
+
+impl Chip {
+    /// Abre el decodificador para un video de ese formato. `ancho` y `alto` son los que dice el
+    /// archivo: sirven de tope si el chip dijera otra cosa.
+    pub fn abrir(dispositivo: &Path, codec: crate::video::mp4::Codec, ancho: usize, alto: usize) -> Result<Chip, String> {
+        let _ = (ancho, alto);
+        let d = OpenOptions::new().read(true).write(true).custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC).open(dispositivo).map_err(|e| format!("{}: {e}", dispositivo.display()))?;
+        let fd = d.as_raw_fd();
+        let formato = match codec {
+            crate::video::mp4::Codec::H264 => H264,
+            crate::video::mp4::Codec::Hevc => HEVC,
+        };
+        let mut hojas_max = 17;
+        loop {
+            let mut f = Formato::nuevo(SALIDA_COMPRIMIDA, hojas_max);
+            f.poner(8, formato);
+            f.poner(20, POR_TROZO);
+            f.poner_hojas(1);
+            match f.fijar(fd, "decirle al chip qué formato viene") {
+                Ok(()) => break,
+                Err(e) if hojas_max == 17 && e.contains("os error 25") => hojas_max = 8,
+                Err(e) => return Err(e),
+            }
+        }
+        let cuantos = reservar(fd, SALIDA_COMPRIMIDA, 6, MEMORIA_DEL_KERNEL, "lo comprimido")?;
+        let entrada = ver(fd, SALIDA_COMPRIMIDA, cuantos, 1, "lo comprimido")?;
+        if entrada.is_empty() {
+            return Err("el chip de video no dio memoria para lo comprimido".into());
+        }
+        let libres = (0..entrada.len()).rev().collect();
+        Ok(Chip { d, hojas_max, entrada, libres, imagenes: None, final_pedido: false, final_avisado: false, ultima: Instant::now() })
+    }
+
+    /// Copia un trozo comprimido a la memoria número `indice` y se la entrega al chip.
+    fn encolar(&mut self, indice: usize, datos: &[u8], pts: i64, marca: u32) -> Result<(), String> {
+        let vista = &self.entrada[indice][0];
+        unsafe { std::ptr::copy_nonoverlapping(datos.as_ptr(), vista.dir, datos.len().min(vista.largo)) };
+        let hora = pts.saturating_add(HORA_CERO).max(0);
+        let mut h = [Hoja { usados: datos.len().min(vista.largo) as u32, largo: vista.largo as u32, ..Default::default() }];
+        let mut t = Trozo { indice: indice as u32, tipo: SALIDA_COMPRIMIDA, memoria: MEMORIA_DEL_KERNEL, hojas: h.as_mut_ptr() as u64, cuantas_hojas: 1, hora: [hora / 1_000_000, hora % 1_000_000], reservado2: marca, ..Default::default() };
+        pedir(self.d.as_raw_fd(), QBUF, &mut t, "entregar un trozo comprimido")
+    }
+
+    /// Los trozos comprimidos que el chip ya usó quedan libres.
+    fn recuperar(&mut self) {
+        loop {
+            let mut h = [Hoja::default(); 1];
+            let mut t = Trozo { tipo: SALIDA_COMPRIMIDA, memoria: MEMORIA_DEL_KERNEL, hojas: h.as_mut_ptr() as u64, cuantas_hojas: 1, ..Default::default() };
+            if unsafe { libc::ioctl(self.d.as_raw_fd(), DQBUF as _, &mut t) } != 0 {
+                break;
+            }
+            if (t.indice as usize) < self.entrada.len() && !self.libres.contains(&(t.indice as usize)) {
+                self.libres.push(t.indice as usize);
+            }
+        }
+    }
+
+    /// Con el comienzo del video ya entregado: pregunta las medidas, pide la memoria de las
+    /// imágenes y enciende esa cola.
+    fn armar_imagenes(&mut self) -> Result<(), String> {
+        let fd = self.d.as_raw_fd();
+        let mut tipo = SALIDA_COMPRIMIDA;
+        pedir(fd, STREAMON, &mut tipo, "encender la cola de lo comprimido")?;
+        let mut f = Formato::nuevo(IMAGENES, self.hojas_max);
+        let inicio = Instant::now();
+        loop {
+            match f.preguntar(fd, "preguntar las medidas del video") {
+                Ok(()) => break,
+                Err(e) if inicio.elapsed() > Duration::from_secs(3) => return Err(format!("el chip de video no reconoció el comienzo del video ({e})")),
+                Err(_) => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        let (ancho, alto) = (f.ancho(), f.alto());
+        let ((peso_brillo, paso), (peso_color, _)) = (f.hoja(0), f.hoja(1));
+        let paso = if paso == 0 { ancho } else { paso };
+        let mut c = [MINIMO_DE_IMAGENES, 0u32];
+        pedir(fd, G_CTRL, &mut c, "preguntar cuántas imágenes necesita el chip")?;
+        registrar(&format!("video: {ancho}×{alto}, filas de {paso} bytes; el chip necesita {} imágenes a mano", c[1]));
+        if ancho == 0 || alto == 0 || paso < ancho || peso_brillo < paso * alto || peso_color < paso * alto.div_ceil(2) {
+            return Err(format!("el chip de video dio medidas que no calzan ({ancho}×{alto}, filas de {paso}, hojas de {peso_brillo} y {peso_color})"));
+        }
+        let mut f2 = Formato::nuevo(IMAGENES, self.hojas_max);
+        f2.poner(8, NV12);
+        f2.poner_hojas(2);
+        f2.fijar(fd, "pedir las imágenes en NV12")?;
+        let cuantas = reservar(fd, IMAGENES, c[1].min(32) + 3, MEMORIA_COMPARTIDA, "las imágenes")?;
+        let ion = OpenOptions::new().read(true).open("/dev/ion").map_err(|e| format!("/dev/ion: {e}"))?;
+        let paginas = |n: usize| n.max(1).next_multiple_of(4096);
+        let mut salida = Vec::new();
+        for _ in 0..cuantas {
+            let pedir_hoja = |n: usize| super::pantalla::BufferIon::pedir(ion.as_raw_fd(), paginas(n)).map_err(|e| format!("pedir memoria para una imagen: {e}"));
+            salida.push([pedir_hoja(peso_brillo)?, pedir_hoja(peso_color)?]);
+        }
+        self.imagenes = Some(Imagenes { salida, ancho, alto, paso });
+        for i in 0..cuantas {
+            self.devolver(i)?;
+        }
+        let mut tipo = IMAGENES;
+        pedir(fd, STREAMON, &mut tipo, "encender la cola de las imágenes")
+    }
+
+    /// Le devuelve al chip la memoria de la imagen número `indice`, para que la use de nuevo.
+    fn devolver(&self, indice: u32) -> Result<(), String> {
+        let Some(hojas) = self.imagenes.as_ref().and_then(|i| i.salida.get(indice as usize)) else { return Err("el chip devolvió una imagen que no existe".into()) };
+        let mut h = [Hoja::default(); 2];
+        for (hoja, trozo) in h.iter_mut().zip(hojas) {
+            hoja.donde = trozo.fd as u32 as u64;
+            hoja.largo = trozo.len as u32;
+        }
+        let mut t = Trozo { indice, tipo: IMAGENES, memoria: MEMORIA_COMPARTIDA, hojas: h.as_mut_ptr() as u64, cuantas_hojas: 2, ..Default::default() };
+        pedir(self.d.as_raw_fd(), QBUF, &mut t, "entregar memoria para una imagen")
+    }
+}
+
+impl crate::video::Decodificador for Chip {
+    fn entregar(&mut self, datos: &[u8], pts: i64) -> Result<bool, String> {
+        if self.libres.is_empty() {
+            self.recuperar();
+        }
+        let Some(&indice) = self.libres.last() else { return Ok(false) };
+        if datos.len() > self.entrada[indice][0].largo {
+            // No cabe: se salta. Lo que dependa de ella saldrá mal hasta la próxima imagen clave.
+            registrar(&format!("video: una imagen comprimida de {} bytes no cabe y se salta", datos.len()));
+            return Ok(true);
+        }
+        self.libres.pop();
+        self.encolar(indice, datos, pts, 0)?;
+        if self.imagenes.is_none() {
+            // Era el comienzo del video: con él adentro, el chip ya puede decir sus medidas.
+            self.armar_imagenes()?;
+        }
+        Ok(true)
+    }
+
+    fn terminar(&mut self) -> Result<(), String> {
+        self.final_pedido = true;
+        Ok(())
+    }
+
+    fn recoger(&mut self, destino: &mut crate::video::Cuadro, espera: Duration) -> Result<crate::video::Recogida, String> {
+        use crate::video::Recogida;
+        if self.imagenes.is_none() {
+            // Sin el comienzo del video no hay nada que esperar. (Un video vacío termina aquí.)
+            return Ok(if self.final_pedido { Recogida::Fin } else { Recogida::Nada });
+        }
+        let fd = self.d.as_raw_fd();
+        let limite = Instant::now() + espera;
+        loop {
+            self.recuperar();
+            // El aviso de final: un trozo con la marca de «fin del video» del propio formato y la
+            // marca de «última» de este controlador (ver `decodificar`).
+            if self.final_pedido && !self.final_avisado {
+                if let Some(indice) = self.libres.pop() {
+                    const FIN_DEL_VIDEO: [u8; 5] = [0, 0, 0, 1, 11];
+                    self.encolar(indice, &FIN_DEL_VIDEO, 0, ULTIMA_IMAGEN)?;
+                    self.final_avisado = true;
+                    self.ultima = Instant::now();
+                }
+            }
+            let mut h = [Hoja::default(); 2];
+            let mut t = Trozo { tipo: IMAGENES, memoria: MEMORIA_COMPARTIDA, hojas: h.as_mut_ptr() as u64, cuantas_hojas: 2, ..Default::default() };
+            if unsafe { libc::ioctl(fd, DQBUF as _, &mut t) } == 0 {
+                self.ultima = Instant::now();
+                let mut estado = [ESTADO_DE_LA_IMAGEN, u32::MAX];
+                let estado = match pedir(fd, G_CTRL, &mut estado, "preguntar si la memoria trae imagen") {
+                    Ok(()) => estado[1] & 7,
+                    Err(_) if h[0].usados > 0 => 1,
+                    Err(_) => 0,
+                };
+                let con_imagen = matches!(estado, 1 | 2);
+                if con_imagen {
+                    let i = self.imagenes.as_ref().expect("armadas");
+                    let Some(hojas) = i.salida.get(t.indice as usize) else { return Err("el chip devolvió una imagen que no existe".into()) };
+                    destino.preparar(i.ancho, i.alto, i.paso);
+                    let (brillo, color) = (destino.brillo.len().min(hojas[0].len), destino.color.len().min(hojas[1].len));
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(hojas[0].mem, destino.brillo.as_mut_ptr(), brillo);
+                        std::ptr::copy_nonoverlapping(hojas[1].mem, destino.color.as_mut_ptr(), color);
+                    }
+                }
+                self.devolver(t.indice)?;
+                if con_imagen {
+                    let pts = t.hora[0].saturating_mul(1_000_000).saturating_add(t.hora[1]) - HORA_CERO;
+                    return Ok(Recogida::Imagen(Some(pts)));
+                }
+                // Avisado el final, una devolución «vacía» dice que ya no le queda ninguna.
+                if self.final_avisado && estado == 3 {
+                    return Ok(Recogida::Fin);
+                }
+                continue;
+            }
+            let e = io::Error::last_os_error();
+            if e.kind() != io::ErrorKind::WouldBlock {
+                return Err(format!("recoger una imagen del chip de video: {e}"));
+            }
+            // Todo entregado, avisado el final, y hace rato que no sale nada: se acabó.
+            if self.final_avisado && self.ultima.elapsed() > Duration::from_millis(700) {
+                return Ok(Recogida::Fin);
+            }
+            let falta = limite.saturating_duration_since(Instant::now());
+            if falta.is_zero() {
+                return Ok(Recogida::Nada);
+            }
+            // Se espera a que haya una imagen lista (o un trozo comprimido libre, si falta avisar el final).
+            let que = if self.final_pedido && !self.final_avisado { libc::POLLIN | libc::POLLOUT } else { libc::POLLIN };
+            let mut p = libc::pollfd { fd, events: que, revents: 0 };
+            unsafe { libc::poll(&mut p, 1, falta.as_millis().clamp(1, 100) as i32) };
+        }
+    }
+}
+
+impl Drop for Chip {
+    fn drop(&mut self) {
+        let fd = self.d.as_raw_fd();
+        let mut tipo = SALIDA_COMPRIMIDA;
+        let _ = pedir(fd, STREAMOFF, &mut tipo, "apagar");
+        let mut tipo = IMAGENES;
+        let _ = pedir(fd, STREAMOFF, &mut tipo, "apagar");
+    }
 }
 
 // Las estructuras tienen que medir lo mismo que las del kernel, o las órdenes no se entienden.

@@ -63,6 +63,16 @@ pub fn meta(id: AppId) -> AppMeta {
             &["Reproducir sonido", "Leer y escribir la música", "Traer música de la computadora"],
             false,
         ),
+        AppId::Video => m(
+            "0.1.0",
+            1.9,
+            "Óxido OS",
+            "Multimedia",
+            "Mira tus videos",
+            "Reproductor de video hecho en Rust: abre archivos MP4 (también .m4v y .mov) con video H.264 y sonido AAC. En la tablet las imágenes las decodifica el chip de video, sin gastar procesador. Tiene pausa, barra para saltar, diez segundos atrás o adelante y pantalla completa, y recuerda dónde quedó cada video. Trae un video de ejemplo.",
+            &["Reproducir sonido", "Leer los videos"],
+            false,
+        ),
         AppId::Pdf => m(
             crate::version_de_pdfcraft(),
             38.0,
@@ -142,7 +152,7 @@ fn known_path(data: &Path) -> PathBuf {
 
 /// Apps que llegaron con una actualización del sistema: en una tablet que ya estaba en uso
 /// aparecen instaladas, igual que en una recién estrenada.
-const ADDED_LATER: [AppId; 4] = [AppId::Music, AppId::Grid, AppId::Word, AppId::Deck];
+const ADDED_LATER: [AppId; 5] = [AppId::Music, AppId::Grid, AppId::Word, AppId::Deck, AppId::Video];
 
 pub fn load_installed(data: &Path) -> Vec<AppId> {
     let Ok(text) = std::fs::read_to_string(list_path(data)) else { return default_installed() };

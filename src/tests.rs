@@ -596,6 +596,7 @@ include!("tests_artcraft.rs");
 
 // Pruebas de la app Música.
 include!("tests_music.rs");
+include!("tests_videoapp.rs");
 include!("tests_bloqueo.rs");
 
 

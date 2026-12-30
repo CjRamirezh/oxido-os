@@ -208,6 +208,25 @@ fn genera_las_capturas() {
         Escena::con(app).guardar(c, nombre);
     }
 
+    // Videos: la lista, y el video de ejemplo detenido en un momento fijo. Para lo segundo hace
+    // falta con qué decodificar (en el PC, el programa ffmpeg): sin eso, esa captura no se rehace.
+    let mut e = Escena::con(AppId::Video);
+    e.guardar(c, "videos");
+    let ejemplo = e.os.video.dir.join("Óxido OS - Video de ejemplo.mp4");
+    if crate::video::hay_decodificador() && e.os.video_abrir(&ejemplo, e.reloj).is_ok() {
+        let _ = e.os.video_pedir("pausa", None, e.reloj);
+        let _ = e.os.video_pedir("saltar", Some(3.4), e.reloj);
+        let partida = std::time::Instant::now();
+        while !e.os.video.abierto.as_ref().is_some_and(|a| a.a_la_vista().is_some_and(|c| (c.pts - 3_400_000).abs() < 20_000)) {
+            assert!(partida.elapsed() < std::time::Duration::from_secs(30), "el video de ejemplo no llegó a mostrarse");
+            e.fotograma(Vec::new());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        e.guardar(c, "video");
+    } else {
+        println!("(sin con qué decodificar video: la captura «video» no se rehace)");
+    }
+
     // Ajustes, en «Acerca de la tablet»: lo que dice el perfil del equipo.
     let mut e = Escena::con(AppId::Settings);
     e.os.settings.page = 5;

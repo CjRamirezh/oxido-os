@@ -27,6 +27,7 @@ pub mod movimiento;
 mod music;
 mod pin;
 mod tunes;
+pub mod video;
 pub mod wifi;
 // PDFCraft es un proyecto aparte: solo entra en la compilación «con PDFCraft»
 // (con-pdfcraft/Cargo.toml). Sin él, el sistema es el mismo con una app menos.
@@ -46,6 +47,7 @@ mod wordapp;
 mod deckapp;
 mod shell;
 mod store;
+mod videoapp;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -64,6 +66,8 @@ mod tests_puerto;
 mod tests_archivos_usb;
 #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
 mod tests_sonido;
+#[cfg(test)]
+mod tests_video;
 // Capturas de las apps de ArtCraft, para mirarlas sin la tablet (no corre sola).
 #[cfg(all(test, feature = "gridcraft", feature = "wordcraft", feature = "deckcraft", any(target_os = "linux", target_os = "android")))]
 mod tests_capturas_artcraft;
@@ -149,7 +153,9 @@ pub fn app_que_abre(ruta: &str) -> Option<AppId> {
     if deckapp::TIPOS.contains(&ext) {
         return Some(AppId::Deck);
     }
-    let _ = ext;
+    if videoapp::TIPOS.contains(&ext) {
+        return Some(AppId::Video);
+    }
     None
 }
 
@@ -200,6 +206,7 @@ pub enum AppId {
     Word,
     Deck,
     Music,
+    Video,
     Store,
 }
 
@@ -223,6 +230,7 @@ impl AppId {
         #[cfg(feature = "deckcraft")]
         AppId::Deck,
         AppId::Music,
+        AppId::Video,
         AppId::Store,
     ];
 
@@ -242,6 +250,7 @@ impl AppId {
             AppId::Word => "wordcraft",
             AppId::Deck => "deckcraft",
             AppId::Music => "musica",
+            AppId::Video => "videos",
             AppId::Store => "apps",
         }
     }
@@ -261,6 +270,7 @@ impl AppId {
             AppId::Word => "WordCraft",
             AppId::Deck => "DeckCraft",
             AppId::Music => "Música",
+            AppId::Video => "Videos",
             AppId::Store => "Gestor de apps",
         }
     }
@@ -280,6 +290,7 @@ impl AppId {
             AppId::Word => (Color32::from_rgb(60, 130, 235), Color32::from_rgb(24, 70, 170)),
             AppId::Deck => (Color32::from_rgb(240, 130, 50), Color32::from_rgb(190, 70, 20)),
             AppId::Music => (Color32::from_rgb(255, 110, 140), Color32::from_rgb(120, 50, 200)),
+            AppId::Video => (Color32::from_rgb(235, 70, 80), Color32::from_rgb(110, 24, 60)),
             AppId::Store => (Color32::from_rgb(70, 200, 220), Color32::from_rgb(30, 120, 190)),
         }
     }
@@ -306,6 +317,7 @@ impl AppId {
             "wordcraft" | "documentos" | "word" => AppId::Word,
             "deckcraft" | "presentaciones" | "diapositivas" | "deck" => AppId::Deck,
             "musica" | "música" | "reproductor" | "music" => AppId::Music,
+            "videos" | "video" | "peliculas" | "movies" => AppId::Video,
             "apps" | "gestor" | "gestordeapps" | "tienda" | "store" => AppId::Store,
             _ => return None,
         })
@@ -421,6 +433,7 @@ pub struct OsApp {
     #[cfg(feature = "deckcraft")]
     pub deck: deckapp::DeckState,
     pub music: music::MusicState,
+    pub video: videoapp::VideoState,
     pub store: store::StoreState,
     pub installed: Vec<AppId>,
     pub data_dir: std::path::PathBuf,
@@ -433,7 +446,7 @@ pub struct OsApp {
     pub pedidos: Vec<String>,
     /// El puerto de diagnóstico por USB: su permiso y lo que está pasando con él.
     pub puerto: plataforma::PuertoUsb,
-    /// Los archivos por USB: Documentos y Música, en el administrador de archivos de un computador.
+    /// Los archivos por USB: Documentos, Música y Videos, en el administrador de archivos de un computador.
     pub archivos_usb: plataforma::PuertoUsb,
     /// El Bluetooth, cuando lo maneja Óxido OS.
     pub bluetooth: bluetooth::Bluetooth,
@@ -489,6 +502,7 @@ impl OsApp {
         }
         os.fs.montar("/home/usuario/Documentos", documentos);
         os.fs.montar("/home/usuario/Música", musica);
+        os.fs.montar("/home/usuario/Videos", os.carpeta_videos());
         os
     }
 
@@ -505,6 +519,7 @@ impl OsApp {
             #[cfg(feature = "deckcraft")]
             deck: deckapp::DeckState::new(data.join("Documentos"), data.join("Tipografías")),
             music: music::MusicState::new(data.join("Música")),
+            video: videoapp::VideoState::new(data.join("Videos")),
             store: store::StoreState::new(),
             installed: store::load_installed(&data),
             bloqueo: bloqueo::Bloqueo::leer(&data),
@@ -598,6 +613,9 @@ impl OsApp {
         if id == AppId::Music {
             self.music.stop();
         }
+        if id == AppId::Video {
+            self.video.cerrar(&mut self.music);
+        }
         self.open.retain(|a| *a != id);
         if self.current == Some(id) {
             self.current = None;
@@ -632,6 +650,7 @@ impl OsApp {
         #[cfg(feature = "deckcraft")]
         self.deck.volver_a_mirar();
         self.music.volver_a_mirar();
+        self.video.volver_a_mirar();
     }
 
     /// La carpeta donde la app Música guarda las canciones.
@@ -668,6 +687,12 @@ impl OsApp {
             return;
         }
         let sonaba = self.music.playing;
+        // Lo mismo vale para un video: si se van los audífonos, queda en pausa en vez de seguir
+        // sonando por los parlantes.
+        let sonaba_un_video = self.video.sonando();
+        if destino == Destino::Parlante && sonaba_un_video {
+            self.video.pausar(&self.music);
+        }
         self.music.usar_salida(destino, t);
         let volumen = format!("volumen {:.0} %", self.music.volume * 100.0);
         let fuera = if antes == Destino::Bluetooth { "Bluetooth desconectado" } else { "Audífonos fuera" };
@@ -679,6 +704,7 @@ impl OsApp {
                     format!("El sonido sale por «{nombre}» · {volumen}")
                 }
                 Destino::Parlante if sonaba => format!("{fuera}: la música quedó en pausa"),
+                Destino::Parlante if sonaba_un_video => format!("{fuera}: el video quedó en pausa"),
                 Destino::Parlante => fuera.to_string(),
             },
             t,
@@ -703,6 +729,7 @@ impl OsApp {
             AppId::Pdf => 240,
             AppId::Grid | AppId::Word | AppId::Deck => 160,
             AppId::Music => 110,
+            AppId::Video => 140,
             _ => 60,
         };
         820 + self.open.iter().map(per).sum::<u32>()
@@ -777,6 +804,8 @@ impl OsApp {
 
     /// Muestra la pantalla de bloqueo.
     pub fn bloquear(&mut self) {
+        // Un video que corría queda en pausa: nadie lo está mirando.
+        self.video.pausar(&self.music);
         self.phase = Phase::Lock;
         self.teclado_pin = None;
         self.lock_drag = 0.0;
@@ -785,6 +814,11 @@ impl OsApp {
     /// Está bloqueada y hace falta el PIN para entrar.
     pub fn pide_pin(&self) -> bool {
         self.phase != Phase::Desktop && self.bloqueo.hay_pin()
+    }
+
+    /// ¿Está a la vista el escritorio (o una app), y no la pantalla de bloqueo ni el arranque?
+    pub fn en_el_escritorio(&self) -> bool {
+        self.phase == Phase::Desktop
     }
 
     /// Entra al escritorio sin pasar por la pantalla de bloqueo (una orden desde fuera, una
@@ -1011,6 +1045,13 @@ fn draw_symbol(p: &egui::Painter, rect: Rect, id: AppId) {
             p.line_segment([b + vec2(s * 0.075, 0.0), tb], st);
             p.add(Shape::convex_polygon(vec![ta - vec2(0.0, s * 0.03), tb - vec2(0.0, s * 0.03), tb + vec2(0.0, s * 0.07), ta + vec2(0.0, s * 0.07)], w, Stroke::NONE));
         }
+        AppId::Video => {
+            // Una pantalla con el triángulo de «reproducir».
+            let pantalla = Rect::from_center_size(c, vec2(s * 0.62, s * 0.44));
+            p.rect_stroke(pantalla, s * 0.07, st, StrokeKind::Middle);
+            let t = s * 0.13;
+            p.add(Shape::convex_polygon(vec![c + vec2(-t * 0.7, -t), c + vec2(t, 0.0), c + vec2(-t * 0.7, t)], w, Stroke::NONE));
+        }
         AppId::Store => {
             let k = s * 0.17;
             for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0)] {
@@ -1159,6 +1200,8 @@ impl OsApp {
         if self.music.tick(now) {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
+        // Un video corre solo mientras su app está a la vista.
+        self.video_al_dia(self.phase == Phase::Desktop && self.current == Some(AppId::Video));
         // Instalaciones del gestor de apps que terminaron.
         for id in self.tick_installs(now) {
             self.notify(&ctx, format!("{} instalada", id.name()));
@@ -1248,7 +1291,7 @@ impl OsApp {
         let (titulo, explicacion) = if documentos {
             (
                 "¿Mostrarle tus archivos a este computador?",
-                "Un computador conectado por el cable USB pide ver los archivos de la tablet. Podrá ver, copiar, cambiar y borrar lo que hay en Documentos y en Música, y nada más, hasta que se desconecte.",
+                "Un computador conectado por el cable USB pide ver los archivos de la tablet. Podrá ver, copiar, cambiar y borrar lo que hay en Documentos, en Música y en Videos, y nada más, hasta que se desconecte.",
             )
         } else {
             (
@@ -1660,6 +1703,7 @@ impl OsApp {
                 AppId::Word => self.app_word(ui, content, pal),
                 AppId::Deck => self.app_deck(ui, content, pal),
                 AppId::Music => self.app_music(ui, content, pal),
+                AppId::Video => self.app_video(ui, content, pal),
                 AppId::Store => self.app_store(ui, content, pal),
             }
         });
@@ -1887,6 +1931,7 @@ impl OsApp {
         } else if (self.current == Some(AppId::Grid) && self.grid_back())
             || (self.current == Some(AppId::Word) && self.word_back())
             || (self.current == Some(AppId::Deck) && self.deck_back())
+            || (self.current == Some(AppId::Video) && self.video_back())
         {
             // Lo mismo en las otras apps de ArtCraft.
         } else {

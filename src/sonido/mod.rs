@@ -223,11 +223,44 @@ enum Orden {
 struct Estado {
     /// Milésimas de segundo de la canción que ya salieron.
     posicion_ms: AtomicU64,
+    /// Lo mismo, con la hora en que se midió, mientras el sonido corre (ver `Estado::anotar`).
+    /// Cero = no está corriendo.
+    medida: AtomicU64,
     /// No hay nada sonando ni por sonar.
     vacia: AtomicBool,
     /// El audífono Bluetooth se fue o dejó de recibir: la canción espera donde iba.
     perdida: AtomicBool,
     falla: Mutex<Option<String>>,
+}
+
+/// Las milésimas de segundo que lleva andando el programa (un reloj que nunca retrocede).
+fn hora_ms() -> u64 {
+    static PARTIDA: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    PARTIDA.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+}
+
+impl Estado {
+    /// Anota por dónde va el sonido y a qué hora se midió, las dos cosas en un solo número (32
+    /// bits cada una, más uno que dice «corre»): así quien lo lee nunca ve una posición nueva
+    /// con la hora de la anterior.
+    fn anotar(&self, posicion_ms: u64, corre: bool) {
+        self.posicion_ms.store(posicion_ms, Ordering::Relaxed);
+        let medida = if corre { (1 << 63) | ((posicion_ms & 0x7FFF_FFFF) << 32) | (hora_ms() & 0xFFFF_FFFF) } else { 0 };
+        self.medida.store(medida, Ordering::Relaxed);
+    }
+
+    /// Por dónde va el sonido ahora mismo, en segundos. La salida recibe el sonido de a tramos,
+    /// y la posición se mide al entregar cada uno; entre una medida y la siguiente, el sonido
+    /// siguió corriendo, y se cuenta con el reloj. (Con tope: si la salida se atascó, no corre.)
+    fn posicion_fina(&self) -> f64 {
+        let medida = self.medida.load(Ordering::Relaxed);
+        if medida == 0 {
+            return self.posicion_ms.load(Ordering::Relaxed) as f64 / 1000.0;
+        }
+        let (posicion, hora) = ((medida >> 32) & 0x7FFF_FFFF, medida & 0xFFFF_FFFF);
+        let pasaron = (hora_ms() & 0xFFFF_FFFF).wrapping_sub(hora) & 0xFFFF_FFFF;
+        (posicion + pasaron.min(150)) as f64 / 1000.0
+    }
 }
 
 /// El hilo de sonido, visto desde la app que pone la música.
@@ -272,7 +305,7 @@ impl Motor {
     pub fn sonar(&self, fuente: Fuente, volumen: f32) {
         self.estado.perdida.store(false, Ordering::Relaxed);
         self.estado.vacia.store(false, Ordering::Relaxed);
-        self.estado.posicion_ms.store(0, Ordering::Relaxed);
+        self.estado.anotar(0, false);
         let _ = self.ordenes.send(Orden::Sonar(Box::new(fuente), volumen));
     }
     pub fn pausar(&self) {
@@ -283,7 +316,7 @@ impl Motor {
         let _ = self.ordenes.send(Orden::Seguir);
     }
     pub fn saltar(&self, segundos: f64) {
-        self.estado.posicion_ms.store((segundos.max(0.0) * 1000.0) as u64, Ordering::Relaxed);
+        self.estado.anotar((segundos.max(0.0) * 1000.0) as u64, false);
         let _ = self.ordenes.send(Orden::Saltar(segundos));
     }
     pub fn volumen(&self, volumen: f32) {
@@ -309,6 +342,11 @@ impl Motor {
     /// Segundos de la canción que ya sonaron.
     pub fn posicion(&self) -> f64 {
         self.estado.posicion_ms.load(Ordering::Relaxed) as f64 / 1000.0
+    }
+    /// Lo mismo, contando lo que corrió desde la última medida: para quien necesita seguir al
+    /// sonido de cerca (la imagen de un video).
+    pub fn posicion_fina(&self) -> f64 {
+        self.estado.posicion_fina()
     }
     /// Lo último que salió mal, si algo salió mal. Preguntarlo lo borra.
     pub fn falla(&self) -> Option<String> {
@@ -408,6 +446,7 @@ fn tocar(cola: Receiver<Orden>, estado: Arc<Estado>, config: Option<Sonido>) {
     };
     let perder = |estado: &Estado, texto: String| {
         registrar(&format!("sonido: {texto}"));
+        estado.anotar(estado.posicion_ms.load(Ordering::Relaxed), false);
         estado.perdida.store(true, Ordering::Relaxed);
     };
     loop {
@@ -438,6 +477,7 @@ fn tocar(cola: Receiver<Orden>, estado: Arc<Estado>, config: Option<Sonido>) {
                 if let Some(p) = pcm.as_mut() {
                     p.botar();
                 }
+                estado.anotar(estado.posicion_ms.load(Ordering::Relaxed), false);
                 continue;
             }
             Some(Orden::Seguir) => {
@@ -448,7 +488,7 @@ fn tocar(cola: Receiver<Orden>, estado: Arc<Estado>, config: Option<Sonido>) {
                 if let Some(f) = fuente.as_mut() {
                     let quedo = f.saltar(segundos).unwrap_or(segundos);
                     (base_ms, cuadros) = ((quedo * 1000.0) as u64, 0);
-                    estado.posicion_ms.store(base_ms, Ordering::Relaxed);
+                    estado.anotar(base_ms, false);
                     if let Some(p) = pcm.as_mut() {
                         p.botar();
                     }
@@ -532,7 +572,7 @@ fn tocar(cola: Receiver<Orden>, estado: Arc<Estado>, config: Option<Sonido>) {
                 // Lo que ya sonó: lo entregado menos lo que la salida todavía tiene en cola.
                 let entregado_ms = cuadros * 1000 / f.frecuencia.max(1) as u64;
                 let en_cola_ms = p.atraso() * 1000 / p.frecuencia().max(1) as u64;
-                estado.posicion_ms.store(base_ms + entregado_ms.saturating_sub(en_cola_ms), Ordering::Relaxed);
+                estado.anotar(base_ms + entregado_ms.saturating_sub(en_cola_ms), true);
             }
             Ok(false) => {
                 // Se acabó la canción: se deja sonar lo que queda en cola y se suelta la salida.
@@ -540,6 +580,7 @@ fn tocar(cola: Receiver<Orden>, estado: Arc<Estado>, config: Option<Sonido>) {
                     p.vaciar();
                 }
                 fuente = None;
+                estado.anotar(estado.posicion_ms.load(Ordering::Relaxed), false);
                 estado.vacia.store(true, Ordering::Relaxed);
             }
             Err(e) => {

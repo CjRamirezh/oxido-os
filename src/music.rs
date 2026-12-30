@@ -63,6 +63,8 @@ pub struct MusicState {
     /// Sin salida de sonido (pruebas, o si la tablet no tiene una): el tiempo avanza en silencio.
     pub audio_off: bool,
     out: Option<salida::Salida>,
+    /// La salida de sonido la está usando el reproductor de video (ver `prestar`).
+    prestada: bool,
     silent_pos: f64,
     silent_since: Option<f64>,
     pub message: Option<String>,
@@ -191,6 +193,7 @@ impl MusicState {
             repeat: Repeat::All,
             audio_off: std::env::var_os("OXIDO_SIN_SONIDO").is_some(),
             out: None,
+            prestada: false,
             silent_pos: 0.0,
             silent_since: None,
             message: None,
@@ -306,6 +309,8 @@ impl MusicState {
         self.silent_pos = 0.0;
         self.silent_since = Some(now);
         self.playing = true;
+        // Si el reproductor de video tenía la salida, la pierde: suena la canción.
+        self.prestada = false;
         if self.open_output() {
             let salida = self.out.as_ref().expect("salida abierta");
             match salida.sonar(&t.path, self.ganancia()) {
@@ -490,6 +495,66 @@ impl MusicState {
         if !self.volumen_aparte {
             self.volume = self.volumenes[self.destino as usize];
         }
+    }
+
+    /// Le presta la salida de sonido al reproductor de video, para el sonido de `ruta` (un video:
+    /// Symphonia saca de ahí la pista de sonido). La salida es una sola para todo el sistema, así
+    /// que la música se detiene. `Ok(false)` = no hay salida de sonido: el video corre callado.
+    pub fn prestar(&mut self, ruta: &Path) -> Result<bool, String> {
+        self.stop();
+        self.prestada = false;
+        if !self.open_output() {
+            return Ok(false);
+        }
+        self.out.as_ref().expect("salida abierta").sonar(ruta, self.ganancia())?;
+        self.prestada = true;
+        Ok(true)
+    }
+
+    /// ¿Sigue la salida de sonido en manos del reproductor de video? (Deja de estarlo si la
+    /// persona pone una canción.)
+    pub fn prestada(&self) -> bool {
+        self.prestada
+    }
+
+    fn de_prestado(&self) -> Option<&salida::Salida> {
+        self.out.as_ref().filter(|_| self.prestada)
+    }
+
+    /// El reproductor de video ya no usa la salida de sonido.
+    pub fn recuperar(&mut self) {
+        if let Some(s) = self.de_prestado() {
+            s.limpiar();
+        }
+        self.prestada = false;
+    }
+
+    pub fn prestada_pausar(&self) {
+        if let Some(s) = self.de_prestado() {
+            s.pausar();
+        }
+    }
+
+    pub fn prestada_seguir(&self) {
+        if let Some(s) = self.de_prestado() {
+            s.seguir();
+        }
+    }
+
+    pub fn prestada_saltar(&self, segundos: f64) {
+        if let Some(s) = self.de_prestado() {
+            s.saltar(segundos);
+        }
+    }
+
+    /// Por dónde va el sonido prestado, en segundos; `None` si ya terminó (o no hay).
+    pub fn prestada_posicion(&self) -> Option<f64> {
+        self.de_prestado().filter(|s| !s.vacia()).map(|s| s.posicion_fina())
+    }
+
+    /// El audífono Bluetooth por el que salía el sonido prestado se fue. Preguntarlo lo borra.
+    pub fn prestada_perdida(&self) -> bool {
+        self.de_prestado().is_some_and(|s| s.perdida())
     }
 
     /// Avanza solo: al terminar una canción pasa a la siguiente (según repetir/aleatorio).
@@ -863,6 +928,9 @@ mod salida {
         pub fn posicion(&self) -> f64 {
             self.cola.get_pos().as_secs_f64()
         }
+        pub fn posicion_fina(&self) -> f64 {
+            self.posicion()
+        }
         pub fn saltar(&self, segundos: f64) -> bool {
             self.cola.try_seek(Duration::from_secs_f64(segundos)).is_ok()
         }
@@ -926,6 +994,9 @@ mod salida {
         pub fn posicion(&self) -> f64 {
             self.motor.posicion()
         }
+        pub fn posicion_fina(&self) -> f64 {
+            self.motor.posicion_fina()
+        }
         pub fn saltar(&self, segundos: f64) -> bool {
             self.motor.saltar(segundos);
             true
@@ -962,6 +1033,9 @@ mod salida {
             false
         }
         pub fn posicion(&self) -> f64 {
+            0.0
+        }
+        pub fn posicion_fina(&self) -> f64 {
             0.0
         }
         pub fn saltar(&self, _segundos: f64) -> bool {

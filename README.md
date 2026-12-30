@@ -14,8 +14,8 @@ corre de cinco maneras:
 | Tablet, como su sistema | Lo que el kernel arranca al encender; Android ya no está | `scripts/sistema.sh` |
 
 Las apps (Ajustes, Notas, Terminal, Dibujo, Calculadora, Archivos, Monitor, Guía tablet,
-Música, Gestor de apps y, si está su código, las de ArtCraft: PDFCraft, GridCraft, WordCraft y
-DeckCraft) son las mismas en los cinco casos.
+Música, Videos, Gestor de apps y, si está su código, las de ArtCraft: PDFCraft, GridCraft,
+WordCraft y DeckCraft) son las mismas en los cinco casos.
 
 Sin Android el sistema hace él mismo lo que normalmente hace Android: pone los píxeles, lee el
 táctil, **saca el sonido** (le entrega su firmware a los chips de audio y le habla directo a
@@ -25,7 +25,7 @@ con la red y pide su dirección).
 
 Sin Android, además, la tablet se conecta a un computador por el cable USB de dos maneras, las
 dos hechas aquí y las dos cerradas mientras la persona no las abra: aparece en el administrador
-de archivos para **copiarle documentos y música**, y ofrece un **puerto de diagnóstico** para
+de archivos para **copiarle documentos, música y videos**, y ofrece un **puerto de diagnóstico** para
 verla y manejarla con `adb`.
 
 | | |
@@ -113,8 +113,7 @@ Comprobado en la tablet real (SM-T510; el 25-12-2026 con LineageOS 21 de 32 bits
   no es correcta». Vuelve sola a la red guardada al encender el equipo y al apagar y encender el
   Wi-Fi, y sigue conectada con la pantalla dormida. Ver «El Wi-Fi».
 - **El decodificador de video por hardware** (28-12-2026): decodifica H.264 de 720p y 1080p, todos
-  los cuadros; en 720p, lo que entrega coincide con lo que decodifica un PC. Ver «El video por
-  hardware».
+  los cuadros; en 720p, lo que entrega coincide con lo que decodifica un PC. Ver «El video».
 - **Lo que se ve de la tablet desde la red** (28-12-2026), revisado con `nmap` desde otro equipo de
   la misma red: sin cortafuegos, los 65 535 puertos TCP cerrados y sin respuesta al eco; con el
   cortafuegos, ninguna respuesta a nada (300 puertos probados), mientras la tablet sigue pudiendo
@@ -148,6 +147,12 @@ No comprobado:
   punto de acceso, renovar la dirección (en el emulador sí), sesiones largas, alcance y consumo.
   Lo que se ve desde la red se revisó por TCP y con eco, no por UDP. Y ningún programa de Óxido OS
   usa la red todavía.
+- **El reproductor de video en la tablet** (escrito el 30-12-2026, sin la tablet a mano): la app
+  Videos, la lectura de los archivos MP4, la cola de imágenes, el reloj y el dibujo están probados
+  en el PC, de punta a punta, con `ffmpeg` haciendo de decodificador. Lo que falta es justo lo que
+  solo existe en la tablet: que el chip de video entregue las imágenes de a una y con su momento
+  (hasta ahora se le pasaba un archivo entero), que el sonido y la imagen vayan juntos, a cuántos
+  cuadros por segundo alcanza a mostrarse, y verlo y oírlo una persona. Ver «El video».
 - **Los audífonos** (escrito el 28-12-2026): nadie los ha enchufado todavía a la tablet con
   Óxido OS. Probado solo en el PC: la detección, con los avisos que manda ese controlador; y el
   cambio de salida a mitad de una canción, contra una tarjeta de sonido real, pero de PC.
@@ -397,7 +402,7 @@ inicio de la imagen de recuperación ya los llevaba; `scripts/sistema.sh` ahora 
 emulador (`RAIZ=disco scripts/emulador.sh prueba`) arranca en esas mismas condiciones para que
 no vuelva a pasar inadvertido.
 
-**Los datos** (los ajustes y las carpetas Documentos y Música) van en otra partición, la que
+**Los datos** (los ajustes y las carpetas Documentos, Música y Videos) van en otra partición, la que
 nombra el perfil. Conviene la grande del equipo, que viene con el formato y los datos de
 Android; se deja lista una vez, también desde TWRP:
 
@@ -533,12 +538,13 @@ adb connect 127.0.0.1:5557 && SERIE=127.0.0.1:5557 scripts/usb.sh estado
 ## Los archivos por USB: la tablet en el administrador de archivos
 
 Con el cable puesto, la tablet aparece en el administrador de archivos del computador, como
-aparece un teléfono, y se le copian y sacan documentos y música arrastrando o con copiar y
+aparece un teléfono, y se le copian y sacan documentos, música y videos arrastrando o con copiar y
 pegar. No hace falta ningún programa en el computador ni saber de `adb`.
 
-**Qué ve el computador:** dos carpetas de la tablet, Documentos y Música, y nada más. Ni el
-sistema, ni sus ajustes. Son las mismas que muestra la app Archivos (Tablet › home › usuario) y
-las que usan PDFCraft y Música: lo que llega por el cable aparece ahí, con un aviso en pantalla
+**Qué ve el computador:** tres carpetas de la tablet, Documentos, Música y Videos, y nada más.
+Ni el sistema, ni sus ajustes. (La de Videos se agregó el 30-12-2026 y todavía no se ha visto
+desde un computador: las otras dos, sí.) Son las mismas que muestra la app Archivos (Tablet ›
+home › usuario) y las que usan PDFCraft, Música y Videos: lo que llega por el cable aparece ahí, con un aviso en pantalla
 («Llegó «contrato.pdf» a Documentos»), y lo que se guarda ahí se puede sacar. Una canción
 copiada a Música aparece en la app Música, también si va dentro de una carpeta: un disco completo
 queda junto y en su orden.
@@ -819,27 +825,73 @@ scripts/emulador.sh correr` deja lo mismo andando para probar a mano (red «oxid
 la red (ni siquiera para poner la hora). Tampoco hay WPA3, redes ocultas ni IPv6, y la dirección física es una por equipo, no una
 por red.
 
-## El video por hardware (la base)
+## El video
 
-El procesador de la tablet trae un chip que decodifica video sin gastar procesador. Óxido OS ya
-sabe usarlo sin Android, aunque todavía no hay un reproductor: lo que existe es la prueba,
-`adb shell video <archivo> [n]`, que decodifica un archivo H.264 crudo de la carpeta de datos y
-anota cuántas imágenes salieron y a qué ritmo (con `n`, guarda esa imagen como `video.png`).
+La app **Videos** muestra los videos de la carpeta Videos (la que se ve por USB, junto a
+Documentos y Música) y los reproduce: pausa, una barra para ir a cualquier momento, diez segundos
+atrás o adelante, pantalla completa, y al volver a abrir un video sigue donde quedó (también
+después de apagar la tablet). Abre archivos
+MP4 (también `.m4v` y `.mov`) con video H.264 y sonido AAC, que es como graban los teléfonos y
+como viene casi todo lo que se baja. Un video grabado con el teléfono de costado o parado se
+muestra derecho. Archivos también los abre ahí («Abrir en Videos»).
 
-Medido en la SM-T510, con videos de prueba de 120 cuadros (con cuadros intermedios):
+| | |
+|---|---|
+| ![La lista de videos](shots/videos.png) | ![Un video con sus controles](shots/video.png) |
 
-| Video | Cuadros que salen | Ritmo |
-|---|---|---|
-| 1280×720 | 120 de 120 | 227 por segundo |
-| 1920×1080 | 120 de 120 | 133 por segundo |
+**Cómo está hecho.** Son cuatro piezas, cada una reemplazable (`src/video/`):
 
-Para saber si lo que sale está bien, el video de 720p se decodificó también en un PC por software
-y se compararon cuadros sueltos (el primero, varios del medio y los dos últimos): coinciden, salvo
-el redondeo al pasar a colores (48 dB). Del de 1080p solo se contaron los cuadros.
+1. **Leer el archivo** (`mp4.rs`, hecho aquí). Un MP4 guarda las imágenes comprimidas en cualquier
+   orden y trae aparte unas tablas que dicen dónde está cada una, cuándo se muestra y desde cuáles
+   se puede empezar a mirar. Como los archivos vienen de fuera, nada de lo que dicen se cree sin
+   revisarlo: una prueba le cambia bytes al azar miles de veces y el lector nunca se cae.
+2. **Decodificar**. En la tablet lo hace el chip de video, sin gastar procesador (más abajo). En el
+   simulador del PC lo hace el programa `ffmpeg`, si está instalado: sirve para probar todo lo
+   demás sin la tablet. Un equipo sin ninguna de las dos cosas guarda los videos y dice que no
+   puede reproducirlos.
+3. **Tenerlas listas**. Un hilo aparte lee y decodifica por adelantado, pocas imágenes (cuatro:
+   cada una pesa 1,4 MB en 720p), y quien dibuja saca la que toca según el reloj. Si una llega
+   tarde, se salta.
+4. **El reloj lo lleva el sonido.** El sonido de un video lo toca el mismo motor de la app Música,
+   que ya entendía estos archivos; la imagen lo sigue. Es así y no al revés porque un cuadro que
+   se salta no se nota, y un corte en el sonido se oye siempre. Por eso mismo, la salida de sonido
+   es una sola: poner un video detiene la música, y poner una canción deja el video en pausa.
 
-**Cómo se averiguó.** El kernel lo ofrece como un dispositivo de video corriente de Linux
-(`s5p-mfc-dec0`, V4L2), y en principio bastaría con las órdenes de siempre. No bastó, por cuatro
-cosas de este kernel que salieron leyendo su controlador y probando:
+**Las imágenes no se convierten antes de dibujarlas.** El decodificador las entrega como viaja el
+video: una hoja con el brillo de cada punto y otra, de la mitad del tamaño, con el color (NV12).
+El dibujante de Óxido OS (`src/raster.rs`) las pinta directo desde ahí: en una sola pasada pasa a
+rojo, verde y azul, cambia el tamaño (mezclando los puntos vecinos, para que un video agrandado no
+se vea a cuadritos) y lo gira si hace falta. Lo que queda debajo del video no se pinta.
+
+**Otras cosas que hace:** con un video corriendo la pantalla no se apaga sola; si se apaga con el
+botón, si se sale de la app o si se sacan los audífonos, el video queda en pausa; los botones del
+cable de los audífonos y los de un parlante Bluetooth pausan y saltan diez segundos.
+
+**Qué está comprobado.** En el PC, con 22 pruebas que corren solas: el lector de MP4 contra un video
+hecho con `ffmpeg` (con imágenes fuera de orden y sonido), el reproductor entregando cada imagen a
+su hora, saltar, el final, la app entera manejada a toques y el sistema pintado como en la tablet
+(con el dibujante propio), con `ffmpeg` decodificando de verdad. **En la tablet todavía no se ha
+probado nada del reproductor**: el día en que se escribió no estaba conectada. Para probarlo desde
+el PC cuando lo esté: `adb shell reproducir Videos/<archivo>` lo abre, `adb shell reproducir` dice
+cómo va (por dónde, qué imagen está a la vista, cuántas se saltaron), `adb shell video
+Videos/<archivo>` lo decodifica entero sin mostrarlo y anota el ritmo, y `adb shell medir video`
+dice cuánto tarda el procesador en pintar una imagen a pantalla completa. El video de ejemplo que
+trae la app sirve para lo que ninguna orden puede medir: un punto recorre una línea y llega a su
+marca justo cuando suena un clic, una vez por segundo.
+
+**Lo que falta.** Además de probarlo en la tablet: otros formatos de archivo (MKV, y los MP4
+«en pedazos» que usan las transmisiones); HEVC, que el lector ya entrega pero no se ha probado
+con el chip; subtítulos; elegir entre varias pistas de sonido; y miniaturas en la lista. Y el
+paso grande de rendimiento: hoy la imagen la pone el procesador; el equipo tiene
+chips para cambiarle el tamaño y girarla (`scaler`) y la pantalla sabe mostrar una capa de video
+por debajo de la interfaz, sin copiar nada.
+
+### El chip de video
+
+El procesador de la tablet trae un chip que decodifica video sin gastar procesador. Óxido OS lo
+usa sin Android (`src/directo/video.rs`). El kernel lo ofrece como un dispositivo de video
+corriente de Linux (`s5p-mfc-dec0`, V4L2), y en principio bastaría con las órdenes de siempre. No
+bastó, por cuatro cosas de este kernel que salieron leyendo su controlador y probando:
 
 - **Samsung cambió una constante de la interfaz de video de Linux** (el máximo de hojas por
   imagen, de 8 a 17). Con eso cambia el tamaño de la estructura con que se dice el formato, y el
@@ -854,10 +906,21 @@ cosas de este kernel que salieron leyendo su controlador y probando:
   de un cuadro anterior y entregaba un cuadro de más.)
 
 El firmware del chip lo carga el kernel desde la partición del fabricante, igual que los del sonido.
+El momento de cada imagen viaja en el campo de la hora, que este controlador copia de lo
+comprimido a lo decodificado (así está en su código; en la tablet falta verlo). Si no fuera
+así, el reproductor se arregla igual: las imágenes salen en orden, y les reparte los momentos.
 
-**Lo que falta para ver un video**: leer los archivos de video corrientes (MP4, que trae el H.264
-adentro junto con el sonido), llevar las imágenes a la pantalla y acompasarlas con el sonido.
-Tampoco se probaron otros formatos (HEVC, VP9), que el chip anuncia.
+Medido en la SM-T510 el 28-12-2026, con la prueba que le pasa un archivo H.264 crudo entero
+(`adb shell video <archivo.h264> [n]`), con videos de 120 cuadros (con cuadros intermedios):
+
+| Video | Cuadros que salen | Ritmo |
+|---|---|---|
+| 1280×720 | 120 de 120 | 227 por segundo |
+| 1920×1080 | 120 de 120 | 133 por segundo |
+
+Para saber si lo que sale está bien, el video de 720p se decodificó también en un PC por software
+y se compararon cuadros sueltos (el primero, varios del medio y los dos últimos): coinciden, salvo
+el redondeo al pasar a colores (48 dB). Del de 1080p solo se contaron los cuadros.
 
 ## El giro automático
 
@@ -1020,7 +1083,7 @@ corregido y sin lo que solo le servía a Android.
 
 ```
 src/lib.rs          el sistema: arranque, bloqueo, escritorio, barras, panel rápido
-src/apps.rs …       las apps (music.rs, store.rs, shell.rs, keyboard.rs, guide.rs)
+src/apps.rs …       las apps (music.rs, videoapp.rs, store.rs, shell.rs, keyboard.rs, guide.rs)
 src/pdfapp.rs …     las apps de ArtCraft: pdfapp.rs, gridapp.rs, wordapp.rs y deckapp.rs conectan
                     cada una con el motor de su proyecto; artcraft.rs, lo que comparten las tres
                     últimas (la biblioteca de archivos, los botones, las tipografías)
@@ -1036,7 +1099,9 @@ src/directo/        sin Android: pantalla (pantalla.rs elige entre DRM/KMS —km
                     dispositivo USB), puerto/ (el puerto de diagnóstico: el protocolo de adb),
                     archivos_usb/ (los archivos por USB: el protocolo MTP), firmware.rs
                     (entregarles su firmware a los chips que lo piden), acelerometro.rs (el
-                    sensor de movimiento) y video.rs (el decodificador de video por hardware)
+                    sensor de movimiento) y video.rs (el chip que decodifica video)
+src/video/          el reproductor de video: mp4.rs (leer el archivo), programa.rs (decodificar con
+                    ffmpeg, en el PC) y el hilo que tiene las imágenes listas a su hora
 src/sonido/         el sonido sin Android: alsa.rs (mezclador, salidas y entradas, hablándole al
                     kernel), remuestreo.rs (cambiar de frecuencia) y el hilo que decodifica y toca
 src/wifi/           el Wi-Fi: netlink.rs y nl80211.rs (hablarle al Wi-Fi del kernel), wpa.rs
