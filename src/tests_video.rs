@@ -811,3 +811,37 @@ fn hacer_el_video_de_ejemplo() {
     assert!(ffmpeg.wait().unwrap().success(), "ffmpeg no pudo armar el video");
     println!("video de ejemplo: {} ({} bytes)", std::path::Path::new(&salida).display(), std::fs::metadata(&salida).map(|m| m.len()).unwrap_or(0));
 }
+
+/// Cuánto tarda este computador en pintar un video a pantalla completa (la de la tablet,
+/// acostada). No es una prueba: `cargo test --release --lib cuanto_tarda_pintar_un_video -- --ignored --nocapture`.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+#[ignore]
+fn cuanto_tarda_pintar_un_video() {
+    for hilos in [1, 2, 4, 8, 0] {
+        let ms = crate::raster::medir_video(1920, 1200, 30, hilos);
+        println!("pintar un video de 1280×720 en 1920×1200 con {} núcleos: {ms:.2} ms", if hilos == 0 { "todos los".to_string() } else { hilos.to_string() });
+    }
+    for (giro, simple, ahora) in crate::directo::pantalla::medir_copia(1200, 1920, 20) {
+        println!("copiar a la pantalla, giro {giro:?}: {simple:.2} ms → {ahora:.2} ms");
+    }
+}
+
+/// Muy achicado (una miniatura) el dibujante toma otro camino por dentro: tiene que dar lo mismo.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn el_dibujante_tambien_pinta_el_video_muy_achicado() {
+    use egui::{pos2, vec2, Rect};
+    let cuadro = cuadro_de_colores(1280, 720, 1280);
+    let colores = cuadro.colores();
+    let donde = Rect::from_min_size(pos2(10.0, 10.0), vec2(100.0, 56.0));
+    let l = pintar_video(cuadro.clone(), (120, 80), donde, 0);
+    // Cada píxel de la miniatura se parece al punto de la imagen que le queda al centro.
+    for (x, y) in [(0usize, 0usize), (99, 0), (0, 55), (99, 55), (50, 28), (25, 40), (75, 10)] {
+        let (ix, iy) = (((x as f32 + 0.5) * 12.8) as usize, ((y as f32 + 0.5) * 720.0 / 56.0) as usize);
+        let (visto, esperado) = (l.px[(10 + y) * 120 + 10 + x].to_le_bytes(), cuadro.punto(ix, iy, &colores).to_le_bytes());
+        assert!(visto.iter().zip(esperado).all(|(a, b)| (*a as i32 - b as i32).abs() <= 4), "en ({x}, {y}): {visto:?} y debía ser {esperado:?}");
+    }
+    assert_eq!(l.pixel(9, 10), [255, 0, 0, 255]);
+    assert_eq!(l.pixel(110, 65), [255, 0, 0, 255]);
+}

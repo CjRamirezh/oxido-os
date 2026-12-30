@@ -501,8 +501,9 @@ impl Dibujante {
 
 /// Mide cuánto tarda pintar una imagen de video de 1280×720 agrandada hasta llenar una pantalla
 /// de `ancho`×`alto` píxeles (sin deformarla), como lo hace la app Videos a pantalla completa.
-/// No toca la pantalla: pinta en memoria. Devuelve los milisegundos por imagen.
-pub fn medir_video(ancho: usize, alto: usize, veces: u32) -> f64 {
+/// No toca la pantalla: pinta en memoria. Devuelve los milisegundos por imagen. `hilos` = cuántos
+/// núcleos usar (0 = todos).
+pub fn medir_video(ancho: usize, alto: usize, veces: u32, hilos: usize) -> f64 {
     use egui::{epaint::Vertex, pos2, vec2, Color32, Mesh, Rect};
     let mut cuadro = Cuadro::default();
     cuadro.preparar(1280, 720, 1280);
@@ -525,6 +526,7 @@ pub fn medir_video(ancho: usize, alto: usize, veces: u32) -> f64 {
     let todo = Rect::from_min_size(pos2(0.0, 0.0), vec2(ancho as f32, alto as f32));
     let primitivas = [ClippedPrimitive { clip_rect: todo, primitive: Primitive::Mesh(malla) }];
     let mut dibujante = Dibujante::nuevo();
+    dibujante.hilos = hilos;
     let mut lienzo = Lienzo::nuevo(ancho, alto);
     let veces = veces.max(1);
     let partida = std::time::Instant::now();
@@ -882,25 +884,69 @@ fn fila_de_video(tramo: &mut [u32], cuadro: &Cuadro, colores: &Colores, (u, v): 
     // Medio punto atrás: el píxel mezcla los cuatro puntos que rodean su centro.
     let (mut x, mut y) = (fijo(u - 0.5), fijo(v - 0.5));
     if dv == 0 {
-        // Sin giro, toda la fila sale de las mismas dos filas de la imagen.
+        // Sin giro, toda la fila sale de las mismas dos filas de la imagen. Se hace en dos
+        // pasos, de a tramos cortos: primero se juntan el brillo y el color de cada píxel (hay
+        // que ir a buscarlos uno por uno), y después se pasan todos a colores de una vez, que
+        // es una cuenta pareja y el procesador la hace de a varios píxeles.
         let yc = y.clamp(0, (alto - 1) << 16);
         let (y0, fy) = ((yc >> 16) as usize, (yc >> 8) & 255);
         let y1 = (y0 + 1).min(alto as usize - 1);
-        let (fila0, fila1) = (&brillo[y0 * paso..y0 * paso + ancho as usize], &brillo[y1 * paso..y1 * paso + ancho as usize]);
+        let a_lo_ancho = ancho as usize;
+        // Las dos filas ya mezcladas en una, con 8 bits de fracción: la mezcla de arriba abajo
+        // es la misma para toda la fila.
+        let (fila0, fila1) = (&brillo[y0 * paso..y0 * paso + a_lo_ancho], &brillo[y1 * paso..y1 * paso + a_lo_ancho]);
         // La fila de color que le toca al centro del píxel.
         let yn = ((yc + 32768) >> 16).min(alto - 1) as usize;
-        let colores_de_la_fila = &color[(yn / 2) * paso..];
+        let de_la_fila = &color[(yn / 2) * paso..(yn / 2) * paso + a_lo_ancho.next_multiple_of(2)];
         let tope = (ancho - 1) << 16;
-        for p in tramo.iter_mut() {
-            let xc = x.clamp(0, tope);
-            let (x0, fx) = ((xc >> 16) as usize, (xc >> 8) & 255);
-            let x1 = (x0 + 1).min(ancho as usize - 1);
-            let arriba = fila0[x0] as i32 * (256 - fx) + fila0[x1] as i32 * fx;
-            let abajo = fila1[x0] as i32 * (256 - fx) + fila1[x1] as i32 * fx;
-            let b = (arriba * (256 - fy) + abajo * fy) >> 16;
-            let i = (((xc + 32768) >> 16).min(ancho - 1) as usize) & !1;
-            *p = colores.pixel(b, colores_de_la_fila[i] as i32, colores_de_la_fila[i + 1] as i32);
-            x = x.wrapping_add(du);
+        const DE_A: usize = 64;
+        // Cuántos puntos de la imagen caben en la mezcla previa: los de un tramo achicado hasta 4 veces.
+        const DE_LA_IMAGEN: usize = 4 * DE_A + 2;
+        let (peso0, peso1) = ((256 - fy) as u16, fy as u16);
+        for trozo in tramo.chunks_mut(DE_A) {
+            let (mut brillos, mut us, mut vs) = ([0i32; DE_A], [0i32; DE_A], [0i32; DE_A]);
+            // De qué punto a qué punto de la imagen sale este tramo.
+            let ultimo = x.wrapping_add(du.wrapping_mul(trozo.len() as i32 - 1));
+            let primero_de_la_imagen = (x.min(ultimo).clamp(0, tope) >> 16) as usize;
+            let ultimo_de_la_imagen = (((x.max(ultimo).clamp(0, tope) >> 16) + 1) as usize).min(a_lo_ancho - 1);
+            let cuantos = ultimo_de_la_imagen - primero_de_la_imagen + 1;
+            if cuantos <= DE_LA_IMAGEN {
+                // 1. Las dos filas, mezcladas en una (con 8 bits de fracción): la mezcla de arriba
+                // abajo es la misma para toda la fila, y se hace de corrido.
+                let mut mezcla = [0u16; DE_LA_IMAGEN];
+                let (de0, de1) = (&fila0[primero_de_la_imagen..=ultimo_de_la_imagen], &fila1[primero_de_la_imagen..=ultimo_de_la_imagen]);
+                for ((m, a), b) in mezcla.iter_mut().zip(de0).zip(de1) {
+                    *m = *a as u16 * peso0 + *b as u16 * peso1;
+                }
+                let mezcla = &mezcla[..cuantos];
+                // 2. Para cada píxel, la mezcla entre sus dos vecinos de esa fila, y su color.
+                for ((b, cu), cv) in brillos.iter_mut().zip(us.iter_mut()).zip(vs.iter_mut()).take(trozo.len()) {
+                    let xc = x.clamp(0, tope);
+                    let (x0, fx) = ((xc >> 16) as usize - primero_de_la_imagen, ((xc >> 8) & 255) as u32);
+                    let x1 = (x0 + 1).min(cuantos - 1);
+                    *b = ((mezcla[x0] as u32 * (256 - fx) + mezcla[x1] as u32 * fx) >> 16) as i32;
+                    let i = (((xc + 32768) >> 16).min(ancho - 1) as usize) & !1;
+                    (*cu, *cv) = (de_la_fila[i] as i32, de_la_fila[i + 1] as i32);
+                    x = x.wrapping_add(du);
+                }
+            } else {
+                // Muy achicado: los vecinos de cada píxel quedan lejos unos de otros, y se buscan de a uno.
+                for ((b, cu), cv) in brillos.iter_mut().zip(us.iter_mut()).zip(vs.iter_mut()).take(trozo.len()) {
+                    let xc = x.clamp(0, tope);
+                    let (x0, fx) = ((xc >> 16) as usize, (xc >> 8) & 255);
+                    let x1 = (x0 + 1).min(a_lo_ancho - 1);
+                    let arriba = fila0[x0] as i32 * (256 - fx) + fila0[x1] as i32 * fx;
+                    let abajo = fila1[x0] as i32 * (256 - fx) + fila1[x1] as i32 * fx;
+                    *b = (arriba * (256 - fy) + abajo * fy) >> 16;
+                    let i = (((xc + 32768) >> 16).min(ancho - 1) as usize) & !1;
+                    (*cu, *cv) = (de_la_fila[i] as i32, de_la_fila[i + 1] as i32);
+                    x = x.wrapping_add(du);
+                }
+            }
+            // 3. Todos a colores, de una vez.
+            for (((p, b), cu), cv) in trozo.iter_mut().zip(&brillos).zip(&us).zip(&vs) {
+                *p = colores.pixel(*b, *cu, *cv);
+            }
         }
         return;
     }

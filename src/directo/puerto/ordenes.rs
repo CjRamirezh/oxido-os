@@ -1053,10 +1053,11 @@ pub fn sin_el_sistema(orden: &str, entrada: Vec<u8>, datos: &Path, idioma: Idiom
             let con_panel = if equipo.pantalla.ancho > 0 && equipo.pantalla.alto > 0 { equipo } else { crate::perfil::de_referencia() };
             let (w, h) = (con_panel.pantalla.ancho.max(con_panel.pantalla.alto) as usize, con_panel.pantalla.ancho.min(con_panel.pantalla.alto) as usize);
             let veces = resto(argumento).parse::<u32>().ok().filter(|n| (1..=200).contains(n)).unwrap_or(20);
-            let ms = crate::raster::medir_video(w, h, veces);
+            let ms = crate::raster::medir_video(w, h, veces, 0);
+            let con_uno = crate::raster::medir_video(w, h, veces.min(5), 1);
             Respuesta::bien(match idioma {
-                Idioma::Es => format!("pintar una imagen de video de 1280×720 hasta llenar la pantalla ({w}×{h}), promedio de {veces}: {ms:.1} ms\n(a eso se suma llevarla a la pantalla: adb shell medir copia)\n"),
-                Idioma::En => format!("painting a 1280×720 video frame to fill the screen ({w}×{h}), average of {veces}: {ms:.1} ms\n(bringing it to the screen comes on top: adb shell bench copy)\n"),
+                Idioma::Es => format!("pintar una imagen de video de 1280×720 hasta llenar la pantalla ({w}×{h}), promedio de {veces}: {ms:.1} ms (con un solo núcleo: {con_uno:.1} ms)\n(a eso se suma llevarla a la pantalla: adb shell medir copia)\n"),
+                Idioma::En => format!("painting a 1280×720 video frame to fill the screen ({w}×{h}), average of {veces}: {ms:.1} ms (on a single core: {con_uno:.1} ms)\n(bringing it to the screen comes on top: adb shell bench copy)\n"),
             })
         }
         "medir" => {
