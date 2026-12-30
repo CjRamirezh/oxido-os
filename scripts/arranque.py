@@ -214,7 +214,7 @@ VINO = (176, 58, 104)
 LETRAS = ["/usr/share/fonts/truetype/ubuntu/Ubuntu-L.ttf", "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf"]
 
 
-def dibujar(aviso, letra=None, giro=90):
+def dibujar(aviso, letra=None, giro=90, sin_letra_vale=False):
     """El logo de Óxido OS sobre negro, para un panel de 1200×1920 que se usa acostado (como
     Óxido OS con giro 90°). Con «aviso», además, las dos líneas que reemplazan la advertencia
     del cargador desbloqueado. El logo queda en el mismo lugar en las dos."""
@@ -248,6 +248,12 @@ def dibujar(aviso, letra=None, giro=90):
                 return ImageFont.truetype(ruta, tam * k)
             except OSError:
                 pass
+        if sin_letra_vale:
+            # Para la autoprueba, que mide la imagen y no la mira: la letra que trae Pillow.
+            try:
+                return ImageFont.load_default(tam * k)
+            except TypeError:  # un Pillow anterior al 10.1 no deja elegir el tamaño
+                return ImageFont.load_default()
         raise SystemExit("no encuentro la letra Ubuntu: pásala con --letra archivo.ttf")
 
     d = ImageDraw.Draw(lienzo)
@@ -331,7 +337,7 @@ def autoprueba():
     con_datos[-600] = 7
     vuelta = devolver(bytes(con_datos), particion, ["logo.jpg"])
     assert vuelta[-600] == 7 and vuelta[o:o + largo] == particion[o:o + largo]
-    acostada, de_panel = dibujar(True)
+    acostada, de_panel = dibujar(True, sin_letra_vale=True)
     assert acostada.size == (1920, 1200) and de_panel.size == (1200, 1920)
     # Con giro 90°, la esquina de arriba a la izquierda de la imagen acostada cae arriba a la derecha del panel.
     marca = acostada.copy()

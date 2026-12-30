@@ -12,6 +12,8 @@ if python3 -c "import PIL" 2>/dev/null; then
 else
   echo "(sin Pillow, python3-pil: su prueba no se corre)"
 fi
+echo "== El revisor de datos personales"
+python3 scripts/privacidad.py autoprueba
 echo "== Sistema base (sin las apps de ArtCraft)"
 OXIDO_SIN_SONIDO=1 cargo test "$@"
 esta() { [ -f "externos/$1/Cargo.toml" ]; }

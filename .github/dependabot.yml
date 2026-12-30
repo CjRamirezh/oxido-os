@@ -1,0 +1,11 @@
+# Solo las acciones de la revisión automática. Las bibliotecas de Rust no se actualizan solas:
+# van en tres manifiestos que deben coincidir, y un cambio de versión se prueba en la tablet.
+# Los avisos de fallas de seguridad en las bibliotecas llegan igual (están activados aparte).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: "Revisión automática:"

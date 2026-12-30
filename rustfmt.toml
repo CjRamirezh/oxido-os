@@ -1,0 +1,3 @@
+# El código no pasa por rustfmt: sigue el estilo del archivo que toques (ver CONTRIBUTING.md).
+# Así, un `cargo fmt` por costumbre no reordena el repositorio entero.
+disable_all_formatting = true

@@ -1,0 +1,64 @@
+# La revisión automática: lo mismo que se pide correr a mano antes de mandar un cambio.
+# No corre nada de las apps de ArtCraft (su código no viene en el repositorio) ni nada que
+# necesite un equipo de verdad o el emulador.
+name: Revisión
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Solo leer el código: la revisión no escribe en el repositorio ni usa secretos.
+permissions:
+  contents: read
+
+concurrency:
+  group: revision-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  OXIDO_SIN_SONIDO: "1"
+
+jobs:
+  pruebas:
+    name: Pruebas, licencias y datos personales
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Lo que hace falta del sistema
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libasound2-dev pkg-config python3-pil
+      - name: Rust estable
+        run: rustup update stable --no-self-update && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Datos que no deben publicarse
+        run: scripts/privacidad.py
+      - name: Todas las pruebas
+        run: scripts/pruebas.sh
+      - name: Licencias de las bibliotecas
+        run: python3 scripts/licencias.py
+
+  variantes:
+    name: Las variantes para la tablet compilan
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust estable y los objetivos de la tablet
+        run: |
+          rustup update stable --no-self-update && rustup default stable
+          rustup target add aarch64-linux-android armv7-linux-androideabi
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Solo revisa que compile (sin el NDK no se puede enlazar), con los mismos rasgos que usan
+      # scripts/android.sh y scripts/directo.sh.
+      - name: App de Android, 32 bits
+        run: cargo check --lib --target armv7-linux-androideabi --no-default-features --features android
+      - name: Sin Android, 64 bits
+        run: cargo check --bin oxido-directo --target aarch64-linux-android --no-default-features

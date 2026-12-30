@@ -1,0 +1,18 @@
+# Lo mínimo para que los editores no cambien lo que no se tocó.
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+indent_style = space
+indent_size = 4
+
+[*.{sh,yml,yaml,json,toml,md,xml}]
+indent_size = 2
+
+[*.patch]
+trim_trailing_whitespace = false
+insert_final_newline = false
+indent_style = unset
+indent_size = unset
