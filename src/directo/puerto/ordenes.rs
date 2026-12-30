@@ -252,7 +252,7 @@ Bluetooth
 
 El equipo
   compartir [cerrado|preguntar|siempre]   a quién se le muestran los archivos (Documentos,
-                              Música y Videos) por USB, en el administrador de archivos de un computador
+                              Música, Videos y Fotos) por USB, en el administrador de archivos de un computador
                               (sin palabra: cómo está)
   reiniciar [recuperacion]    también: adb reboot  ·  adb reboot recovery
   apagar

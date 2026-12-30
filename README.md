@@ -14,7 +14,7 @@ corre de cinco maneras:
 | Tablet, como su sistema | Lo que el kernel arranca al encender; Android ya no está | `scripts/sistema.sh` |
 
 Las apps (Ajustes, Notas, Terminal, Dibujo, Calculadora, Archivos, Monitor, Guía tablet,
-Música, Videos, Gestor de apps y, si está su código, las de ArtCraft: PDFCraft, GridCraft,
+Música, Videos, Fotos, Gestor de apps y, si está su código, las de ArtCraft: PDFCraft, GridCraft,
 WordCraft y DeckCraft) son las mismas en los cinco casos.
 
 Sin Android el sistema hace él mismo lo que normalmente hace Android: pone los píxeles, lee el
@@ -25,7 +25,7 @@ con la red y pide su dirección).
 
 Sin Android, además, la tablet se conecta a un computador por el cable USB de dos maneras, las
 dos hechas aquí y las dos cerradas mientras la persona no las abra: aparece en el administrador
-de archivos para **copiarle documentos, música y videos**, y ofrece un **puerto de diagnóstico** para
+de archivos para **copiarle documentos, música, videos y fotos**, y ofrece un **puerto de diagnóstico** para
 verla y manejarla con `adb`.
 
 | | |
@@ -407,7 +407,7 @@ inicio de la imagen de recuperación ya los llevaba; `scripts/sistema.sh` ahora 
 emulador (`RAIZ=disco scripts/emulador.sh prueba`) arranca en esas mismas condiciones para que
 no vuelva a pasar inadvertido.
 
-**Los datos** (los ajustes y las carpetas Documentos, Música y Videos) van en otra partición, la que
+**Los datos** (los ajustes y las carpetas Documentos, Música, Videos y Fotos) van en otra partición, la que
 nombra el perfil. Conviene la grande del equipo, que viene con el formato y los datos de
 Android; se deja lista una vez, también desde TWRP:
 
@@ -546,9 +546,9 @@ Con el cable puesto, la tablet aparece en el administrador de archivos del compu
 aparece un teléfono, y se le copian y sacan documentos, música y videos arrastrando o con copiar y
 pegar. No hace falta ningún programa en el computador ni saber de `adb`.
 
-**Qué ve el computador:** tres carpetas de la tablet, Documentos, Música y Videos, y nada más.
-Ni el sistema, ni sus ajustes. (La de Videos se agregó el 30-12-2026 y todavía no se ha visto
-desde un computador: las otras dos, sí.) Son las mismas que muestra la app Archivos (Tablet ›
+**Qué ve el computador:** cuatro carpetas de la tablet, Documentos, Música, Videos y Fotos, y
+nada más. Ni el sistema, ni sus ajustes. (Las de Videos y Fotos se agregaron el 30-12-2026 y
+todavía no se han visto desde un computador: las otras dos, sí.) Son las mismas que muestra la app Archivos (Tablet ›
 home › usuario) y las que usan PDFCraft, Música y Videos: lo que llega por el cable aparece ahí, con un aviso en pantalla
 («Llegó «contrato.pdf» a Documentos»), y lo que se guarda ahí se puede sacar. Una canción
 copiada a Música aparece en la app Música, también si va dentro de una carpeta: un disco completo
@@ -994,6 +994,37 @@ Para saber si lo que sale está bien, el video de 720p se decodificó también e
 y se compararon cuadros sueltos (el primero, varios del medio y los dos últimos): coinciden, salvo
 el redondeo al pasar a colores (48 dB). Del de 1080p solo se contaron los cuadros.
 
+## Las fotos
+
+La app **Fotos** muestra las imágenes de la carpeta Fotos (la cuarta que se ve por USB): JPEG,
+PNG, GIF, WebP y BMP, en una cuadrícula de miniaturas, también las que estén en carpetas adentro.
+Al tocar una se ve en grande: se pasa a la de al lado deslizando o con las flechas, se acerca con
+dos dedos, con dos toques o con los botones, se gira y se ve a pantalla completa. Las fotos de
+cámara salen derechas (las cámaras guardan la foto siempre acostada y anotan cómo estaba tomado
+el aparato). Archivos también las abre ahí («Abrir en Fotos»).
+
+| | |
+|---|---|
+| ![La cuadrícula de fotos](shots/fotos.png) | ![Una foto en grande](shots/foto.png) |
+
+Abrir una foto de cámara es trabajo de verdad (doce millones de puntos), así que nada de eso se
+hace en el hilo que dibuja: las miniaturas las saca un hilo aparte, con poca prisa, y la foto que
+se abre se lee en otro. Las miniaturas quedan además guardadas en el disco (`cache/fotos` en la
+carpeta de datos, fuera de lo que se ve por USB), para no sacarlas de nuevo en cada encendido;
+como el nombre con que se guardan sale del tamaño y la fecha del archivo, si la foto cambia su
+miniatura vieja deja de valer sola. Para mostrarla, una foto se achica a 2560 puntos de lado
+mayor: entera ocuparía 48 MB de memoria, y la pantalla tiene dos millones de puntos.
+
+Leer los formatos es trabajo de la biblioteca `image`, con un tope de memoria para que un archivo
+dañado, o hecho para eso, no pueda pedir más de la cuenta. La primera vez la carpeta trae dos
+imágenes de ejemplo, pintadas por el propio programa.
+
+Comprobado en el PC, con pruebas que corren solas: cada formato, una foto de cámara de pie, una
+grande, una con transparencia, archivos que no son imágenes, las miniaturas y su guardado, y la
+app manejada a toques. **En la tablet no se ha probado**: falta ver cuánto tarda con fotos de
+cámara de verdad y cómo se siente acercar y correr la imagen, que hoy pinta el procesador. No
+hay todavía borrar, compartir ni presentación de diapositivas, y un GIF animado se ve quieto.
+
 ## El giro automático
 
 La pantalla gira sola cuando se gira la tablet. Sin Android, eso es leer el sensor de movimiento
@@ -1155,7 +1186,8 @@ corregido y sin lo que solo le servía a Android.
 
 ```
 src/lib.rs          el sistema: arranque, bloqueo, escritorio, barras, panel rápido
-src/apps.rs …       las apps (music.rs, videoapp.rs, store.rs, shell.rs, keyboard.rs, guide.rs)
+src/apps.rs …       las apps (music.rs, videoapp.rs, fotosapp.rs, store.rs, shell.rs, keyboard.rs,
+                    guide.rs)
 src/pdfapp.rs …     las apps de ArtCraft: pdfapp.rs, gridapp.rs, wordapp.rs y deckapp.rs conectan
                     cada una con el motor de su proyecto; artcraft.rs, lo que comparten las tres
                     últimas (la biblioteca de archivos, los botones, las tipografías)

@@ -68,8 +68,8 @@ fn un_archivo_que_no_abre_se_avisa_y_no_bota_nada() {
 
 #[test]
 fn el_escritorio_cabe_con_las_apps_de_artcraft() {
-    // Con quince apps, en horizontal van en cinco columnas y ninguna pisa la barra de abajo.
+    // Con dieciséis apps, en horizontal van en cinco columnas y ninguna pisa la barra de abajo.
     check_home_layout(LANDSCAPE);
     check_home_layout(PORTRAIT);
-    assert_eq!(AppId::ALL.len(), 15);
+    assert_eq!(AppId::ALL.len(), 16);
 }

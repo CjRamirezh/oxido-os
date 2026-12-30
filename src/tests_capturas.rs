@@ -233,6 +233,23 @@ fn genera_las_capturas() {
         println!("(sin con qué decodificar video: la captura «video» no se rehace)");
     }
 
+    // Fotos: la cuadrícula con sus miniaturas (las saca otro hilo: se espera a que lleguen) y
+    // una de las imágenes de ejemplo en grande.
+    let mut e = Escena::con(AppId::Photos);
+    let partida = std::time::Instant::now();
+    while !(e.os.fotos.con_miniatura("Óxido OS - Atardecer") && e.os.fotos.con_miniatura("Óxido OS - Océano")) && partida.elapsed() < std::time::Duration::from_secs(20) {
+        e.fotograma(Vec::new());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    e.guardar(c, "fotos");
+    e.os.fotos.abrir(0);
+    let partida = std::time::Instant::now();
+    while e.os.fotos.a_la_vista().is_none() && partida.elapsed() < std::time::Duration::from_secs(20) {
+        e.fotograma(Vec::new());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    e.guardar(c, "foto");
+
     // Ajustes, en «Acerca de la tablet»: lo que dice el perfil del equipo.
     let mut e = Escena::con(AppId::Settings);
     e.os.settings.page = 5;

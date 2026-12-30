@@ -63,6 +63,16 @@ pub fn meta(id: AppId) -> AppMeta {
             &["Reproducir sonido", "Leer y escribir la música", "Traer música de la computadora"],
             false,
         ),
+        AppId::Photos => m(
+            "0.1.0",
+            1.4,
+            "Óxido OS",
+            "Multimedia",
+            "Mira tus fotos",
+            "Visor de imágenes hecho en Rust: muestra las fotos de la carpeta Fotos (JPEG, PNG, GIF, WebP y BMP) en una cuadrícula y cada una en grande. Se pasa de una a otra deslizando, se acerca con dos dedos o con dos toques, se gira y se ve a pantalla completa. Las fotos de cámara salen derechas. Trae dos imágenes de ejemplo.",
+            &["Leer las fotos"],
+            false,
+        ),
         AppId::Video => m(
             "0.1.0",
             1.9,
@@ -152,7 +162,7 @@ fn known_path(data: &Path) -> PathBuf {
 
 /// Apps que llegaron con una actualización del sistema: en una tablet que ya estaba en uso
 /// aparecen instaladas, igual que en una recién estrenada.
-const ADDED_LATER: [AppId; 5] = [AppId::Music, AppId::Grid, AppId::Word, AppId::Deck, AppId::Video];
+const ADDED_LATER: [AppId; 6] = [AppId::Music, AppId::Grid, AppId::Word, AppId::Deck, AppId::Video, AppId::Photos];
 
 pub fn load_installed(data: &Path) -> Vec<AppId> {
     let Ok(text) = std::fs::read_to_string(list_path(data)) else { return default_installed() };

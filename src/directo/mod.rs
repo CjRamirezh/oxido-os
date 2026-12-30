@@ -679,7 +679,7 @@ fn video_en_una_linea(os: &mut OsApp, ahora: f64, idioma: puerto::ordenes::Idiom
     }
 }
 
-/// Cómo están los archivos por USB (Documentos, Música y Videos), en una línea.
+/// Cómo están los archivos por USB (Documentos, Música, Videos y Fotos), en una línea.
 fn documentos_por_usb(puerta: &crate::plataforma::PuertoUsb, idioma: puerto::ordenes::Idioma) -> String {
     if !puerta.disponible {
         return idioma.t("no disponible aquí", "not available here").to_string();
@@ -1223,7 +1223,7 @@ pub fn principal(mut o: Opciones) -> i32 {
             serie: identidad_usb.serie.clone(),
         };
         // Cada carpeta compartida es, para el computador, un «almacenamiento» con su nombre.
-        let carpetas = vec![("Documentos".to_string(), os.carpeta_documentos()), ("Música".to_string(), os.carpeta_musica()), ("Videos".to_string(), os.carpeta_videos())];
+        let carpetas = vec![("Documentos".to_string(), os.carpeta_documentos()), ("Música".to_string(), os.carpeta_musica()), ("Videos".to_string(), os.carpeta_videos()), ("Fotos".to_string(), os.carpeta_fotos())];
         archivos_usb::ArchivosUsb::abrir(identidad_usb.clone(), senas, carpetas, o.datos.join("recibiendo"), os.archivos_usb.permiso)
     });
     // Lo que va llegando desde el computador (carpeta y nombre), para avisarlo de una vez

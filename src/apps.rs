@@ -399,7 +399,7 @@ impl OsApp {
                     card(ui, pal, |ui| {
                         ui.label(RichText::new("Archivos por USB").size(16.0).color(pal.text));
                         ui.label(
-                            RichText::new("La tablet aparece en el administrador de archivos de un computador conectado por el cable, para copiarle y sacarle documentos, música y videos. El computador ve las carpetas Documentos, Música y Videos, y nada más.")
+                            RichText::new("La tablet aparece en el administrador de archivos de un computador conectado por el cable, para copiarle y sacarle documentos, música, videos y fotos. El computador ve las carpetas Documentos, Música, Videos y Fotos, y nada más.")
                                 .size(13.0)
                                 .color(pal.sub),
                         );
@@ -1201,6 +1201,7 @@ impl OsApp {
                 let ahora = ctx.input(|i| i.time);
                 self.video_abrir(&en_disco, ahora)
             }
+            AppId::Photos => self.fotos.abrir_ruta(&en_disco),
             _ => Err(format!("No se pudo abrir {}", en_disco.display())),
         };
         match abierto {

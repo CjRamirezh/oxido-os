@@ -47,6 +47,7 @@ mod wordapp;
 mod deckapp;
 mod shell;
 mod store;
+mod fotosapp;
 mod videoapp;
 #[cfg(test)]
 mod tests;
@@ -156,6 +157,9 @@ pub fn app_que_abre(ruta: &str) -> Option<AppId> {
     if videoapp::TIPOS.contains(&ext) {
         return Some(AppId::Video);
     }
+    if fotosapp::TIPOS.contains(&ext) {
+        return Some(AppId::Photos);
+    }
     None
 }
 
@@ -207,6 +211,7 @@ pub enum AppId {
     Deck,
     Music,
     Video,
+    Photos,
     Store,
 }
 
@@ -231,6 +236,7 @@ impl AppId {
         AppId::Deck,
         AppId::Music,
         AppId::Video,
+        AppId::Photos,
         AppId::Store,
     ];
 
@@ -251,6 +257,7 @@ impl AppId {
             AppId::Deck => "deckcraft",
             AppId::Music => "musica",
             AppId::Video => "videos",
+            AppId::Photos => "fotos",
             AppId::Store => "apps",
         }
     }
@@ -271,6 +278,7 @@ impl AppId {
             AppId::Deck => "DeckCraft",
             AppId::Music => "Música",
             AppId::Video => "Videos",
+            AppId::Photos => "Fotos",
             AppId::Store => "Gestor de apps",
         }
     }
@@ -291,6 +299,7 @@ impl AppId {
             AppId::Deck => (Color32::from_rgb(240, 130, 50), Color32::from_rgb(190, 70, 20)),
             AppId::Music => (Color32::from_rgb(255, 110, 140), Color32::from_rgb(120, 50, 200)),
             AppId::Video => (Color32::from_rgb(235, 70, 80), Color32::from_rgb(110, 24, 60)),
+            AppId::Photos => (Color32::from_rgb(250, 190, 60), Color32::from_rgb(210, 90, 40)),
             AppId::Store => (Color32::from_rgb(70, 200, 220), Color32::from_rgb(30, 120, 190)),
         }
     }
@@ -318,6 +327,7 @@ impl AppId {
             "deckcraft" | "presentaciones" | "diapositivas" | "deck" => AppId::Deck,
             "musica" | "música" | "reproductor" | "music" => AppId::Music,
             "videos" | "video" | "peliculas" | "movies" => AppId::Video,
+            "fotos" | "foto" | "imagenes" | "galeria" | "photos" => AppId::Photos,
             "apps" | "gestor" | "gestordeapps" | "tienda" | "store" => AppId::Store,
             _ => return None,
         })
@@ -434,6 +444,7 @@ pub struct OsApp {
     pub deck: deckapp::DeckState,
     pub music: music::MusicState,
     pub video: videoapp::VideoState,
+    pub fotos: fotosapp::FotosState,
     pub store: store::StoreState,
     pub installed: Vec<AppId>,
     pub data_dir: std::path::PathBuf,
@@ -446,7 +457,7 @@ pub struct OsApp {
     pub pedidos: Vec<String>,
     /// El puerto de diagnóstico por USB: su permiso y lo que está pasando con él.
     pub puerto: plataforma::PuertoUsb,
-    /// Los archivos por USB: Documentos, Música y Videos, en el administrador de archivos de un computador.
+    /// Los archivos por USB: Documentos, Música, Videos y Fotos, en el administrador de archivos de un computador.
     pub archivos_usb: plataforma::PuertoUsb,
     /// El Bluetooth, cuando lo maneja Óxido OS.
     pub bluetooth: bluetooth::Bluetooth,
@@ -503,6 +514,7 @@ impl OsApp {
         os.fs.montar("/home/usuario/Documentos", documentos);
         os.fs.montar("/home/usuario/Música", musica);
         os.fs.montar("/home/usuario/Videos", os.carpeta_videos());
+        os.fs.montar("/home/usuario/Fotos", os.carpeta_fotos());
         os
     }
 
@@ -520,6 +532,7 @@ impl OsApp {
             deck: deckapp::DeckState::new(data.join("Documentos"), data.join("Tipografías")),
             music: music::MusicState::new(data.join("Música")),
             video: videoapp::VideoState::new(data.join("Videos")),
+            fotos: fotosapp::FotosState::new(data.join("Fotos"), data.join("cache").join("fotos")),
             store: store::StoreState::new(),
             installed: store::load_installed(&data),
             bloqueo: bloqueo::Bloqueo::leer(&data),
@@ -616,6 +629,9 @@ impl OsApp {
         if id == AppId::Video {
             self.video.cerrar(&mut self.music);
         }
+        if id == AppId::Photos {
+            self.fotos.cerrar();
+        }
         self.open.retain(|a| *a != id);
         if self.current == Some(id) {
             self.current = None;
@@ -651,6 +667,7 @@ impl OsApp {
         self.deck.volver_a_mirar();
         self.music.volver_a_mirar();
         self.video.volver_a_mirar();
+        self.fotos.volver_a_mirar();
     }
 
     /// La carpeta donde la app Música guarda las canciones.
@@ -730,6 +747,7 @@ impl OsApp {
             AppId::Grid | AppId::Word | AppId::Deck => 160,
             AppId::Music => 110,
             AppId::Video => 140,
+            AppId::Photos => 150,
             _ => 60,
         };
         820 + self.open.iter().map(per).sum::<u32>()
@@ -1045,6 +1063,13 @@ fn draw_symbol(p: &egui::Painter, rect: Rect, id: AppId) {
             p.line_segment([b + vec2(s * 0.075, 0.0), tb], st);
             p.add(Shape::convex_polygon(vec![ta - vec2(0.0, s * 0.03), tb - vec2(0.0, s * 0.03), tb + vec2(0.0, s * 0.07), ta + vec2(0.0, s * 0.07)], w, Stroke::NONE));
         }
+        AppId::Photos => {
+            // Un marco con un sol y un cerro.
+            let marco = Rect::from_center_size(c, vec2(s * 0.62, s * 0.48));
+            p.rect_stroke(marco, s * 0.06, st, StrokeKind::Middle);
+            p.circle_filled(marco.left_top() + vec2(s * 0.17, s * 0.15), s * 0.055, w);
+            p.add(Shape::convex_polygon(vec![marco.left_bottom() + vec2(s * 0.08, -s * 0.06), marco.left_bottom() + vec2(s * 0.3, -s * 0.27), marco.left_bottom() + vec2(s * 0.52, -s * 0.06)], w, Stroke::NONE));
+        }
         AppId::Video => {
             // Una pantalla con el triángulo de «reproducir».
             let pantalla = Rect::from_center_size(c, vec2(s * 0.62, s * 0.44));
@@ -1291,7 +1316,7 @@ impl OsApp {
         let (titulo, explicacion) = if documentos {
             (
                 "¿Mostrarle tus archivos a este computador?",
-                "Un computador conectado por el cable USB pide ver los archivos de la tablet. Podrá ver, copiar, cambiar y borrar lo que hay en Documentos, en Música y en Videos, y nada más, hasta que se desconecte.",
+                "Un computador conectado por el cable USB pide ver los archivos de la tablet. Podrá ver, copiar, cambiar y borrar lo que hay en Documentos, en Música, en Videos y en Fotos, y nada más, hasta que se desconecte.",
             )
         } else {
             (
@@ -1704,6 +1729,7 @@ impl OsApp {
                 AppId::Deck => self.app_deck(ui, content, pal),
                 AppId::Music => self.app_music(ui, content, pal),
                 AppId::Video => self.app_video(ui, content, pal),
+                AppId::Photos => self.app_fotos(ui, content, pal),
                 AppId::Store => self.app_store(ui, content, pal),
             }
         });
@@ -1932,6 +1958,7 @@ impl OsApp {
             || (self.current == Some(AppId::Word) && self.word_back())
             || (self.current == Some(AppId::Deck) && self.deck_back())
             || (self.current == Some(AppId::Video) && self.video_back())
+            || (self.current == Some(AppId::Photos) && self.fotos_back())
         {
             // Lo mismo en las otras apps de ArtCraft.
         } else {

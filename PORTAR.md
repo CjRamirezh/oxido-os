@@ -156,7 +156,7 @@ arranque.
 
 El **disco de datos** es la partición que nombra `sin_android.particion_datos`. Tiene que existir
 y estar en ext4: Óxido OS no da formato a nada, crea ahí una carpeta `oxido/` (sus ajustes y las
-carpetas Documentos, Música y Videos) y deja también su registro (`registro.txt`). Si no la puede
+carpetas Documentos, Música, Videos y Fotos) y deja también su registro (`registro.txt`). Si no la puede
 montar, prueba con `sin_android.particion_datos_de_reserva`; si tampoco, anota «sin disco de
 datos» y funciona en memoria, sin recordar nada entre encendidos.
 
