@@ -548,6 +548,11 @@ fn capturas_de_video() {
     std::fs::create_dir_all(&os.video.dir).unwrap();
     let ruta = os.video.dir.join(std::path::Path::new(&video).file_name().unwrap());
     std::fs::copy(&video, &ruta).unwrap();
+    // Si el video trae un archivo de subtítulos al lado, también.
+    let subtitulos = std::path::Path::new(&video).with_extension("srt");
+    if subtitulos.exists() {
+        std::fs::copy(&subtitulos, ruta.with_extension("srt")).unwrap();
+    }
     std::fs::write(os.video.dir.join("Otro que no es video.mp4"), "x").unwrap();
     os.open_app(AppId::Video);
     let (ancho, alto) = if giro == 90 { (800, 1280) } else { (1280, 800) };
@@ -979,4 +984,232 @@ fn el_dibujante_deja_un_hueco_para_la_capa_de_video() {
     // Pintar de nuevo lo mismo no repinta nada: el hueco no cambia con cada imagen del video.
     dibujante.poner_hueco(id);
     assert_eq!(dibujante.pintar(&mut l, &primitivas, 1.0), None);
+}
+
+// ---------- Otras clases de archivo: MP4 «en pedazos» y Matroska ----------
+
+/// El mismo video de prueba, guardado de otras tres maneras.
+pub const PEDAZOS: &[u8] = include_bytes!("video/prueba/pedazos.mp4");
+pub const MKV: &[u8] = include_bytes!("video/prueba/prueba.mkv");
+pub const MKV_SIN_INDICE: &[u8] = include_bytes!("video/prueba/sin-indice.mkv");
+
+fn en_archivo(nombre: &str, datos: &[u8]) -> std::path::PathBuf {
+    let ruta = carpeta().join(nombre);
+    std::fs::write(&ruta, datos).unwrap();
+    ruta
+}
+
+/// Lee un archivo entero por su contenedor: el momento de cada imagen y los tipos de trozo de la primera.
+fn leer_entero(ruta: &std::path::Path) -> (crate::video::Datos, Vec<i64>, Vec<u8>) {
+    let mut c = crate::video::contenedor::abrir(ruta).unwrap();
+    let datos = c.datos().clone();
+    let (mut momentos, mut una, mut tipos) = (Vec::new(), Vec::new(), Vec::new());
+    while let Some(pts) = c.leer(&mut una).unwrap() {
+        assert_eq!(una[..4], [0, 0, 0, 1], "cada imagen llega con sus marcas");
+        if momentos.is_empty() {
+            let mut i = 0;
+            while i + 4 < una.len() {
+                if una[i..i + 4] == [0, 0, 0, 1] {
+                    tipos.push(una[i + 4] & 31);
+                    i += 4;
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        momentos.push(pts);
+        assert!(momentos.len() <= 1000);
+    }
+    (datos, momentos, tipos)
+}
+
+#[test]
+fn un_mp4_en_pedazos_se_lee_igual_que_uno_corriente() {
+    let v = mp4::leer(&mut Cursor::new(PEDAZOS)).unwrap();
+    assert!(v.con_sonido);
+    assert!((v.duracion - 2.0).abs() < 0.1, "dura {}", v.duracion);
+    let p = v.video.expect("trae video");
+    assert_eq!(p.muestras.len(), 48);
+    let claves: Vec<usize> = p.muestras.iter().enumerate().filter(|(_, m)| m.clave).map(|(i, _)| i).collect();
+    assert_eq!(claves, [0, 12, 24, 36]);
+    // Los mismos momentos que en el archivo corriente, salvo el corrimiento que cada uno anota al comienzo.
+    let otro = mp4::leer(&mut Cursor::new(PRUEBA)).unwrap().video.unwrap();
+    let corrido = p.muestras[0].pts - otro.muestras[0].pts;
+    assert!(corrido.abs() < 100_000, "corrido {corrido}");
+    for (a, b) in p.muestras.iter().zip(&otro.muestras) {
+        assert!((a.pts - b.pts - corrido).abs() <= 1, "{} y {}", a.pts, b.pts);
+    }
+    // Y cada imagen está donde dice: es la misma, byte por byte, que en el archivo corriente.
+    let (mut una, mut otra) = (Vec::new(), Vec::new());
+    for i in [0, 1, 11, 12, 47] {
+        p.leer_muestra(&mut Cursor::new(PEDAZOS), i, &mut una).unwrap();
+        otro.leer_muestra(&mut Cursor::new(PRUEBA), i, &mut otra).unwrap();
+        assert!(una == otra, "imagen {i}");
+    }
+}
+
+#[test]
+fn un_mkv_entrega_las_imagenes_con_su_momento_y_se_puede_saltar() {
+    for (nombre, archivo, con_indice) in [("prueba.mkv", MKV, true), ("sin-indice.mkv", MKV_SIN_INDICE, false)] {
+        let ruta = en_archivo(nombre, archivo);
+        let (datos, momentos, tipos) = leer_entero(&ruta);
+        assert_eq!((datos.codec, datos.ancho, datos.alto, datos.con_sonido), (Codec::H264, 160, 96, true), "{nombre}");
+        assert!((datos.cuadros_por_segundo - 24.0).abs() < 0.5, "{nombre}: {} por segundo", datos.cuadros_por_segundo);
+        if con_indice {
+            assert!((datos.duracion - 2.0).abs() < 0.1, "dura {}", datos.duracion);
+        }
+        assert_eq!(momentos.len(), 48, "{nombre}");
+        assert_eq!(tipos[..2], [7, 8], "{nombre}: la primera es clave y parte con los datos generales: {tipos:?}");
+        // Este formato anota los momentos en milésimas de segundo: de a un cuadro, con ese redondeo.
+        let mut en_orden = momentos.clone();
+        en_orden.sort_unstable();
+        for (i, t) in en_orden.iter().enumerate() {
+            assert!((t - i as i64 * 1_000_000 / 24).abs() <= 1000, "{nombre}: cuadro {i} en {t}");
+        }
+        assert!(momentos[1] > momentos[2], "{nombre}: vienen en el orden de decodificación");
+        // Saltar a 1,3 s: lo que sigue es una imagen clave de ese momento o de antes.
+        let mut c = crate::video::contenedor::abrir(&ruta).unwrap();
+        let mut una = Vec::new();
+        c.saltar(1_300_000).unwrap();
+        let primera = c.leer(&mut una).unwrap().expect("hay imágenes");
+        assert!(primera <= 1_300_000 && una[4] & 31 == 7, "{nombre}: tras el salto viene una clave, en {primera}");
+        if con_indice {
+            assert_eq!(primera, 1_000_000, "con índice, la clave justa");
+        }
+        // Y de ahí sigue hasta el final; después de terminar, volver al comienzo funciona.
+        let mut cuantas = 1;
+        while c.leer(&mut una).unwrap().is_some() {
+            cuantas += 1;
+        }
+        assert_eq!(cuantas, 48 - (primera * 24 / 1_000_000) as usize, "{nombre}");
+        c.saltar(0).unwrap();
+        assert_eq!(c.leer(&mut una).unwrap(), Some(0));
+    }
+}
+
+#[test]
+fn un_mkv_roto_o_ajeno_se_rechaza_sin_caerse() {
+    // Cortado a la mitad: se lee lo que hay.
+    let (_, momentos, _) = leer_entero(&en_archivo("cortado.mkv", &MKV[..MKV.len() / 2]));
+    assert!(momentos.len() > 5 && momentos.len() < 48, "{}", momentos.len());
+    // Con bytes cambiados al azar, por todo el archivo: o se lee, o dice por qué no; nunca se cae ni se queda pegado.
+    let ruta = carpeta().join("azar.mkv");
+    let mut semilla = 0x0BAD_5EEDu32;
+    let partida = Instant::now();
+    for vuelta in 0..1500 {
+        let mut copia = if vuelta % 2 == 0 { MKV.to_vec() } else { MKV_SIN_INDICE.to_vec() };
+        for _ in 0..4 {
+            semilla = semilla.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            // La mitad de los cambios, en el comienzo, donde están los datos de las pistas.
+            let donde = if semilla & 1 == 0 { (semilla >> 8) as usize % 700 } else { (semilla >> 8) as usize % copia.len() };
+            copia[donde] = (semilla >> 24) as u8;
+        }
+        std::fs::write(&ruta, &copia).unwrap();
+        if let Ok(mut c) = crate::video::contenedor::abrir(&ruta) {
+            let mut una = Vec::new();
+            for _ in 0..200 {
+                if !matches!(c.leer(&mut una), Ok(Some(_))) {
+                    break;
+                }
+            }
+            let _ = c.saltar(1_000_000);
+            let _ = c.leer(&mut una);
+        }
+    }
+    assert!(partida.elapsed() < Duration::from_secs(60), "tarda demasiado: {:?}", partida.elapsed());
+}
+
+/// Con un decodificador de verdad (ffmpeg, si está), las tres maneras dan las 48 imágenes.
+#[cfg(not(target_os = "android"))]
+#[test]
+fn con_ffmpeg_tambien_se_decodifican_el_mp4_en_pedazos_y_el_mkv() {
+    if !crate::video::programa::disponible() {
+        return;
+    }
+    for (nombre, archivo) in [("pedazos.mp4", PEDAZOS), ("prueba.mkv", MKV), ("sin-indice.mkv", MKV_SIN_INDICE)] {
+        let m = crate::video::medir(&en_archivo(nombre, archivo)).unwrap();
+        assert_eq!((m.comprimidas, m.imagenes), (48, 48), "{nombre}");
+        let mini = crate::video::miniatura(&en_archivo(nombre, archivo), None, 80, 48).unwrap();
+        assert_eq!(mini.rgba.len(), 80 * 48 * 4, "{nombre}");
+    }
+}
+
+/// El sonido de esas otras clases de archivo también lo lee el motor de música.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn el_sonido_de_un_mkv_y_de_un_mp4_en_pedazos_tambien_se_lee() {
+    for (nombre, archivo) in [("pedazos.mp4", PEDAZOS), ("prueba.mkv", MKV)] {
+        let mut fuente = crate::sonido::abrir_fuente(&en_archivo(nombre, archivo)).unwrap_or_else(|e| panic!("{nombre}: {e}"));
+        assert_eq!(fuente.frecuencia, 48000, "{nombre}");
+        let (mut tramo, mut muestras) = (Vec::new(), 0usize);
+        while fuente.siguiente(&mut tramo).unwrap() {
+            muestras += tramo.len();
+        }
+        let segundos = muestras as f64 / 2.0 / 48000.0;
+        assert!((segundos - 2.0).abs() < 0.1, "{nombre}: {segundos} s de sonido");
+    }
+}
+
+// ---------- Subtítulos ----------
+
+#[test]
+fn los_subtitulos_se_leen_con_sus_tiempos_y_sin_sus_marcas() {
+    use crate::video::subtitulos::{a_texto, Subtitulos};
+    let srt = "1\r\n00:00:01,000 --> 00:00:02,500\r\n<i>Hola,</i> ¿cómo estás?\r\n\r\n2\r\n00:00:03,000 --> 00:00:04,000 X1:100 Y1:200\r\n{\\an8}Dos renglones\r\nque van juntos\r\n\r\nesto no es nada\r\n\r\n00:01:02,5 --> 0:01:03\r\nSin número, y con los tiempos escritos de otra manera\r\n\r\n4\r\n00:00:09,000 --> 00:00:08,000\r\nTermina antes de empezar: no vale\r\n";
+    let s = Subtitulos::de_texto(srt);
+    assert_eq!(s.cuantos(), 3);
+    assert_eq!(s.en(999_999), None);
+    assert_eq!(s.en(1_000_000), Some("Hola, ¿cómo estás?"));
+    assert_eq!(s.en(2_499_999), Some("Hola, ¿cómo estás?"));
+    assert_eq!(s.en(2_500_000), None, "entre uno y otro no hay nada");
+    assert_eq!(s.en(3_500_000), Some("Dos renglones\nque van juntos"));
+    assert_eq!(s.en(62_700_000), Some("Sin número, y con los tiempos escritos de otra manera"));
+    assert_eq!(s.en(8_500_000), None);
+    // WebVTT: con punto, sin horas, con un título arriba.
+    let vtt = Subtitulos::de_texto("WEBVTT\n\nNOTE algo\n\n00:01.000 --> 00:02.000 align:center\n<v Ana>Hola\n\n01:00:00.000 --> 01:00:01.000\nUna hora después\n");
+    assert_eq!((vtt.en(1_500_000), vtt.en(3_600_500_000)), (Some("Hola"), Some("Una hora después")));
+    // Si dos se pisan, vale el que empezó último.
+    let pisados = Subtitulos::de_texto("00:00:01,000 --> 00:00:05,000\nLargo\n\n00:00:02,000 --> 00:00:03,000\nCorto\n");
+    assert_eq!((pisados.en(1_500_000), pisados.en(2_500_000), pisados.en(4_000_000)), (Some("Largo"), Some("Corto"), Some("Largo")));
+    // Las letras: UTF-8 con y sin marca, UTF-16, y la codificación antigua de Windows.
+    assert_eq!(a_texto("año".as_bytes()), "año");
+    assert_eq!(a_texto(&[0xEF, 0xBB, 0xBF, b'a', 0xC3, 0xB1, b'o']), "año");
+    assert_eq!(a_texto(&[0xFF, 0xFE, b'a', 0, 0xF1, 0, b'o', 0]), "año");
+    assert_eq!(a_texto(&[b'a', 0xF1, b'o', 0x85]), "año…");
+    // Cualquier cosa que no sea un archivo de subtítulos da cero textos, sin caerse.
+    assert_eq!(Subtitulos::de_texto("--> --> -->\n99999999999999999999:00 --> x\n\n-->").cuantos(), 0);
+    let mut semilla = 99u32;
+    for _ in 0..500 {
+        let mut copia = srt.as_bytes().to_vec();
+        for _ in 0..6 {
+            semilla = semilla.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let donde = (semilla >> 8) as usize % copia.len();
+            copia[donde] = (semilla >> 24) as u8;
+        }
+        let s = Subtitulos::de_texto(&a_texto(&copia));
+        let _ = s.en(1_500_000);
+    }
+}
+
+#[test]
+fn los_subtitulos_de_un_video_son_el_archivo_de_su_mismo_nombre() {
+    use crate::video::subtitulos::Subtitulos;
+    let dir = carpeta();
+    let video = dir.join("Mi Paseo.mkv");
+    std::fs::write(&video, MKV).unwrap();
+    assert!(Subtitulos::de(&video).is_none(), "sin archivo al lado no hay subtítulos");
+    let uno = "00:00:00,500 --> 00:00:01,500\n";
+    std::fs::write(dir.join("Otro video.srt"), format!("{uno}De otro\n")).unwrap();
+    std::fs::write(dir.join("Mi Paseo 2.srt"), format!("{uno}Del dos\n")).unwrap();
+    assert!(Subtitulos::de(&video).is_none(), "los de otros videos no son suyos");
+    // Con el idioma entremedio vale; si hay varios, gana el español; y gana a todos el de su nombre justo.
+    std::fs::write(dir.join("Mi Paseo.en.srt"), format!("{uno}Hello\n")).unwrap();
+    assert_eq!(Subtitulos::de(&video).unwrap().1.en(1_000_000), Some("Hello"));
+    std::fs::write(dir.join("mi paseo.ES.vtt"), format!("WEBVTT\n\n{}Hola\n", uno.replace(',', "."))).unwrap();
+    assert_eq!(Subtitulos::de(&video).unwrap().1.en(1_000_000), Some("Hola"));
+    std::fs::write(dir.join("Mi Paseo.srt"), format!("{uno}El suyo\n")).unwrap();
+    assert_eq!(Subtitulos::de(&video).unwrap().1.en(1_000_000), Some("El suyo"));
+    // Uno vacío (o que no es de subtítulos) no cuenta: se usa el siguiente.
+    std::fs::write(dir.join("Mi Paseo.srt"), "nada").unwrap();
+    assert_eq!(Subtitulos::de(&video).unwrap().1.en(1_000_000), Some("Hola"));
 }

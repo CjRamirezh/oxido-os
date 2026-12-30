@@ -835,10 +835,13 @@ por red.
 La app **Videos** muestra los videos de la carpeta Videos (la que se ve por USB, junto a
 Documentos y Música) y los reproduce: pausa, una barra para ir a cualquier momento, diez segundos
 atrás o adelante, pantalla completa, y al volver a abrir un video sigue donde quedó (también
-después de apagar la tablet). Abre archivos
-MP4 (también `.m4v` y `.mov`) con video H.264 y sonido AAC, que es como graban los teléfonos y
-como viene casi todo lo que se baja. Un video grabado con el teléfono de costado o parado se
-muestra derecho. Archivos también los abre ahí («Abrir en Videos»).
+después de apagar la tablet). Abre las dos clases de archivo corrientes: MP4 (también `.m4v` y
+`.mov`, y los MP4 «en pedazos» que dejan las transmisiones) y Matroska (`.mkv`), con video H.264
+o HEVC, que es como graban los teléfonos y como viene casi todo lo que se baja. El sonido se oye
+si viene en AAC, MP3, Vorbis o FLAC; muchas películas en `.mkv` lo traen en AC-3 o DTS, y esas
+se ven sin sonido. Un video grabado con el teléfono de costado o parado se muestra derecho.
+Si junto al video hay un archivo de subtítulos con su mismo nombre (`pelicula.srt`, o
+`pelicula.es.srt`; también `.vtt`), se muestran sobre la imagen, con un botón para esconderlos. Archivos también los abre ahí («Abrir en Videos»).
 
 | | |
 |---|---|
@@ -846,10 +849,14 @@ muestra derecho. Archivos también los abre ahí («Abrir en Videos»).
 
 **Cómo está hecho.** Son cuatro piezas, cada una reemplazable (`src/video/`):
 
-1. **Leer el archivo** (`mp4.rs`, hecho aquí). Un MP4 guarda las imágenes comprimidas en cualquier
-   orden y trae aparte unas tablas que dicen dónde está cada una, cuándo se muestra y desde cuáles
-   se puede empezar a mirar. Como los archivos vienen de fuera, nada de lo que dicen se cree sin
-   revisarlo: una prueba le cambia bytes al azar miles de veces y el lector nunca se cae.
+1. **Leer el archivo** (hecho aquí; `contenedor.rs` reconoce la clase por sus primeros bytes). Un
+   MP4 (`mp4.rs`) guarda las imágenes comprimidas en cualquier orden y trae aparte unas tablas que
+   dicen dónde está cada una, cuándo se muestra y desde cuáles se puede empezar a mirar; uno «en
+   pedazos» trae una tabla chica delante de cada pedazo. Un Matroska (`mkv.rs`) no trae tablas:
+   las imágenes vienen en tandas, intercaladas con el sonido, y se van encontrando al leer; para
+   saltar trae un índice, y si no lo trae se busca la tanda mirando el comienzo de cada una. Como
+   los archivos vienen de fuera, nada de lo que dicen se cree sin revisarlo: unas pruebas les
+   cambian bytes al azar miles de veces y los lectores nunca se caen ni se quedan pegados.
 2. **Decodificar**. En la tablet lo hace el chip de video, sin gastar procesador (más abajo). En el
    simulador del PC lo hace el programa `ffmpeg`, si está instalado: sirve para probar todo lo
    demás sin la tablet. Un equipo sin ninguna de las dos cosas guarda los videos y dice que no
@@ -887,9 +894,10 @@ pantalla no se apaga sola; si se apaga con el
 botón, si se sale de la app o si se sacan los audífonos, el video queda en pausa; los botones del
 cable de los audífonos y los de un parlante Bluetooth pausan y saltan diez segundos.
 
-**Qué está comprobado.** En el PC, con 29 pruebas que corren solas: el lector de MP4 contra un video
-hecho con `ffmpeg` (con imágenes fuera de orden y sonido), otro en HEVC y otro cuyo sonido dura
-más que la imagen; el reproductor entregando cada imagen a su hora, saltar, el final, las
+**Qué está comprobado.** En el PC, con 36 pruebas que corren solas: los lectores contra videos
+hechos con `ffmpeg` (un MP4 con imágenes fuera de orden y sonido, el mismo «en pedazos», en
+Matroska con y sin índice, otro en HEVC y otro cuyo sonido dura más que la imagen); los
+subtítulos; el reproductor entregando cada imagen a su hora, saltar, el final, las
 miniaturas, el hueco del dibujante, la app entera manejada a toques y el sistema pintado como en
 la tablet, con `ffmpeg` decodificando de verdad.
 
@@ -924,8 +932,8 @@ ninguna orden puede medir: un punto recorre una línea y llega a su marca justo 
 clic, una vez por segundo.
 
 **Lo que falta.** Que una persona lo mire y lo oiga; que a 60 cuadros por segundo sea parejo;
-otros formatos de archivo (MKV, y los MP4 «en pedazos» que usan las transmisiones); subtítulos;
-elegir entre varias pistas de sonido; y descontar el atraso de un parlante Bluetooth, que suena
+el sonido en AC-3 y DTS, y los videos en VP9 (los `.webm`); los subtítulos que vienen dentro
+del propio archivo (hoy solo los de un archivo aparte); elegir entre varias pistas de sonido; y descontar el atraso de un parlante Bluetooth, que suena
 un poco después de lo que la tablet cree. La imagen todavía se copia una vez, del decodificador
 a la memoria del escalador: los dos chips podrían compartirla.
 
@@ -1121,9 +1129,9 @@ que en el programa de origen: eso no se comparó.
 
 No comprobado: documentos grandes o complejos de otras personas, el uso con el dedo y las
 animaciones de una presentación hecha en PowerPoint (solo la de ejemplo, hecha con DeckCraft).
-La variante que corre como app de Android no se probó con estas apps: sus motores compilan para
-el procesador de 32 bits de esa variante, pero la variante misma no compila desde antes, por el
-código del sonido y del Wi-Fi sin Android, que supone 64 bits.
+La variante que corre como app de Android no se probó con estas apps. Estuvo un tiempo sin
+compilar (el código del sonido y del Wi-Fi sin Android suponía 64 bits, y esa variante es de 32);
+desde el 30-12-2026 compila de nuevo, pero no se ha vuelto a instalar en ningún equipo.
 
 ## El kernel
 
@@ -1166,8 +1174,9 @@ src/directo/        sin Android: pantalla (pantalla.rs elige entre DRM/KMS —km
                     sensor de movimiento), video.rs (el chip que decodifica video), escalador.rs (el
                     chip que lo deja del tamaño de la pantalla) y empuje.rs (subirles la frecuencia
                     a los procesadores, de diagnóstico)
-src/video/          el reproductor de video: mp4.rs (leer el archivo), programa.rs (decodificar con
-                    ffmpeg, en el PC) y el hilo que tiene las imágenes listas a su hora
+src/video/          el reproductor de video: contenedor.rs, mp4.rs y mkv.rs (leer el archivo),
+                    subtitulos.rs, programa.rs (decodificar con ffmpeg, en el PC) y el hilo que
+                    tiene las imágenes listas a su hora
 src/sonido/         el sonido sin Android: alsa.rs (mezclador, salidas y entradas, hablándole al
                     kernel), remuestreo.rs (cambiar de frecuencia) y el hilo que decodifica y toca
 src/wifi/           el Wi-Fi: netlink.rs y nl80211.rs (hablarle al Wi-Fi del kernel), wpa.rs

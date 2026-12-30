@@ -17,8 +17,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
-/// Las clases de archivo que abre la app (todas son la misma caja, MP4, con otro apellido).
-pub const TIPOS: [&str; 4] = ["mp4", "m4v", "mov", "3gp"];
+/// Las clases de archivo que abre la app: MP4 con sus varios apellidos, y Matroska (un `.webm` es
+/// un Matroska con formatos de imagen que todavía no se reproducen: aparece, y dice por qué no).
+pub const TIPOS: [&str; 6] = ["mp4", "m4v", "mov", "3gp", "mkv", "webm"];
 
 /// El nombre con que la app le pide al dibujante de Óxido OS que pinte la imagen del video.
 pub const TEXTURA: TextureId = TextureId::User(0x7669_6465_6f);
@@ -85,6 +86,9 @@ pub struct Abierto {
     pub termino: bool,
     /// Mientras se arrastra la barra de tiempo: el momento que marca el dedo.
     arrastre: Option<f64>,
+    /// Los subtítulos, si el video tiene un archivo de subtítulos al lado, y si se muestran.
+    subtitulos: Option<crate::video::subtitulos::Subtitulos>,
+    pub con_subtitulos: bool,
 }
 
 /// La miniatura de un video de la lista.
@@ -128,6 +132,8 @@ pub struct VideoState {
     /// Dónde quedó cada video la última vez que se cerró, para seguir desde ahí.
     quedo_en: HashMap<PathBuf, f64>,
     completa: bool,
+    /// Si la persona quiere ver los subtítulos de los videos que los traigan (vale para el siguiente).
+    con_subtitulos: bool,
 }
 
 /// Lo que el dibujante tiene que hacer con la imagen del video después de un fotograma.
@@ -175,6 +181,16 @@ impl Abierto {
 
     pub fn datos(&self) -> &Datos {
         &self.reproductor.datos
+    }
+
+    /// ¿Tiene subtítulos este video?
+    pub fn tiene_subtitulos(&self) -> bool {
+        self.subtitulos.is_some()
+    }
+
+    /// El subtítulo que va cuando el video está en `segundos`, si se están mostrando.
+    pub fn subtitulo(&self, segundos: f64) -> Option<&str> {
+        self.subtitulos.as_ref().filter(|_| self.con_subtitulos).and_then(|s| s.en((segundos * 1e6) as i64))
     }
 
     /// ¿Está saliendo su sonido por la salida del sistema?
@@ -332,7 +348,7 @@ impl Abierto {
 
 impl VideoState {
     pub fn new(dir: PathBuf) -> Self {
-        VideoState { dir, videos: Vec::new(), mirada: false, miniaturas: HashMap::new(), hilo_de_miniaturas: None, ocupado: Arc::new(AtomicBool::new(false)), abierto: None, mensaje: None, dibujante_propio: false, pedir_fotograma: false, a_la_vista: None, para_el_dibujante: None, quitar_del_dibujante: false, fabrica: None, quedo_en: HashMap::new(), completa: false }
+        VideoState { dir, videos: Vec::new(), mirada: false, miniaturas: HashMap::new(), hilo_de_miniaturas: None, ocupado: Arc::new(AtomicBool::new(false)), abierto: None, mensaje: None, dibujante_propio: false, pedir_fotograma: false, a_la_vista: None, para_el_dibujante: None, quitar_del_dibujante: false, fabrica: None, quedo_en: HashMap::new(), completa: false, con_subtitulos: true }
     }
 
     /// La carpeta de videos lista, con el video de ejemplo la primera vez. (Si la persona lo
@@ -486,6 +502,8 @@ impl VideoState {
             salto: None,
             termino: false,
             arrastre: None,
+            subtitulos: crate::plataforma::protegido("leer los subtítulos", || crate::video::subtitulos::Subtitulos::de(ruta)).ok().flatten().map(|(_, s)| s),
+            con_subtitulos: self.con_subtitulos,
         };
         // Si se dejó a medias, sigue desde ahí (salvo que estuviera recién empezado o por terminar).
         if let Some(quedo) = self.quedo_en.get(ruta).copied().filter(|q| *q > 5.0 && *q < a.duracion() - 10.0) {
@@ -504,6 +522,9 @@ impl VideoState {
         let Some(a) = self.abierto.take() else { return };
         self.ocupado.store(false, Ordering::Relaxed);
         self.completa = a.completa;
+        if a.subtitulos.is_some() {
+            self.con_subtitulos = a.con_subtitulos;
+        }
         if a.termino {
             self.quedo_en.remove(&a.ruta);
         } else {
@@ -807,7 +828,7 @@ impl OsApp {
             if v.videos.is_empty() {
                 ui.add_space(30.0);
                 heading(ui, pal, "Todavía no hay videos");
-                ui.label(RichText::new("Conecta la tablet a un computador con el cable USB y copia tus videos a la carpeta Videos. Se reproducen los archivos MP4 (también .m4v y .mov) con video H.264.").size(15.0).color(pal.sub));
+                ui.label(RichText::new("Conecta la tablet a un computador con el cable USB y copia tus videos a la carpeta Videos. Se reproducen los archivos MP4 (también .m4v y .mov) y MKV con video H.264 o HEVC.").size(15.0).color(pal.sub));
                 return;
             }
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -864,6 +885,7 @@ impl OsApp {
             Alternar,
             Saltar(f64),
             Completa,
+            Subtitulos,
             Cerrar,
         }
         let ctx = ui.ctx().clone();
@@ -930,6 +952,24 @@ impl OsApp {
             p.text(zona.center(), Align2::CENTER_CENTER, "Abriendo el video…", FontId::proportional(18.0), Color32::from_gray(170));
         }
 
+        // El subtítulo de este momento, abajo y al centro de la imagen: letras blancas con borde
+        // negro, para que se lean sobre cualquier cosa. Con los controles a la vista, sube un poco.
+        let controles = !a.reproduciendo || ahora < a.controles_hasta || a.arrastre.is_some();
+        if let Some(texto) = a.subtitulo(posicion) {
+            let letra = FontId::proportional((donde.height() / 17.0).clamp(15.0, 34.0));
+            let mut y = donde.bottom().min(zona.bottom() - if controles { 84.0 } else { 0.0 }) - letra.size * 0.6;
+            for renglon in texto.lines().rev().take(4) {
+                let letras = p.layout(renglon.to_string(), letra.clone(), Color32::WHITE, donde.width() * 0.92);
+                let esquina = pos2(donde.center().x - letras.size().x / 2.0, y - letras.size().y);
+                let borde = (letra.size / 14.0).max(1.2);
+                for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0), (0.0, -1.4), (0.0, 1.4), (-1.4, 0.0), (1.4, 0.0)] {
+                    p.galley_with_override_text_color(esquina + vec2(dx * borde, dy * borde), letras.clone(), Color32::BLACK);
+                }
+                p.galley(esquina, letras.clone(), Color32::WHITE);
+                y -= letras.size().y;
+            }
+        }
+
         // Los controles: siempre a la vista con el video detenido; corriendo, un rato tras el último toque.
         if fondo.clicked() {
             a.controles_hasta = if a.reproduciendo && ahora < a.controles_hasta { 0.0 } else { ahora + CONTROLES_A_LA_VISTA };
@@ -983,7 +1023,9 @@ impl OsApp {
             let abajo = Rect::from_min_max(pos2(zona.left(), zona.bottom() - 76.0), zona.max);
             velo(&p, abajo, Color32::TRANSPARENT, Color32::from_black_alpha(190));
             let y = abajo.bottom() - 30.0;
-            let barra = Rect::from_min_max(pos2(zona.left() + 92.0, y - 16.0), pos2(zona.right() - 150.0, y + 16.0));
+            // (A la derecha van la duración y los botones: uno más si el video trae subtítulos.)
+            let de_botones = if a.tiene_subtitulos() { 204.0 } else { 150.0 };
+            let barra = Rect::from_min_max(pos2(zona.left() + 92.0, y - 16.0), pos2(zona.right() - de_botones, y + 16.0));
             let resp = labeled(ui, barra, Id::unique("video_barra"), Sense::click_and_drag(), "Posición del video");
             let en_la_barra = |x: f32| ((x - barra.left()) / barra.width()).clamp(0.0, 1.0) as f64 * duracion;
             if resp.dragged() {
@@ -1007,6 +1049,25 @@ impl OsApp {
             p.circle_filled(pos2(linea.left() + linea.width() * parte, linea.center().y), if resp.dragged() { 10.0 } else { 7.5 }, acento);
             p.text(pos2(zona.left() + 24.0, y), Align2::LEFT_CENTER, fmt_time(marcada), FontId::proportional(14.5), blanco);
             p.text(pos2(barra.right() + 16.0, y), Align2::LEFT_CENTER, fmt_time(duracion), FontId::proportional(14.5), blanco);
+            // Si el video trae subtítulos, un botón para esconderlos o mostrarlos.
+            if a.tiene_subtitulos() {
+                let (se_ven, centro) = (a.con_subtitulos, pos2(zona.right() - 98.0, y));
+                if boton(ui, centro, 22.0, if se_ven { "Ocultar los subtítulos" } else { "Mostrar los subtítulos" }, Color32::from_black_alpha(90), |p, c, r, col| {
+                    // Un recuadro con dos renglones; tachado si están escondidos.
+                    let col = if se_ven { col } else { col.gamma_multiply(0.55) };
+                    let s = Stroke::new(2.0, col);
+                    p.rect_stroke(Rect::from_center_size(c, vec2(r * 1.15, r * 0.82)), 3.0, s, egui::StrokeKind::Middle);
+                    p.line_segment([c + vec2(-r * 0.34, -r * 0.08), c + vec2(r * 0.34, -r * 0.08)], s);
+                    p.line_segment([c + vec2(-r * 0.2, r * 0.16), c + vec2(r * 0.2, r * 0.16)], s);
+                    if !se_ven {
+                        p.line_segment([c + vec2(-r * 0.6, r * 0.6), c + vec2(r * 0.6, -r * 0.6)], Stroke::new(2.2, Color32::WHITE));
+                    }
+                })
+                .clicked()
+                {
+                    pedido = Some(Pedido::Subtitulos);
+                }
+            }
             let completa = a.completa;
             if boton(ui, pos2(zona.right() - 44.0, y), 22.0, if completa { "Salir de la pantalla completa" } else { "Pantalla completa" }, Color32::from_black_alpha(90), |p, c, r, col| {
                 // Cuatro esquinas: hacia afuera para agrandar, hacia adentro para volver.
@@ -1063,6 +1124,7 @@ impl OsApp {
                 a.controles_hasta = ahora + CONTROLES_A_LA_VISTA;
             }
             Some(Pedido::Completa) => a.completa = !a.completa,
+            Some(Pedido::Subtitulos) => a.con_subtitulos = !a.con_subtitulos,
             Some(Pedido::Cerrar) => self.video.cerrar(&mut self.music),
             None => {}
         }

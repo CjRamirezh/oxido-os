@@ -69,7 +69,7 @@ pub fn meta(id: AppId) -> AppMeta {
             "Óxido OS",
             "Multimedia",
             "Mira tus videos",
-            "Reproductor de video hecho en Rust: abre archivos MP4 (también .m4v y .mov) con video H.264 y sonido AAC. En la tablet las imágenes las decodifica el chip de video, sin gastar procesador. Tiene pausa, barra para saltar, diez segundos atrás o adelante y pantalla completa, y recuerda dónde quedó cada video. Trae un video de ejemplo.",
+            "Reproductor de video hecho en Rust: abre archivos MP4 (también .m4v y .mov) y MKV con video H.264 o HEVC. En la tablet las imágenes las decodifica el chip de video, sin gastar procesador. Tiene pausa, barra para saltar, diez segundos atrás o adelante y pantalla completa, y recuerda dónde quedó cada video. Trae un video de ejemplo.",
             &["Reproducir sonido", "Leer los videos"],
             false,
         ),

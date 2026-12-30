@@ -68,6 +68,12 @@ pub struct PistaDeVideo {
     pub muestras: Vec<Muestra>,
     /// De cuántos bytes es el largo que precede a cada trozo de una imagen.
     largo_de_trozo: usize,
+    /// Lo que hace falta para seguir armando la lista cuando el video viene «en pedazos»: el
+    /// número de la pista, su escala de tiempo y dónde empieza la película dentro de ella.
+    numero: u32,
+    escala: u32,
+    parte_en: i64,
+    en_blanco: i64,
     /// Los datos generales del video, ya con sus marcas: van delante de cada imagen clave.
     pub cabecera: Vec<u8>,
 }
@@ -167,7 +173,10 @@ pub fn leer<R: Read + Seek>(archivo: &mut R) -> Result<Mp4, String> {
     let total = archivo.seek(SeekFrom::End(0)).map_err(error)?;
     let mut p = 0u64;
     let mut tablas: Option<Vec<u8>> = None;
-    let mut en_pedazos = false;
+    // Un video «en pedazos» trae, en vez de una tabla al comienzo, una tabla chica delante de
+    // cada pedazo: se juntan todas (dónde empieza cada una en el archivo, y su contenido).
+    let mut pedazos: Vec<(u64, Vec<u8>)> = Vec::new();
+    let mut peso_de_los_pedazos = 0u64;
     let mut reconocido = false;
     while p + 8 <= total {
         archivo.seek(SeekFrom::Start(p)).map_err(error)?;
@@ -189,7 +198,17 @@ pub fn leer<R: Read + Seek>(archivo: &mut R) -> Result<Mp4, String> {
         }
         match &tipo {
             b"ftyp" | b"mdat" | b"free" | b"wide" | b"skip" => reconocido = true,
-            b"moof" => en_pedazos = true,
+            b"moof" => {
+                reconocido = true;
+                let adentro = largo - de_cabeza;
+                peso_de_los_pedazos += adentro;
+                if peso_de_los_pedazos > TOPE_DE_TABLAS {
+                    return Err("las tablas del archivo pesan demasiado: está dañado".into());
+                }
+                let mut datos = vec![0u8; adentro as usize];
+                archivo.read_exact(&mut datos).map_err(error)?;
+                pedazos.push((p, datos));
+            }
             b"moov" => {
                 reconocido = true;
                 let adentro = largo - de_cabeza;
@@ -208,8 +227,18 @@ pub fn leer<R: Read + Seek>(archivo: &mut R) -> Result<Mp4, String> {
         return Err(if reconocido { "el archivo está incompleto: le faltan sus tablas (se cortó al copiarlo, o al grabarlo)".into() } else { "no es un archivo MP4".into() });
     };
     let mut mp4 = de_tablas(&tablas, total)?;
-    if en_pedazos && mp4.video.as_ref().is_some_and(|v| v.muestras.is_empty()) {
-        return Err("el video viene partido en pedazos (MP4 fragmentado), y eso todavía no se reproduce".into());
+    if !pedazos.is_empty() {
+        if let Some(pista) = &mut mp4.video {
+            let de_fabrica = valores_de_fabrica(&tablas, pista.numero);
+            let mut dts = i64::MIN;
+            for (donde, pedazo) in &pedazos {
+                // Un pedazo dañado se salta: el video sigue con el siguiente.
+                let _ = agregar_pedazo(pista, pedazo, *donde, total, de_fabrica, &mut dts);
+            }
+            if let (Some(primera), Some(ultima)) = (pista.muestras.iter().map(|m| m.pts).min(), pista.muestras.iter().map(|m| m.pts).max()) {
+                mp4.duracion = mp4.duracion.max((ultima - primera.min(0)) as f64 / 1e6);
+            }
+        }
     }
     if let Some(v) = &mp4.video {
         if v.muestras.is_empty() {
@@ -436,7 +465,9 @@ fn pista_de_video(trak: &[u8], mdia: &[u8], escala_general: u32, total: u64) -> 
             i += 1;
         }
     }
-    Ok(Ok(PistaDeVideo { codec, ancho, alto, giro: giro_de(caja(trak, b"tkhd")), muestras, largo_de_trozo, cabecera }))
+    // El número de la pista: va en su cabecera, después de las fechas.
+    let numero = caja(trak, b"tkhd").and_then(|d| d.get(if d.first() == Some(&1) { 20..24 } else { 12..16 })).map_or(0, |b| u32::from_be_bytes(b.try_into().unwrap()));
+    Ok(Ok(PistaDeVideo { codec, ancho, alto, giro: giro_de(caja(trak, b"tkhd")), muestras, largo_de_trozo, cabecera, numero, escala, parte_en, en_blanco }))
 }
 
 /// El giro que anota la pista: viene como una tabla de números para girar y deformar la imagen;
@@ -457,7 +488,7 @@ fn giro_de(tkhd: Option<&[u8]>) -> u16 {
 
 /// Los datos generales de un video H.264 (caja `avcC`): de cuántos bytes es el largo de cada
 /// trozo, y los datos mismos (SPS y PPS) ya con sus marcas delante.
-fn cabecera_h264(d: &[u8]) -> Result<(usize, Vec<u8>), String> {
+pub(super) fn cabecera_h264(d: &[u8]) -> Result<(usize, Vec<u8>), String> {
     let mut c = Cursor::nuevo(d);
     c.saltar(4)?;
     let largo_de_trozo = (c.u8()? & 3) as usize + 1;
@@ -474,7 +505,7 @@ fn cabecera_h264(d: &[u8]) -> Result<(usize, Vec<u8>), String> {
 }
 
 /// Lo mismo para HEVC (caja `hvcC`): ahí vienen en listas, una por tipo de dato.
-fn cabecera_hevc(d: &[u8]) -> Result<(usize, Vec<u8>), String> {
+pub(super) fn cabecera_hevc(d: &[u8]) -> Result<(usize, Vec<u8>), String> {
     let mut c = Cursor::nuevo(d);
     c.saltar(21)?;
     let largo_de_trozo = (c.u8()? & 3) as usize + 1;
@@ -524,34 +555,112 @@ impl PistaDeVideo {
         let desde = salida.len();
         salida.resize(desde + m.largo as usize, 0);
         archivo.seek(SeekFrom::Start(m.desde)).and_then(|_| archivo.read_exact(&mut salida[desde..])).map_err(|e| format!("no se pudo leer el video: {e}"))?;
-        self.poner_marcas(salida, desde)
+        poner_marcas(salida, desde, self.largo_de_trozo)
     }
+}
 
-    /// Cambia, de `desde` en adelante, el largo que precede a cada trozo por la marca fija.
-    fn poner_marcas(&self, datos: &mut Vec<u8>, desde: usize) -> Result<(), String> {
-        let n = self.largo_de_trozo;
-        let mal = || "una imagen del video está dañada".to_string();
-        if n == 4 {
-            // El caso de siempre: el largo ocupa lo mismo que la marca, y se cambia en su lugar.
-            let mut p = desde;
-            while p < datos.len() {
-                let cabeza = datos.get(p..p + 4).ok_or_else(mal)?;
-                let largo = u32::from_be_bytes(cabeza.try_into().unwrap()) as usize;
-                datos[p..p + 4].copy_from_slice(&MARCA);
-                p = p.checked_add(4 + largo).filter(|f| *f <= datos.len()).ok_or_else(mal)?;
-            }
-            return Ok(());
+/// Cambia, de `desde` en adelante, el largo que precede a cada trozo por la marca fija.
+pub(super) fn poner_marcas(datos: &mut Vec<u8>, desde: usize, n: usize) -> Result<(), String> {
+    let mal = || "una imagen del video está dañada".to_string();
+    if n == 4 {
+        // El caso de siempre: el largo ocupa lo mismo que la marca, y se cambia en su lugar.
+        let mut p = desde;
+        while p < datos.len() {
+            let cabeza = datos.get(p..p + 4).ok_or_else(mal)?;
+            let largo = u32::from_be_bytes(cabeza.try_into().unwrap()) as usize;
+            datos[p..p + 4].copy_from_slice(&MARCA);
+            p = p.checked_add(4 + largo).filter(|f| *f <= datos.len()).ok_or_else(mal)?;
         }
-        let original = datos.split_off(desde);
-        let mut p = 0;
-        while p < original.len() {
-            let cabeza = original.get(p..p + n).ok_or_else(mal)?;
-            let largo = cabeza.iter().fold(0usize, |a, b| (a << 8) | *b as usize);
-            let trozo = original.get(p + n..p + n + largo).ok_or_else(mal)?;
-            datos.extend_from_slice(&MARCA);
-            datos.extend_from_slice(trozo);
-            p += n + largo;
-        }
-        Ok(())
+        return Ok(());
     }
+    let original = datos.split_off(desde);
+    let mut p = 0;
+    while p < original.len() {
+        let cabeza = original.get(p..p + n).ok_or_else(mal)?;
+        let largo = cabeza.iter().fold(0usize, |a, b| (a << 8) | *b as usize);
+        let trozo = original.get(p + n..p + n + largo).ok_or_else(mal)?;
+        datos.extend_from_slice(&MARCA);
+        datos.extend_from_slice(trozo);
+        p += n + largo;
+    }
+    Ok(())
+}
+
+/// Lo que un video «en pedazos» dice una sola vez, al comienzo, para todas las imágenes de una
+/// pista que no digan otra cosa: cuánto duran, cuánto pesan y qué marcas llevan (caja `trex`).
+fn valores_de_fabrica(moov: &[u8], pista: u32) -> (u32, u32, u32) {
+    let Some(mvex) = caja(moov, b"mvex") else { return (0, 0, 0) };
+    for (tipo, d) in cajas(mvex) {
+        if &tipo == b"trex" && d.len() >= 24 && u32::from_be_bytes(d[4..8].try_into().unwrap()) == pista {
+            let n = |i: usize| u32::from_be_bytes(d[i..i + 4].try_into().unwrap());
+            return (n(12), n(16), n(20));
+        }
+    }
+    (0, 0, 0)
+}
+
+/// Agrega a la lista las imágenes de un pedazo (caja `moof`, que empieza en `donde`). `dts` lleva
+/// la cuenta del tiempo entre un pedazo y el siguiente, por si alguno no dice dónde empieza
+/// (`i64::MIN` = todavía no se sabe).
+fn agregar_pedazo(pista: &mut PistaDeVideo, moof: &[u8], donde: u64, total: u64, de_fabrica: (u32, u32, u32), dts: &mut i64) -> Result<(), String> {
+    let a_millonesimas = |unidades: i64| (unidades.saturating_sub(pista.parte_en) as i128 * 1_000_000 / pista.escala.max(1) as i128).clamp(i64::MIN as i128, i64::MAX as i128) as i64;
+    for (tipo, traf) in cajas(moof) {
+        if &tipo != b"traf" {
+            continue;
+        }
+        // La cabecera del pedazo para una pista: de quién es, y sus valores para todas sus imágenes.
+        let mut c = Cursor::nuevo(caja(traf, b"tfhd").ok_or("pedazo sin cabecera")?);
+        let marcas = c.u32()? & 0x00FF_FFFF;
+        if c.u32()? != pista.numero {
+            continue;
+        }
+        let base = if marcas & 0x1 != 0 { c.u64()? } else { donde };
+        if marcas & 0x2 != 0 {
+            c.saltar(4)?;
+        }
+        let dura = if marcas & 0x8 != 0 { c.u32()? } else { de_fabrica.0 };
+        let pesa = if marcas & 0x10 != 0 { c.u32()? } else { de_fabrica.1 };
+        let lleva = if marcas & 0x20 != 0 { c.u32()? } else { de_fabrica.2 };
+        // En qué momento de la pista empieza.
+        if let Some(d) = caja(traf, b"tfdt") {
+            let mut c = Cursor::nuevo(d);
+            let version = c.u8()?;
+            c.saltar(3)?;
+            *dts = if version == 1 { c.u64()? as i64 } else { c.u32()? as i64 };
+        } else if *dts == i64::MIN {
+            *dts = 0;
+        }
+        // Las tandas de imágenes del pedazo. Si una no dice dónde están sus datos, siguen a los de la anterior.
+        let mut sigue_en = base;
+        for (tipo, d) in cajas(traf) {
+            if &tipo != b"trun" {
+                continue;
+            }
+            let mut c = Cursor::nuevo(d);
+            let version = c.u8()?;
+            let marcas = u32::from_be_bytes([0, c.u8()?, c.u8()?, c.u8()?]);
+            let cuantas = c.u32()? as usize;
+            if pista.muestras.len() + cuantas > TOPE_DE_MUESTRAS {
+                return Err("el video dice tener más imágenes de las que puede tener".into());
+            }
+            let mut desde = if marcas & 0x1 != 0 { base.wrapping_add(c.i32()? as i64 as u64) } else { sigue_en };
+            let de_la_primera = if marcas & 0x4 != 0 { Some(c.u32()?) } else { None };
+            for i in 0..cuantas {
+                let duracion = if marcas & 0x100 != 0 { c.u32()? } else { dura };
+                let largo = if marcas & 0x200 != 0 { c.u32()? } else { pesa };
+                let suyas = if marcas & 0x400 != 0 { c.u32()? } else { lleva };
+                let corrimiento = if marcas & 0x800 != 0 { if version == 0 { c.u32()? as i32 as i64 } else { c.i32()? as i64 } } else { 0 };
+                let suyas = de_la_primera.filter(|_| i == 0).unwrap_or(suyas);
+                if largo > TOPE_DE_UNA_IMAGEN || desde.checked_add(largo as u64).is_none_or(|fin| fin > total) {
+                    return Err("un pedazo del video dice tener imágenes que no están en el archivo".into());
+                }
+                // Una imagen es clave si no dice que depende de otras (el bit 16 de sus marcas).
+                pista.muestras.push(Muestra { desde, largo, dts: a_millonesimas(*dts).saturating_add(pista.en_blanco), pts: a_millonesimas(dts.saturating_add(corrimiento)).saturating_add(pista.en_blanco), clave: suyas & 0x0001_0000 == 0 });
+                *dts = dts.saturating_add(duracion as i64);
+                desde += largo as u64;
+            }
+            sigue_en = desde;
+        }
+    }
+    Ok(())
 }

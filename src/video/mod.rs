@@ -2,7 +2,8 @@
 //!
 //! Son cuatro piezas, cada una reemplazable:
 //!
-//! 1. **Leer el archivo** (`mp4.rs`): saca las imágenes comprimidas, con su momento.
+//! 1. **Leer el archivo** (`contenedor.rs`; `mp4.rs` y `mkv.rs` según la clase de archivo): saca
+//!    las imágenes comprimidas, con su momento.
 //! 2. **Decodificarlas** (`Decodificador`): de comprimidas a imágenes de verdad. En la tablet lo
 //!    hace el chip de video (`directo/video.rs`), sin gastar procesador; en el simulador del PC,
 //!    el programa `ffmpeg`, si está instalado (`programa.rs`). En las pruebas, uno de mentira.
@@ -16,12 +17,16 @@
 //! brillo de cada punto y otra, de la mitad del tamaño, con el color). Pasarlas a los colores de
 //! la pantalla se hace al dibujar, de una vez con el cambio de tamaño (`raster.rs`).
 
+pub mod contenedor;
+pub mod mkv;
 pub mod mp4;
+pub mod subtitulos;
 #[cfg(not(target_os = "android"))]
 pub mod programa;
 
 use crate::plataforma::registrar;
-use mp4::{Codec, PistaDeVideo};
+use contenedor::Contenedor;
+use mp4::Codec;
 use std::collections::{BTreeSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -149,22 +154,22 @@ pub trait Decodificador: Send {
     fn recoger(&mut self, destino: &mut Cuadro, espera: Duration) -> Result<Recogida, String>;
 }
 
-/// Quien sabe armar un decodificador para una pista. (Después de un salto se arma uno nuevo.)
-pub type Fabrica = Box<dyn Fn(&PistaDeVideo) -> Result<Box<dyn Decodificador>, String> + Send>;
+/// Quien sabe armar un decodificador para un video. (Después de un salto se arma uno nuevo.)
+pub type Fabrica = Box<dyn Fn(&Datos) -> Result<Box<dyn Decodificador>, String> + Send>;
 
 /// El decodificador de este equipo: el chip de video si el perfil dice cuál es y el kernel lo
 /// ofrece; si no, en un computador, el programa `ffmpeg`.
-pub fn decodificador_del_equipo(pista: &PistaDeVideo) -> Result<Box<dyn Decodificador>, String> {
+pub fn decodificador_del_equipo(pista: &Datos) -> Result<Box<dyn Decodificador>, String> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         let nombre = &crate::perfil::actual().sin_android.decodificador_de_video;
         if let Some(dispositivo) = (!nombre.is_empty()).then(|| crate::directo::video::buscar(nombre)).flatten() {
-            return crate::directo::video::Chip::abrir(&dispositivo, pista.codec, pista.ancho as usize, pista.alto as usize).map(|c| Box::new(c) as Box<dyn Decodificador>);
+            return crate::directo::video::Chip::abrir(&dispositivo, pista.codec, pista.ancho, pista.alto).map(|c| Box::new(c) as Box<dyn Decodificador>);
         }
     }
     #[cfg(not(target_os = "android"))]
     if programa::disponible() {
-        return programa::Programa::abrir(pista.codec, pista.ancho as usize, pista.alto as usize).map(|p| Box::new(p) as Box<dyn Decodificador>);
+        return programa::Programa::abrir(pista.codec, pista.ancho, pista.alto).map(|p| Box::new(p) as Box<dyn Decodificador>);
     }
     let _ = pista;
     Err("este equipo no tiene con qué decodificar video".into())
@@ -201,30 +206,7 @@ pub struct Datos {
 
 /// Lee de un archivo solo sus datos, sin abrir ningún decodificador (para la lista de videos).
 pub fn datos_de(ruta: &Path) -> Result<Datos, String> {
-    let mut archivo = std::fs::File::open(ruta).map_err(|e| e.to_string())?;
-    let mp4 = mp4::leer(&mut archivo)?;
-    datos(&mp4).map(|(d, _)| d)
-}
-
-fn datos(mp4: &mp4::Mp4) -> Result<(Datos, &PistaDeVideo), String> {
-    let Some(pista) = &mp4.video else {
-        return Err(match &mp4.video_desconocido {
-            Some(letras) => format!("el video viene en un formato que todavía no se reproduce ({letras})"),
-            None => "el archivo no trae video".into(),
-        });
-    };
-    let por_cuadro = pista.segundos_por_cuadro();
-    let ultima = pista.muestras.iter().map(|m| m.pts).max().unwrap_or(0) as f64 / 1e6 + por_cuadro;
-    let d = Datos {
-        ancho: pista.ancho as usize,
-        alto: pista.alto as usize,
-        giro: pista.giro,
-        duracion: if mp4.duracion > 0.0 { mp4.duracion.max(ultima) } else { ultima },
-        con_sonido: mp4.con_sonido,
-        codec: pista.codec,
-        cuadros_por_segundo: if por_cuadro > 0.0 { 1.0 / por_cuadro } else { 0.0 },
-    };
-    Ok((d, pista))
+    Ok(contenedor::abrir(ruta)?.datos().clone())
 }
 
 /// Lo que resultó de decodificar un video entero a todo lo que da el decodificador.
@@ -242,33 +224,38 @@ pub struct Medida {
 /// Decodifica un video entero sin mostrarlo, lo más rápido que se pueda, y cuenta. Sirve para
 /// saber cuánto da el decodificador de un equipo y si entrega todas las imágenes.
 pub fn medir(ruta: &Path) -> Result<Medida, String> {
-    let mut archivo = std::fs::File::open(ruta).map_err(|e| format!("no se pudo abrir: {e}"))?;
-    let mp4 = mp4::leer(&mut archivo)?;
-    let (datos, pista) = datos(&mp4)?;
-    let mut d = decodificador_del_equipo(pista)?;
+    let mut archivo = contenedor::abrir(ruta)?;
+    let datos = archivo.datos().clone();
+    let mut d = decodificador_del_equipo(&datos)?;
     let mut cuadro = Cuadro::default();
-    let (mut siguiente, mut imagenes, mut avisado, mut en_orden) = (0usize, 0usize, false, true);
+    let (mut comprimidas, mut imagenes, mut avisado, mut en_orden) = (0usize, 0usize, false, true);
     let mut entregados: BTreeSet<i64> = BTreeSet::new();
     let mut anterior = i64::MIN;
-    let mut datos_de_una = Vec::new();
-    let mut leida = false;
+    let mut una = Vec::new();
+    // La imagen ya leída que espera lugar en el decodificador, y si el archivo se acabó.
+    let (mut leida, mut fin): (Option<i64>, bool) = (None, false);
     let partida = std::time::Instant::now();
     let mut ultima = partida;
     loop {
-        while siguiente < pista.muestras.len() {
-            if !leida {
-                pista.leer_muestra(&mut archivo, siguiente, &mut datos_de_una)?;
-                leida = true;
-            }
-            let pts = pista.muestras[siguiente].pts;
-            if !d.entregar(&datos_de_una, pts)? {
+        while !fin {
+            let pts = match leida.take() {
+                Some(pts) => pts,
+                None => match archivo.leer(&mut una)? {
+                    Some(pts) => pts,
+                    None => {
+                        fin = true;
+                        break;
+                    }
+                },
+            };
+            if !d.entregar(&una, pts)? {
+                leida = Some(pts);
                 break;
             }
             entregados.insert(pts);
-            siguiente += 1;
-            leida = false;
+            comprimidas += 1;
         }
-        if siguiente >= pista.muestras.len() && !avisado {
+        if fin && !avisado {
             avisado = true;
             d.terminar()?;
         }
@@ -286,10 +273,10 @@ pub fn medir(ruta: &Path) -> Result<Medida, String> {
             Recogida::Fin => break,
         }
         if partida.elapsed() > Duration::from_secs(600) {
-            return Err(format!("demasiado tiempo: {imagenes} imágenes de {} comprimidas", pista.muestras.len()));
+            return Err(format!("demasiado tiempo: {imagenes} imágenes de {comprimidas} comprimidas"));
         }
     }
-    Ok(Medida { datos, comprimidas: pista.muestras.len(), imagenes, segundos: (ultima - partida).as_secs_f64(), en_orden })
+    Ok(Medida { datos, comprimidas, imagenes, segundos: (ultima - partida).as_secs_f64(), en_orden })
 }
 
 /// Una imagen chica de un video, para mostrarlo en una lista: de `ancho`×`alto` píxeles, en
@@ -305,44 +292,54 @@ pub struct Miniatura {
 /// más allá del comienzo, que suele ser negro. Con `fabrica`, decodifica con eso; si no, con lo
 /// que tenga el equipo.
 pub fn miniatura(ruta: &Path, fabrica: Option<&Fabrica>, ancho: usize, alto: usize) -> Result<Miniatura, String> {
-    let mut archivo = std::fs::File::open(ruta).map_err(|e| format!("no se pudo abrir: {e}"))?;
-    let mp4 = mp4::leer(&mut archivo)?;
-    let (datos, pista) = datos(&mp4)?;
+    let mut archivo = contenedor::abrir(ruta)?;
+    let datos = archivo.datos().clone();
     let mut d = match fabrica {
-        Some(f) => f(pista)?,
-        None => decodificador_del_equipo(pista)?,
+        Some(f) => f(&datos)?,
+        None => decodificador_del_equipo(&datos)?,
     };
-    // Se busca una imagen de la décima parte del video (a lo más, de los diez segundos): la
-    // primera imagen clave de ahí en adelante, que sale con decodificar una sola. Si no hay
-    // ninguna (un video corto, de una sola tanda), se parte de la clave anterior y se avanza
-    // hasta ese momento, sin pasar de unas decenas de imágenes.
+    // Se busca la imagen de la décima parte del video (a lo más, de los diez segundos): se parte
+    // de la imagen clave anterior y se avanza hasta ese momento, sin pasar de unas decenas de
+    // imágenes (si la clave queda lejos, sirve la que se alcance).
     let objetivo = ((datos.duracion * 0.1).min(10.0) * 1e6) as i64;
-    let desde = pista.muestras.iter().position(|m| m.clave && m.pts >= objetivo).unwrap_or_else(|| pista.clave_para(objetivo));
-    let saltar = pista.muestras[desde..].iter().filter(|m| m.pts < objetivo).count().min(90);
-    let hasta = desde + saltar + 24;
+    archivo.saltar(objetivo)?;
     let mut cuadro = Cuadro::default();
-    let (mut siguiente, mut avisado, mut comprimida, mut leida, mut salieron) = (desde, false, Vec::new(), false, 0usize);
+    let mut comprimida = Vec::new();
+    // Cuántas imágenes de antes del momento buscado se entregaron (salen primero, y se dejan pasar),
+    // cuántas de después, y cuántas han salido.
+    let (mut antes, mut despues, mut salieron) = (0usize, 0usize, 0usize);
+    let (mut leida, mut fin, mut avisado): (Option<i64>, bool, bool) = (None, false, false);
     let partida = std::time::Instant::now();
     loop {
-        while siguiente < pista.muestras.len() && siguiente < hasta {
-            if !leida {
-                pista.leer_muestra(&mut archivo, siguiente, &mut comprimida)?;
-                leida = true;
-            }
-            if !d.entregar(&comprimida, pista.muestras[siguiente].pts)? {
+        while !fin && despues < 24 && antes < 90 {
+            let pts = match leida.take() {
+                Some(pts) => pts,
+                None => match archivo.leer(&mut comprimida)? {
+                    Some(pts) => pts,
+                    None => {
+                        fin = true;
+                        break;
+                    }
+                },
+            };
+            if !d.entregar(&comprimida, pts)? {
+                leida = Some(pts);
                 break;
             }
-            siguiente += 1;
-            leida = false;
+            if pts < objetivo {
+                antes += 1;
+            } else {
+                despues += 1;
+            }
         }
-        if (siguiente >= pista.muestras.len() || siguiente >= hasta) && !avisado {
+        if (fin || despues >= 24 || antes >= 90) && leida.is_none() && !avisado {
             avisado = true;
             d.terminar()?;
         }
         match d.recoger(&mut cuadro, Duration::from_millis(20))? {
             Recogida::Imagen(_) => {
                 salieron += 1;
-                if salieron > saltar && cuadro.completo() {
+                if salieron > antes.min(90) && cuadro.completo() {
                     break;
                 }
             }
@@ -459,10 +456,8 @@ impl Reproductor {
 
     /// Abre un video con el decodificador que arme `fabrica`.
     pub fn abrir_con(ruta: &Path, fabrica: Fabrica) -> Result<Reproductor, String> {
-        let mut archivo = std::fs::File::open(ruta).map_err(|e| format!("no se pudo abrir: {e}"))?;
-        let mp4 = mp4::leer(&mut archivo)?;
-        let (datos, pista) = datos(&mp4)?;
-        let pista = pista.clone();
+        let archivo = contenedor::abrir(ruta)?;
+        let datos = archivo.datos().clone();
         let compartido = Arc::new(Compartido { cola: Mutex::new(Cola::default()), cambio: Condvar::new() });
         let (ordenes, cola_de_ordenes) = channel();
         let para_el_hilo = compartido.clone();
@@ -472,7 +467,7 @@ impl Reproductor {
                 // Una falla interna aquí (un archivo raro, un decodificador que no contesta lo que
                 // se espera) no puede botar el sistema: queda como un video que no se pudo seguir.
                 let compartido = para_el_hilo.clone();
-                let trabajo = std::panic::AssertUnwindSafe(move || decodificar(archivo, pista, fabrica, cola_de_ordenes, para_el_hilo));
+                let trabajo = std::panic::AssertUnwindSafe(move || decodificar(archivo, fabrica, cola_de_ordenes, para_el_hilo));
                 if std::panic::catch_unwind(trabajo).is_err() {
                     registrar("video: falla interna en el hilo que decodifica");
                     let mut cola = compartido.cola();
@@ -566,11 +561,13 @@ impl Drop for Reproductor {
 
 /// El hilo que decodifica: lee imágenes comprimidas del archivo, se las pasa al decodificador y
 /// deja en la cola las que salen, sin adelantarse más que unas pocas.
-fn decodificar(mut archivo: std::fs::File, pista: PistaDeVideo, fabrica: Fabrica, ordenes: Receiver<Orden>, compartido: Arc<Compartido>) {
+fn decodificar(mut archivo: Box<dyn Contenedor>, fabrica: Fabrica, ordenes: Receiver<Orden>, compartido: Arc<Compartido>) {
+    let pista = archivo.datos().clone();
     let mut decodificador: Option<Box<dyn Decodificador>> = None;
-    // La próxima imagen del archivo que hay que entregar, y si ya está leída esperando lugar.
-    let mut siguiente = 0usize;
-    let mut leida: Option<Vec<u8>> = None;
+    // La imagen ya leída del archivo que espera lugar en el decodificador (con su momento), y si
+    // el archivo ya se acabó.
+    let mut leida: Option<(Vec<u8>, i64)> = None;
+    let mut fin_del_archivo = false;
     let mut reserva = Vec::new();
     let mut avisado_el_final = false;
     let mut epoca = 0u64;
@@ -580,7 +577,7 @@ fn decodificar(mut archivo: std::fs::File, pista: PistaDeVideo, fabrica: Fabrica
     // Los momentos de las imágenes entregadas que todavía no salen.
     let mut pendientes: BTreeSet<i64> = BTreeSet::new();
     let mut terminado = false;
-    let medio_cuadro = (pista.segundos_por_cuadro() * 5e5) as i64;
+    let medio_cuadro = if pista.cuadros_por_segundo > 0.0 { (5e5 / pista.cuadros_por_segundo) as i64 } else { 16_000 };
     let fallar = |texto: String| {
         registrar(&format!("video: {texto}"));
         let mut cola = compartido.cola();
@@ -607,8 +604,11 @@ fn decodificar(mut archivo: std::fs::File, pista: PistaDeVideo, fabrica: Fabrica
             Some(Orden::Saltar(momento, nueva)) => {
                 // El decodificador se arma de nuevo: es la manera segura de que olvide lo anterior.
                 decodificador = None;
-                siguiente = pista.clave_para(momento);
-                (leida, avisado_el_final, terminado) = (None, false, false);
+                (leida, avisado_el_final, terminado, fin_del_archivo) = (None, false, false, false);
+                if let Err(e) = archivo.saltar(momento) {
+                    fallar(e);
+                    terminado = true;
+                }
                 (epoca, mostrar_desde) = (nueva, momento);
                 pendientes.clear();
                 continue;
@@ -643,31 +643,34 @@ fn decodificar(mut archivo: std::fs::File, pista: PistaDeVideo, fabrica: Fabrica
         };
         // Entregar lo que se pueda.
         let mut entregadas = 0;
-        while siguiente < pista.muestras.len() && entregadas < 4 {
-            let datos = match leida.take() {
-                Some(d) => d,
+        while !fin_del_archivo && entregadas < 4 {
+            let (datos, pts) = match leida.take() {
+                Some(l) => l,
                 None => {
                     let mut datos = std::mem::take(&mut reserva);
-                    if let Err(e) = pista.leer_muestra(&mut archivo, siguiente, &mut datos) {
-                        // Una imagen que no se puede leer se salta: el video sigue con la próxima clave.
-                        registrar(&format!("video: imagen {siguiente}: {e}"));
-                        siguiente += 1;
-                        reserva = datos;
-                        continue;
+                    match archivo.leer(&mut datos) {
+                        Ok(Some(pts)) => (datos, pts),
+                        Ok(None) => {
+                            (fin_del_archivo, reserva) = (true, datos);
+                            break;
+                        }
+                        // El archivo no se puede seguir leyendo: el video termina con lo que hubo.
+                        Err(e) => {
+                            registrar(&format!("video: {e}"));
+                            (fin_del_archivo, reserva) = (true, datos);
+                            break;
+                        }
                     }
-                    datos
                 }
             };
-            let pts = pista.muestras[siguiente].pts;
             match d.entregar(&datos, pts) {
                 Ok(true) => {
                     pendientes.insert(pts);
-                    siguiente += 1;
                     entregadas += 1;
                     reserva = datos;
                 }
                 Ok(false) => {
-                    leida = Some(datos);
+                    leida = Some((datos, pts));
                     break;
                 }
                 Err(e) => {
@@ -680,7 +683,7 @@ fn decodificar(mut archivo: std::fs::File, pista: PistaDeVideo, fabrica: Fabrica
         if terminado {
             continue;
         }
-        if siguiente >= pista.muestras.len() && !avisado_el_final {
+        if fin_del_archivo && leida.is_none() && !avisado_el_final {
             avisado_el_final = true;
             if let Err(e) = d.terminar() {
                 registrar(&format!("video: al avisar el final: {e}"));

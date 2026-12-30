@@ -661,14 +661,19 @@ fn video_en_una_linea(os: &mut OsApp, ahora: f64, idioma: puerto::ordenes::Idiom
         (true, false) => idioma.t("su sonido no está saliendo", "its sound is not playing"),
     };
     let completa = if a.completa { idioma.t(" · a pantalla completa", " · full screen") } else { "" };
+    let subtitulos = match (a.tiene_subtitulos(), a.con_subtitulos) {
+        (false, _) => "",
+        (true, true) => idioma.t(" · con subtítulos", " · with subtitles"),
+        (true, false) => idioma.t(" · con subtítulos (escondidos)", " · with subtitles (hidden)"),
+    };
     let a_la_vista = a.a_la_vista().map(|c| format!("{:.3}", c.pts as f64 / 1e6)).unwrap_or_else(|| "-".into());
     match idioma {
         puerto::ordenes::Idioma::Es => format!(
-            "«{}» · {como} · {posicion:.3} s de {:.3} · imagen a la vista: {a_la_vista} · {} de {}×{} a {:.2} por segundo · {sonido} · imágenes: {decodificadas} decodificadas, {saltadas} saltadas{completa}",
+            "«{}» · {como} · {posicion:.3} s de {:.3} · imagen a la vista: {a_la_vista} · {} de {}×{} a {:.2} por segundo · {sonido} · imágenes: {decodificadas} decodificadas, {saltadas} saltadas{completa}{subtitulos}",
             a.titulo, d.duracion, d.codec.nombre(), d.ancho, d.alto, d.cuadros_por_segundo
         ),
         puerto::ordenes::Idioma::En => format!(
-            "«{}» · {como} · {posicion:.3} s of {:.3} · frame on screen: {a_la_vista} · {} {}×{} at {:.2} per second · {sonido} · frames: {decodificadas} decoded, {saltadas} skipped{completa}",
+            "«{}» · {como} · {posicion:.3} s of {:.3} · frame on screen: {a_la_vista} · {} {}×{} at {:.2} per second · {sonido} · frames: {decodificadas} decoded, {saltadas} skipped{completa}{subtitulos}",
             a.titulo, d.duracion, d.codec.nombre(), d.ancho, d.alto, d.cuadros_por_segundo
         ),
     }

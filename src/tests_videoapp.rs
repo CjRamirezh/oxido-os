@@ -279,3 +279,38 @@ fn un_video_cuyo_sonido_dura_mas_que_la_imagen_termina_bien() {
     h.run_steps(2);
     assert!(h.state().toast.is_some());
 }
+
+#[test]
+fn los_subtitulos_aparecen_a_su_hora_y_se_pueden_esconder() {
+    let mut h = tablet_con_videos();
+    std::fs::write(h.state().video.dir.join("Paseo.srt"), "1\n00:00:00,400 --> 00:00:01,200\nBuenos días\n\n2\n00:00:01,300 --> 00:00:01,900\nY adiós\n").unwrap();
+    tap(&mut h, "Videos");
+    h.run_steps(3);
+    tap(&mut h, "Video Paseo");
+    correr_hasta(&mut h, |os| os.video.abierto.as_ref().is_some_and(|a| a.a_la_vista().is_some()));
+    assert!(abierto(&h).tiene_subtitulos());
+    // El texto es el del momento en que va el video.
+    let ahora = h.ctx.input(|i| i.time);
+    h.state_mut().video_pedir("pausa", None, ahora).unwrap();
+    for (momento, texto) in [(0.2, None), (0.8, Some("Buenos días")), (1.25, None), (1.5, Some("Y adiós"))] {
+        h.state_mut().video_pedir("saltar", Some(momento), ahora).unwrap();
+        h.run_steps(2);
+        let va_en = posicion_del_video(&mut h);
+        assert_eq!(abierto(&h).subtitulo(va_en), texto, "en {momento}");
+    }
+    // Con subtítulos hay un botón para esconderlos; escondidos, no hay texto, y el botón los trae de vuelta.
+    con_controles(&mut h);
+    tap(&mut h, "Ocultar los subtítulos");
+    let va_en = posicion_del_video(&mut h);
+    assert_eq!(abierto(&h).subtitulo(va_en), None);
+    tap(&mut h, "Mostrar los subtítulos");
+    assert_eq!(abierto(&h).subtitulo(va_en), Some("Y adiós"));
+    // Un video sin archivo de subtítulos no tiene ese botón.
+    tap(&mut h, "Cerrar el video");
+    h.run_steps(2);
+    tap(&mut h, "Video Óxido OS - Video de ejemplo");
+    correr_hasta(&mut h, |os| os.video.abierto.as_ref().is_some_and(|a| a.a_la_vista().is_some()));
+    con_controles(&mut h);
+    assert!(!abierto(&h).tiene_subtitulos());
+    assert!(h.query_by_label("Ocultar los subtítulos").is_none() && h.query_by_label("Mostrar los subtítulos").is_none());
+}
