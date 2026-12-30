@@ -84,8 +84,9 @@ No es un trámite: es para que no trabajes en algo que después no entre. Un iss
 
 Todo en español, y en español sencillo: nombres de funciones y variables, comentarios, textos de
 la interfaz, mensajes de commit. Los nombres que vienen de fuera se dejan como son (los de Rust,
-los de las bibliotecas, los del kernel). Lo que la persona lee en la pantalla y en el puerto de
-diagnóstico existe en español y en inglés (`idioma.t("…", "…")`): un texto nuevo va en los dos.
+los de las bibliotecas, los del kernel). La interfaz en pantalla está solo en español. Las órdenes
+del puerto de diagnóstico, en cambio, tienen nombre y respuesta en español y en inglés
+(`idioma.t("…", "…")`): una orden o un texto nuevo ahí va en los dos.
 
 Los comentarios dicen por qué, no qué: lo que costó averiguar, lo que el hardware hace distinto
 de lo que uno esperaría, lo que se rompe si se cambia.
