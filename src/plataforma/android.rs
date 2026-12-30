@@ -23,7 +23,7 @@ pub fn logcat(texto: &str) {
 
 #[no_mangle]
 fn android_main(app: winit::platform::android::activity::AndroidApp) {
-    use crate::{OsApp, Phase};
+    use crate::OsApp;
 
     // Android puede destruir la actividad y volver a crearla dentro del mismo proceso (pasa al
     // elegir Óxido OS como pantalla de inicio). La biblioteca de ventanas solo admite arrancar

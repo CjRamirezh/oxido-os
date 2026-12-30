@@ -73,6 +73,10 @@ struct Valor {
     reservado: [u8; 112],
 }
 
+// Estas medidas son las de un programa de 64 bits, que es como corre Óxido OS cuando habla
+// él mismo con la tarjeta de sonido. (Como app de Android de 32 bits el sonido va por otro
+// camino y esto no se usa: ahí las estructuras miden distinto y no hay nada que comprobar.)
+#[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<Id>() == 64 && std::mem::size_of::<Lista>() == 80 && std::mem::size_of::<Info>() == 272 && std::mem::size_of::<Valor>() == 1224);
 
 const CTL_LISTA: u32 = orden(IDA_Y_VUELTA, b'U', 0x10, 80);

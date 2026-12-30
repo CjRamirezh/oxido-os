@@ -22,7 +22,7 @@ impl Paquetes {
         }
         let p = Paquetes { fd: unsafe { OwnedFd::from_raw_fd(fd) }, indice, tipo, para_otro: std::cell::Cell::new(0) };
         let d = p.direccion(&[0; 6]);
-        if unsafe { libc::bind(p.fd(), &d as *const _ as *const libc::sockaddr, std::mem::size_of::<libc::sockaddr_ll>() as u32) } != 0 {
+        if unsafe { libc::bind(p.fd(), &d as *const _ as *const libc::sockaddr, std::mem::size_of::<libc::sockaddr_ll>() as libc::socklen_t) } != 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(p)
@@ -45,7 +45,7 @@ impl Paquetes {
     /// Manda un paquete a esa dirección física (`ff:ff:ff:ff:ff:ff` = a todos).
     pub fn mandar(&self, destino: &[u8; 6], datos: &[u8]) -> io::Result<()> {
         let d = self.direccion(destino);
-        let r = unsafe { libc::sendto(self.fd(), datos.as_ptr() as *const libc::c_void, datos.len(), 0, &d as *const _ as *const libc::sockaddr, std::mem::size_of::<libc::sockaddr_ll>() as u32) };
+        let r = unsafe { libc::sendto(self.fd(), datos.as_ptr() as *const libc::c_void, datos.len(), 0, &d as *const _ as *const libc::sockaddr, std::mem::size_of::<libc::sockaddr_ll>() as libc::socklen_t) };
         if r < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
     }
 

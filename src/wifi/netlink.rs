@@ -207,7 +207,7 @@ mod enchufe {
             let fd = unsafe { OwnedFd::from_raw_fd(fd) };
             let mut direccion: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
             direccion.nl_family = libc::AF_NETLINK as u16;
-            if unsafe { libc::bind(fd.as_raw_fd(), &direccion as *const _ as *const libc::sockaddr, std::mem::size_of::<libc::sockaddr_nl>() as u32) } != 0 {
+            if unsafe { libc::bind(fd.as_raw_fd(), &direccion as *const _ as *const libc::sockaddr, std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t) } != 0 {
                 return Err(io::Error::last_os_error());
             }
             // Las listas de redes son grandes: que no se pierdan por falta de espacio.

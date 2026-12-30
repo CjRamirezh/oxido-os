@@ -54,14 +54,14 @@ pub fn probar(interfaz: &str, destino: Ipv4Addr, espera: std::time::Duration) ->
     let fd = unsafe { OwnedFd::from_raw_fd(fd) };
     // Solo por el Wi-Fi.
     let nombre = std::ffi::CString::new(interfaz).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-    if unsafe { libc::setsockopt(fd.as_raw_fd(), libc::SOL_SOCKET, libc::SO_BINDTODEVICE, nombre.as_ptr() as *const libc::c_void, nombre.as_bytes_with_nul().len() as u32) } != 0 {
+    if unsafe { libc::setsockopt(fd.as_raw_fd(), libc::SOL_SOCKET, libc::SO_BINDTODEVICE, nombre.as_ptr() as *const libc::c_void, nombre.as_bytes_with_nul().len() as libc::socklen_t) } != 0 {
         return Err(io::Error::last_os_error());
     }
     let (identificador, numero) = (std::process::id() as u16 ^ 0x4f58, 1u16);
     let m = pedido(identificador, numero);
     let d = libc::sockaddr_in { sin_family: libc::AF_INET as libc::sa_family_t, sin_port: 0, sin_addr: libc::in_addr { s_addr: u32::from_ne_bytes(destino.octets()) }, sin_zero: [0; 8] };
     let inicio = std::time::Instant::now();
-    if unsafe { libc::sendto(fd.as_raw_fd(), m.as_ptr() as *const libc::c_void, m.len(), 0, &d as *const _ as *const libc::sockaddr, std::mem::size_of::<libc::sockaddr_in>() as u32) } < 0 {
+    if unsafe { libc::sendto(fd.as_raw_fd(), m.as_ptr() as *const libc::c_void, m.len(), 0, &d as *const _ as *const libc::sockaddr, std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t) } < 0 {
         return Err(io::Error::last_os_error());
     }
     loop {
