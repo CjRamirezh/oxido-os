@@ -81,6 +81,9 @@ struct Textura {
     /// Una imagen de video, tal como sale del decodificador (brillo y color aparte): se pasa a
     /// colores al pintarla, punto por punto, en vez de convertirla entera antes. `px` va vacío.
     video: Option<(Arc<Cuadro>, Colores)>,
+    /// Un hueco: donde egui pida esta textura no se pinta nada y la imagen queda transparente,
+    /// para que se vea lo que la pantalla del equipo muestre por debajo (la capa de video).
+    hueco: bool,
 }
 
 /// Dibujante con sus texturas (el atlas de letras de egui, páginas de PDF, carátulas…)
@@ -125,8 +128,15 @@ fn mezclar(dst: u32, src: u32) -> u32 {
     let s_ga = ((src >> 8) & 0x00FF_00FF) + ga;
     let rb = (s_rb | (0x0100_0100 - ((s_rb >> 8) & 0x0001_0001))) & 0x00FF_00FF;
     let ga = (s_ga | (0x0100_0100 - ((s_ga >> 8) & 0x0001_0001))) & 0x00FF_00FF;
-    // La pantalla es siempre opaca: el redondeo no debe dejarla «casi» opaca.
-    rb | (ga << 8) | 0xFF00_0000
+    // Sobre un fondo opaco el resultado es opaco, y el redondeo no debe dejarlo «casi» opaco.
+    // Sobre un hueco (un fondo transparente) queda tan opaco como lo que se le puso encima.
+    rb | (ga << 8) | opaco_si_lo_era(dst)
+}
+
+/// Los bits de «opaco» si el píxel ya era opaco; si no, nada.
+#[inline(always)]
+fn opaco_si_lo_era(dst: u32) -> u32 {
+    ((dst >> 24 == 255) as u32) * 0xFF00_0000
 }
 
 /// Multiplica dos colores canal por canal (color del vértice × color de la textura).
@@ -261,7 +271,7 @@ impl Dibujante {
         let version = self.versiones;
         match d.pos {
             None => {
-                self.texturas.insert(id, Textura { ancho: w, alto: h, px: nuevos, suave, version, video: None });
+                self.texturas.insert(id, Textura { ancho: w, alto: h, px: nuevos, suave, version, video: None, hueco: false });
             }
             Some([x0, y0]) => {
                 if let Some(t) = self.texturas.get_mut(&id) {
@@ -296,7 +306,18 @@ impl Dibujante {
         }
         self.versiones += 1;
         let colores = cuadro.colores();
-        self.texturas.insert(id, Textura { ancho: cuadro.ancho, alto: cuadro.alto, px: Vec::new(), suave: true, version: self.versiones, video: Some((cuadro, colores)) });
+        self.texturas.insert(id, Textura { ancho: cuadro.ancho, alto: cuadro.alto, px: Vec::new(), suave: true, version: self.versiones, video: Some((cuadro, colores)), hueco: false });
+    }
+
+    /// Deja un hueco donde egui pida la textura `id`: ahí la imagen queda transparente. Es para
+    /// cuando el video lo muestra el equipo en una capa aparte, por debajo de la interfaz. Como
+    /// el hueco es siempre el mismo, no hay nada que repintar cuando cambia la imagen del video.
+    pub fn poner_hueco(&mut self, id: TextureId) {
+        if self.texturas.get(&id).is_some_and(|t| t.hueco) {
+            return;
+        }
+        self.versiones += 1;
+        self.texturas.insert(id, Textura { ancho: 1, alto: 1, px: vec![0], suave: false, version: self.versiones, video: None, hueco: true });
     }
 
     /// Saca la imagen de video (y suelta su memoria).
@@ -504,6 +525,34 @@ impl Dibujante {
     }
 }
 
+/// Una imagen del tamaño de `encima` con la imagen de video `cuadro` pintada en el rectángulo
+/// `donde` (en píxeles; girada `giro` grados a la derecha) y `encima` puesta sobre ella: lo que
+/// se ve en la pantalla cuando el video va en una capa aparte, por debajo de la interfaz. Sirve
+/// para las capturas, que de otro modo mostrarían un hueco donde va el video.
+pub fn con_el_video_debajo(encima: &Lienzo, cuadro: Arc<Cuadro>, donde: [f32; 4], giro: u16) -> Lienzo {
+    use egui::{epaint::Vertex, pos2, Color32, Mesh, Rect};
+    let id = TextureId::User(1);
+    let rect = Rect::from_min_max(pos2(donde[0], donde[1]), pos2(donde[2], donde[3]));
+    let esquinas = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()];
+    let de_la_imagen = [pos2(0.0, 0.0), pos2(1.0, 0.0), pos2(1.0, 1.0), pos2(0.0, 1.0)];
+    let corrida = (4 - (giro as usize / 90) % 4) % 4;
+    let mut malla = Mesh::with_texture(id);
+    for (i, esquina) in esquinas.iter().enumerate() {
+        malla.vertices.push(Vertex { pos: *esquina, uv: de_la_imagen[(i + corrida) % 4], color: Color32::WHITE });
+    }
+    malla.indices.extend([0, 1, 2, 0, 2, 3]);
+    let todo = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(encima.ancho as f32, encima.alto as f32));
+    let primitivas = [ClippedPrimitive { clip_rect: todo, primitive: Primitive::Mesh(malla) }];
+    let mut dibujante = Dibujante::nuevo();
+    dibujante.poner_video(id, cuadro);
+    let mut junto = Lienzo::nuevo(encima.ancho, encima.alto);
+    dibujante.pintar(&mut junto, &primitivas, 1.0);
+    for (abajo, arriba) in junto.px.iter_mut().zip(&encima.px) {
+        *abajo = mezclar(*abajo, *arriba);
+    }
+    junto
+}
+
 /// Mide cuánto tarda pintar una imagen de video de 1280×720 agrandada hasta llenar una pantalla
 /// de `ancho`×`alto` píxeles (sin deformarla), como lo hace la app Videos a pantalla completa.
 /// No toca la pantalla: pinta en memoria. Devuelve los milisegundos por imagen. `hilos` = cuántos
@@ -589,8 +638,9 @@ fn rectangulo_opaco(m: &Malla, t1: [V; 3], t2: [V; 3]) -> Option<Recorte> {
         return None;
     }
     let todos = [t1[0], t1[1], t1[2], t2[0], t2[1], t2[2]];
-    if m.tex.video.is_some() {
+    if m.tex.video.is_some() || m.tex.hueco {
         // Una imagen de video es opaca entera: tapa lo que tenga debajo si se pinta sin teñir.
+        // (Y un hueco también: lo que hubiera debajo no se va a ver.)
         if todos.iter().any(|v| v.c != 0xFFFF_FFFF) {
             return None;
         }
@@ -671,7 +721,9 @@ fn triangulo(dst: Destino, rec: Recorte, tex: &Textura, a: V, b: V, c: V) {
     let texel_fijo = a.u == b.u && b.u == c.u && a.v == b.v && b.v == c.v;
     let opaco = (a.c & b.c & c.c) >> 24 == 255;
 
-    let modo = if tex.video.is_some() {
+    let modo = if tex.hueco {
+        Modo::Hueco
+    } else if tex.video.is_some() {
         Modo::Video
     } else if texel_fijo {
         let texel = tex.cerca(a.u, a.v);
@@ -737,7 +789,7 @@ fn triangulo(dst: Destino, rec: Recorte, tex: &Textura, a: V, b: V, c: V) {
                         let ga = (((((d >> 8) & 0x00FF_00FF) * inv) >> 8) & 0x00FF_00FF) + s_ga;
                         let rb = (rb | (0x0100_0100 - ((rb >> 8) & 0x0001_0001))) & 0x00FF_00FF;
                         let ga = (ga | (0x0100_0100 - ((ga >> 8) & 0x0001_0001))) & 0x00FF_00FF;
-                        *p = rb | (ga << 8) | 0xFF00_0000;
+                        *p = rb | (ga << 8) | opaco_si_lo_era(d);
                     }
                 }
             }
@@ -783,6 +835,7 @@ fn triangulo(dst: Destino, rec: Recorte, tex: &Textura, a: V, b: V, c: V) {
                     }
                 }
             }
+            Modo::Hueco => tramo.fill(0),
             Modo::Video => {
                 let u = a.u + dudx * (xc - a.x) + dudy * (yc - a.y);
                 let v = a.v + dvdx * (xc - a.x) + dvdy * (yc - a.y);
@@ -853,6 +906,8 @@ enum Modo {
     Textura,
     /// Una imagen de video: se lee su brillo y su color y se pasan a rojo, verde y azul.
     Video,
+    /// Un hueco: queda transparente, para que se vea la capa de video del equipo.
+    Hueco,
 }
 
 /// Pinta un tramo de una fila con una imagen de video. `(u, v)` es el punto de la imagen que

@@ -77,6 +77,8 @@ pub struct Abierto {
     controles_hasta: f64,
     /// Recién abierto, o recién saltado: se muestra la primera imagen que llegue, sea de cuando sea.
     esperando_primera: bool,
+    /// Se pidió reproducir antes de que llegara la primera imagen: el sonido y el reloj esperan por ella.
+    partida_pendiente: bool,
     /// Se le pidió al sonido saltar a tal momento, a tal hora: hasta que su posición ande por
     /// ahí, lo que diga es todavía del lugar anterior y no se le cree.
     salto: Option<(f64, f64)>,
@@ -114,6 +116,11 @@ pub struct VideoState {
     /// Quien pinta el sistema es el dibujante de Óxido OS (y no el chip gráfico de un PC): la
     /// imagen del video se le entrega tal como sale del decodificador.
     pub dibujante_propio: bool,
+    /// Quien muestra el video pide que se dibuje un fotograma más cuanto antes (cambió de camino).
+    pub pedir_fotograma: bool,
+    /// Dónde quedó dibujado el video en este fotograma (en puntos de la pantalla) y cuánto viene
+    /// girado, si quedó a la vista. Lo usa quien muestra el video en una capa aparte del equipo.
+    pub a_la_vista: Option<(Rect, u16)>,
     para_el_dibujante: Option<Arc<Cuadro>>,
     quitar_del_dibujante: bool,
     /// Con qué decodificar. Vacío = con lo que tenga el equipo. (Las pruebas ponen uno de mentira.)
@@ -241,6 +248,23 @@ impl Abierto {
             self.reproductor.saltar(0.0);
             (self.base, self.ultima, self.termino, self.esperando_primera) = (0.0, 0.0, false, true);
         }
+        self.reproduciendo = true;
+        self.controles_hasta = ahora + CONTROLES_A_LA_VISTA;
+        if self.esperando_primera {
+            // Todavía no hay ninguna imagen que mostrar (el video se está abriendo): el sonido y
+            // el reloj parten cuando llegue la primera, no antes. Si no, el sonido se adelanta y
+            // las primeras imágenes llegan cuando su momento ya pasó.
+            self.partida_pendiente = true;
+            self.desde = None;
+            self.reloj.olvidar();
+        } else {
+            self.partir(ahora, musica);
+        }
+    }
+
+    /// Echa a andar el sonido y el reloj desde donde está el video.
+    fn partir(&mut self, ahora: f64, musica: &mut MusicState) {
+        self.partida_pendiente = false;
         // El sonido sigue donde quedó si la salida sigue prestada; si no, se pide de nuevo.
         if self.con_sonido && musica.prestada() && musica.prestada_posicion().is_some() {
             musica.prestada_seguir();
@@ -249,8 +273,6 @@ impl Abierto {
         }
         self.reloj.olvidar();
         self.desde = Some(ahora);
-        self.reproduciendo = true;
-        self.controles_hasta = ahora + CONTROLES_A_LA_VISTA;
     }
 
     pub fn pausar(&mut self, musica: &MusicState) {
@@ -258,6 +280,7 @@ impl Abierto {
             return;
         }
         self.reproduciendo = false;
+        self.partida_pendiente = false;
         self.base = self.ultima;
         self.desde = None;
         self.reloj.olvidar();
@@ -273,14 +296,14 @@ impl Abierto {
         self.salto = Some((momento, ahora));
         if self.con_sonido && musica.prestada() && musica.prestada_posicion().is_some() {
             musica.prestada_saltar(momento);
-        } else if self.reproduciendo {
+        } else if self.reproduciendo && !self.partida_pendiente {
             // El sonido ya había terminado (o no estaba): parte de nuevo desde ahí.
             self.sonar_desde(momento, musica);
         } else {
             self.con_sonido = false;
         }
         (self.base, self.ultima) = (momento, momento);
-        self.desde = self.reproduciendo.then_some(ahora);
+        self.desde = (self.reproduciendo && !self.partida_pendiente).then_some(ahora);
         self.reloj.olvidar();
         (self.esperando_primera, self.termino) = (true, false);
     }
@@ -309,7 +332,7 @@ impl Abierto {
 
 impl VideoState {
     pub fn new(dir: PathBuf) -> Self {
-        VideoState { dir, videos: Vec::new(), mirada: false, miniaturas: HashMap::new(), hilo_de_miniaturas: None, ocupado: Arc::new(AtomicBool::new(false)), abierto: None, mensaje: None, dibujante_propio: false, para_el_dibujante: None, quitar_del_dibujante: false, fabrica: None, quedo_en: HashMap::new(), completa: false }
+        VideoState { dir, videos: Vec::new(), mirada: false, miniaturas: HashMap::new(), hilo_de_miniaturas: None, ocupado: Arc::new(AtomicBool::new(false)), abierto: None, mensaje: None, dibujante_propio: false, pedir_fotograma: false, a_la_vista: None, para_el_dibujante: None, quitar_del_dibujante: false, fabrica: None, quedo_en: HashMap::new(), completa: false }
     }
 
     /// La carpeta de videos lista, con el video de ejemplo la primera vez. (Si la persona lo
@@ -410,6 +433,11 @@ impl VideoState {
         self.mirada = false;
     }
 
+    /// La imagen del video que está en pantalla, para quien la muestra en una capa del equipo.
+    pub fn cuadro_a_la_vista(&self) -> Option<Arc<Cuadro>> {
+        self.abierto.as_ref().and_then(|a| a.actual.clone())
+    }
+
     /// ¿Hay un video corriendo? (Mientras corre, la pantalla no se apaga sola.)
     pub fn corriendo(&self) -> bool {
         self.abierto.as_ref().is_some_and(|a| a.reproduciendo)
@@ -417,7 +445,8 @@ impl VideoState {
 
     /// ¿Está sonando un video por la salida de sonido?
     pub fn sonando(&self) -> bool {
-        self.abierto.as_ref().is_some_and(|a| a.reproduciendo && a.con_sonido)
+        // (También mientras se abre uno que trae sonido: así un parlante Bluetooth se va preparando.)
+        self.abierto.as_ref().is_some_and(|a| a.reproduciendo && (a.con_sonido || (a.partida_pendiente && a.datos().con_sonido)))
     }
 
     /// Abre un video y lo echa a andar.
@@ -453,6 +482,7 @@ impl VideoState {
             completa: self.completa,
             controles_hasta: 0.0,
             esperando_primera: true,
+            partida_pendiente: false,
             salto: None,
             termino: false,
             arrastre: None,
@@ -560,6 +590,12 @@ impl VideoState {
         // Se saltó a un momento desde el que ya no queda ninguna imagen (el sonido puede durar
         // un poco más que la imagen): es el final, aunque el video esté en pausa.
         let mut sin_mas_imagenes = false;
+        // El sonido y el reloj parten en el fotograma siguiente al de la primera imagen: para
+        // entonces ya está en pantalla. (Ponerla la primera vez toma su tiempo: hay que preparar
+        // al escalador, o subir la imagen; si el reloj partiera antes, las siguientes llegarían tarde.)
+        if a.reproduciendo && a.partida_pendiente && !a.esperando_primera {
+            a.partir(ahora, musica);
+        }
         if a.esperando_primera {
             match a.reproductor.primera() {
                 Some(c) => {
@@ -706,6 +742,8 @@ impl OsApp {
     /// Lo que hay que hacer con el video en cada fotograma del sistema, esté o no la app a la
     /// vista: si no lo está, un video que corría queda en pausa.
     pub fn video_al_dia(&mut self, a_la_vista: bool) {
+        // Dónde queda dibujado el video lo dice la app en cada fotograma, si llega a dibujarlo.
+        self.video.a_la_vista = None;
         if !a_la_vista && self.video.corriendo() {
             self.video.pausar(&self.music);
         }
@@ -716,6 +754,9 @@ impl OsApp {
         let ahora = ctx.input(|i| i.time);
         if let Some(en) = self.video.avanzar(ahora, &mut self.music) {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(en));
+        }
+        if std::mem::take(&mut self.video.pedir_fotograma) {
+            ctx.request_repaint();
         }
         let Some(completa) = self.video.abierto.as_ref().map(|a| a.completa) else {
             self.video_lista(ui, content, pal, ahora);
@@ -831,6 +872,7 @@ impl OsApp {
         let musica = &mut self.music;
         let Some(a) = self.video.abierto.as_mut() else { return };
         let mut pedido: Option<Pedido> = None;
+        let mut dibujado = None;
         let duracion = a.duracion();
         let posicion = a.posicion(ahora, musica);
 
@@ -863,6 +905,9 @@ impl OsApp {
                 }
                 a.textura.as_ref().map(|(_, t)| t.id())
             };
+            if propio {
+                dibujado = Some((donde, giro));
+            }
             if let Some(id) = textura {
                 // Las cuatro esquinas de la pantalla (arriba a la izquierda y siguiendo el reloj)
                 // y el punto de la imagen que le toca a cada una, según el giro.
@@ -1024,5 +1069,7 @@ impl OsApp {
         if pedido.is_some() {
             ctx.request_repaint();
         }
+        // (Si el video se cerró recién, ya no está a la vista.)
+        self.video.a_la_vista = dibujado.filter(|_| self.video.abierto.is_some());
     }
 }

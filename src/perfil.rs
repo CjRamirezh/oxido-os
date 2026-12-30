@@ -150,6 +150,11 @@ pub struct SinAndroid {
     /// dispositivos de video (`/sys/class/video4linux/*/name`): «s5p-mfc-dec0» en los Exynos.
     #[serde(default)]
     pub decodificador_de_video: String,
+    /// El nombre con que el kernel presenta el escalador, el chip que cambia de tamaño, gira y
+    /// pasa a colores una imagen de video: «exynos5-scaler:m2m» en los Exynos. Con él (y con una
+    /// pantalla que sepa mostrar capas), el video no lo pinta el procesador.
+    #[serde(default)]
+    pub escalador_de_video: String,
     /// Cómo se le pide al panel táctil que, dormido, despierte al equipo con dos toques.
     /// Sin esto, la pantalla se despierta solo con el botón de encendido.
     #[serde(default)]

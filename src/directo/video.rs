@@ -31,36 +31,36 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-const SALIDA_COMPRIMIDA: u32 = 10; // V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE: lo que entra al chip
-const IMAGENES: u32 = 9; // V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE: lo que sale
+pub(super) const SALIDA_COMPRIMIDA: u32 = 10; // V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE: lo que entra al chip
+pub(super) const IMAGENES: u32 = 9; // V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE: lo que sale
 const MEMORIA_DEL_KERNEL: u32 = 1; // V4L2_MEMORY_MMAP
-const MEMORIA_COMPARTIDA: u32 = 4; // V4L2_MEMORY_DMABUF
+pub(super) const MEMORIA_COMPARTIDA: u32 = 4; // V4L2_MEMORY_DMABUF
 const H264: u32 = u32::from_le_bytes(*b"H264");
 const HEVC: u32 = u32::from_le_bytes(*b"HEVC");
 /// Cuánto lugar se pide para cada imagen comprimida.
 const POR_TROZO: u32 = 2 * 1024 * 1024;
-const NV12: u32 = u32::from_le_bytes(*b"NM12");
+pub(super) const NV12: u32 = u32::from_le_bytes(*b"NM12");
 const MINIMO_DE_IMAGENES: u32 = 0x0098_0927; // V4L2_CID_MIN_BUFFERS_FOR_CAPTURE
 /// La marca con que este controlador reconoce el trozo que avisa el final (va en `reserved2`).
 const ULTIMA_IMAGEN: u32 = 0x8000_0000;
 /// Pregunta propia de este controlador (V4L2_CID_MPEG_MFC51_VIDEO_DISPLAY_STATUS).
 const ESTADO_DE_LA_IMAGEN: u32 = 0x0099_200e;
 
-const fn orden(direccion: u64, numero: u64, tamano: u64) -> libc::c_ulong {
+pub(super) const fn orden(direccion: u64, numero: u64, tamano: u64) -> libc::c_ulong {
     ((direccion << 30) | (tamano << 16) | ((b'V' as u64) << 8) | numero) as libc::c_ulong
 }
 const REQBUFS: libc::c_ulong = orden(3, 8, 20);
 const QUERYBUF: libc::c_ulong = orden(3, 9, 88);
-const QBUF: libc::c_ulong = orden(3, 15, 88);
-const DQBUF: libc::c_ulong = orden(3, 17, 88);
-const STREAMON: libc::c_ulong = orden(1, 18, 4);
-const STREAMOFF: libc::c_ulong = orden(1, 19, 4);
+pub(super) const QBUF: libc::c_ulong = orden(3, 15, 88);
+pub(super) const DQBUF: libc::c_ulong = orden(3, 17, 88);
+pub(super) const STREAMON: libc::c_ulong = orden(1, 18, 4);
+pub(super) const STREAMOFF: libc::c_ulong = orden(1, 19, 4);
 const G_CTRL: libc::c_ulong = orden(3, 27, 8);
 
 /// `struct v4l2_format`, con la parte de varias hojas adentro (va sin relleno entre campos).
 /// Tiene lugar para la variante más grande; `hojas_max` dice cuál se habla (8 o 17).
 #[repr(C)]
-struct Formato {
+pub(super) struct Formato {
     tipo: u32,
     _relleno: u32,
     datos: [u8; 376],
@@ -76,29 +76,29 @@ const fn tamano_del_formato(hojas_max: usize) -> u64 {
 }
 
 impl Formato {
-    fn nuevo(tipo: u32, hojas_max: usize) -> Formato {
+    pub(super) fn nuevo(tipo: u32, hojas_max: usize) -> Formato {
         Formato { tipo, _relleno: 0, datos: [0; 376], hojas_max }
     }
     /// Cuántas hojas tiene la imagen: va después de la lista de hojas.
-    fn poner_hojas(&mut self, cuantas: u8) {
+    pub(super) fn poner_hojas(&mut self, cuantas: u8) {
         self.datos[20 + 20 * self.hojas_max] = cuantas;
     }
-    fn fijar(&mut self, fd: i32, que: &str) -> Result<(), String> {
+    pub(super) fn fijar(&mut self, fd: i32, que: &str) -> Result<(), String> {
         pedir(fd, orden(3, 5, tamano_del_formato(self.hojas_max)), self, que)
     }
     fn preguntar(&mut self, fd: i32, que: &str) -> Result<(), String> {
         pedir(fd, orden(3, 4, tamano_del_formato(self.hojas_max)), self, que)
     }
-    fn poner(&mut self, en: usize, valor: u32) {
+    pub(super) fn poner(&mut self, en: usize, valor: u32) {
         self.datos[en..en + 4].copy_from_slice(&valor.to_ne_bytes());
     }
     fn leer(&self, en: usize) -> u32 {
         u32::from_ne_bytes(self.datos[en..en + 4].try_into().unwrap())
     }
-    fn ancho(&self) -> usize {
+    pub(super) fn ancho(&self) -> usize {
         self.leer(0) as usize
     }
-    fn alto(&self) -> usize {
+    pub(super) fn alto(&self) -> usize {
         self.leer(4) as usize
     }
     /// Cuántos bytes ocupa la hoja `i`, y cuántos cada fila suya.
@@ -119,34 +119,34 @@ struct PedidoDeMemoria {
 /// `struct v4l2_plane`.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-struct Hoja {
-    usados: u32,
-    largo: u32,
-    donde: u64,
-    desde: u32,
-    reservado: [u32; 11],
+pub(super) struct Hoja {
+    pub(super) usados: u32,
+    pub(super) largo: u32,
+    pub(super) donde: u64,
+    pub(super) desde: u32,
+    pub(super) reservado: [u32; 11],
 }
 
 /// `struct v4l2_buffer`.
 #[repr(C)]
 #[derive(Default)]
-struct Trozo {
-    indice: u32,
-    tipo: u32,
-    usados: u32,
-    marcas: u32,
-    campo: u32,
-    hora: [i64; 2],
-    codigo_de_tiempo: [u32; 4],
-    secuencia: u32,
-    memoria: u32,
-    hojas: u64,
-    cuantas_hojas: u32,
-    reservado2: u32,
-    reservado: u32,
+pub(super) struct Trozo {
+    pub(super) indice: u32,
+    pub(super) tipo: u32,
+    pub(super) usados: u32,
+    pub(super) marcas: u32,
+    pub(super) campo: u32,
+    pub(super) hora: [i64; 2],
+    pub(super) codigo_de_tiempo: [u32; 4],
+    pub(super) secuencia: u32,
+    pub(super) memoria: u32,
+    pub(super) hojas: u64,
+    pub(super) cuantas_hojas: u32,
+    pub(super) reservado2: u32,
+    pub(super) reservado: u32,
 }
 
-fn pedir<T>(fd: i32, cual: libc::c_ulong, dato: &mut T, que: &str) -> Result<(), String> {
+pub(super) fn pedir<T>(fd: i32, cual: libc::c_ulong, dato: &mut T, que: &str) -> Result<(), String> {
     loop {
         if unsafe { libc::ioctl(fd, cual as _, dato as *mut T) } == 0 {
             return Ok(());
@@ -171,7 +171,7 @@ impl Drop for Vista {
 }
 
 /// Pide lugar para una cola, con memoria del kernel o compartida. Devuelve cuántos trozos aceptó.
-fn reservar(fd: i32, tipo: u32, cuantos: u32, memoria: u32, que: &str) -> Result<u32, String> {
+pub(super) fn reservar(fd: i32, tipo: u32, cuantos: u32, memoria: u32, que: &str) -> Result<u32, String> {
     let mut p = PedidoDeMemoria { cuantos, tipo, memoria, ..Default::default() };
     pedir(fd, REQBUFS, &mut p, &format!("pedir memoria para {que}"))?;
     Ok(p.cuantos)
@@ -469,6 +469,9 @@ pub struct Chip {
     final_pedido: bool,
     final_avisado: bool,
     ultima: Instant,
+    /// Las medidas que dice el archivo: lo que se ve. El chip trabaja con imágenes de alto
+    /// múltiplo de 16 (1088 para un video de 1080) y entrega esas filas de más, que no se muestran.
+    a_la_vista: (usize, usize),
 }
 
 struct Imagenes {
@@ -490,7 +493,7 @@ impl Chip {
     /// Abre el decodificador para un video de ese formato. `ancho` y `alto` son los que dice el
     /// archivo: sirven de tope si el chip dijera otra cosa.
     pub fn abrir(dispositivo: &Path, codec: crate::video::mp4::Codec, ancho: usize, alto: usize) -> Result<Chip, String> {
-        let _ = (ancho, alto);
+        let a_la_vista = (if ancho > 0 { ancho } else { usize::MAX }, if alto > 0 { alto } else { usize::MAX });
         let d = OpenOptions::new().read(true).write(true).custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC).open(dispositivo).map_err(|e| format!("{}: {e}", dispositivo.display()))?;
         let fd = d.as_raw_fd();
         let formato = match codec {
@@ -515,7 +518,7 @@ impl Chip {
             return Err("el chip de video no dio memoria para lo comprimido".into());
         }
         let libres = (0..entrada.len()).rev().collect();
-        Ok(Chip { d, codec, hojas_max, entrada, libres, imagenes: None, final_pedido: false, final_avisado: false, ultima: Instant::now() })
+        Ok(Chip { d, codec, hojas_max, entrada, libres, imagenes: None, final_pedido: false, final_avisado: false, ultima: Instant::now(), a_la_vista })
     }
 
     /// Copia un trozo comprimido a la memoria número `indice` y se la entrega al chip.
@@ -662,7 +665,7 @@ impl crate::video::Decodificador for Chip {
                 if con_imagen {
                     let i = self.imagenes.as_ref().expect("armadas");
                     let Some(hojas) = i.salida.get(t.indice as usize) else { return Err("el chip devolvió una imagen que no existe".into()) };
-                    destino.preparar(i.ancho, i.alto, i.paso);
+                    destino.preparar(i.ancho.min(self.a_la_vista.0), i.alto.min(self.a_la_vista.1), i.paso);
                     let (brillo, color) = (destino.brillo.len().min(hojas[0].len), destino.color.len().min(hojas[1].len));
                     unsafe {
                         std::ptr::copy_nonoverlapping(hojas[0].mem, destino.brillo.as_mut_ptr(), brillo);

@@ -183,6 +183,33 @@ const DECON_PIXEL_FORMAT_RGBA_8888: u32 = 2;
 /// Canal de entrada IDMA_G0: en este chip va siempre en la ventana 3.
 const IDMA_G0: u32 = 0;
 const VENTANA: usize = 3;
+/// La capa de video va por otro canal (IDMA_G1), en la ventana de más abajo: las ventanas se
+/// apilan por su número, la 3 encima. Ese canal no cambia el tamaño de lo que muestra.
+const IDMA_G1: u32 = 1;
+const VENTANA_DE_VIDEO: usize = 2;
+/// Cómo se mezcla una ventana con lo que tiene debajo: nada (la tapa), o según la transparencia
+/// de cada píxel, con los colores ya multiplicados por ella (como los guarda el dibujante).
+const MEZCLA_NINGUNA: u32 = 0;
+const MEZCLA_POR_PIXEL: u32 = 1;
+/// Cuatro bytes por píxel con el cuarto sin uso: rojo primero, o azul primero.
+const DECON_PIXEL_FORMAT_RGBX_8888: u32 = 6;
+const DECON_PIXEL_FORMAT_BGRX_8888: u32 = 7;
+
+/// Una imagen de video lista para mostrarse en su propia capa, por debajo de la interfaz: ya en
+/// colores, del tamaño justo y girada como va en el panel. Donde la interfaz es transparente
+/// (el hueco que deja el dibujante) se ve esta capa; lo mezcla el controlador de pantalla.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Capa {
+    /// La memoria compartida (ION) donde está la imagen.
+    pub fd: i32,
+    /// Cuántos píxeles tiene cada fila de esa memoria, y cuántas filas.
+    pub ancho: u32,
+    pub alto: u32,
+    /// El azul va primero en cada píxel (si no, el rojo).
+    pub azul_primero: bool,
+    /// Dónde va en el panel, en sus píxeles. Su tamaño es el de la parte de la imagen que se muestra.
+    pub zona: Zona,
+}
 
 /// `struct ion_allocation_data`
 #[repr(C)]
@@ -337,6 +364,37 @@ impl DosImagenes {
 struct Decon {
     buffers: [BufferIon; 2],
     dos: DosImagenes,
+    /// La capa de video que se muestra debajo de la interfaz, si hay una.
+    capa: Option<Capa>,
+    /// Ya se entregó alguna imagen: la otra (la que no es «de atrás») está en pantalla.
+    presentada: bool,
+    /// El aviso («valla») de que la última entrega ya está en pantalla, si todavía no se esperó.
+    valla: i32,
+}
+
+impl Decon {
+    /// Espera a que la última entrega esté en pantalla. Hasta entonces sigue a la vista la
+    /// imagen anterior, y no se puede escribir en ella. Se espera recién cuando hace falta
+    /// (antes de escribir de nuevo o de entregar otra) y no apenas se entrega: así, entre un
+    /// cuadro de video y el siguiente, el sistema no se queda parado esperando el refresco.
+    fn esperar_valla(&mut self) {
+        if self.valla >= 0 {
+            let mut p = libc::pollfd { fd: self.valla, events: libc::POLLIN, revents: 0 };
+            unsafe {
+                libc::poll(&mut p, 1, 100);
+                libc::close(self.valla);
+            }
+            self.valla = -1;
+        }
+    }
+}
+
+impl Drop for Decon {
+    fn drop(&mut self) {
+        if self.valla >= 0 {
+            unsafe { libc::close(self.valla) };
+        }
+    }
 }
 
 /// El último error del sistema, diciendo en qué paso ocurrió.
@@ -652,7 +710,7 @@ impl Pantalla {
         let fd = ion.as_raw_fd();
         let a = BufferIon::pedir(fd, len)?;
         let b = BufferIon::pedir(fd, len)?;
-        Ok(Decon { buffers: [a, b], dos: DosImagenes::nuevo(0) })
+        Ok(Decon { buffers: [a, b], dos: DosImagenes::nuevo(0), capa: None, presentada: false, valla: -1 })
     }
 
     /// Qué camino se usa para llegar al panel.
@@ -719,8 +777,13 @@ impl Pantalla {
         let (mem, paso, formato, zona) = match &mut self.salida {
             // Con dos imágenes alternadas (Samsung y DRM/KMS) se dibuja en la de atrás.
             Salida::Decon(_, d) => {
+                // La imagen de atrás puede estar todavía en pantalla, si la entrega anterior no se ha mostrado.
+                d.esperar_valla();
                 let copiar = d.dos.zona_por_copiar(zona);
-                (d.buffers[d.dos.atras].mem, w * 4, (0, 8, 16, 0xFF00_0000u32), copiar)
+                // Con una capa de video debajo, la transparencia de cada píxel se respeta (el
+                // hueco del video va transparente); sin ella, todo se marca opaco.
+                let opaco = if d.capa.is_some() { 0 } else { 0xFF00_0000u32 };
+                (d.buffers[d.dos.atras].mem, w * 4, (0, 8, 16, opaco), copiar)
             }
             Salida::Kms(k) => {
                 let (mem, paso) = k.destino()?;
@@ -747,9 +810,44 @@ impl Pantalla {
     pub fn presentar(&mut self) -> io::Result<()> {
         let (w, h) = (self.ancho as u32, self.alto as u32);
         match &mut self.salida {
-            Salida::Decon(fb, d) => presentar_decon(fb.archivo.as_raw_fd(), d, w, h),
+            Salida::Decon(fb, d) => presentar_decon(fb.archivo.as_raw_fd(), d, w, h, true),
             Salida::Kms(k) => k.presentar(),
             Salida::Clasico(fb) => fb.presentar(),
+        }
+    }
+
+    /// ¿Sabe esta pantalla mostrar una capa de video por debajo de la interfaz?
+    pub fn admite_capa(&self) -> bool {
+        matches!(self.salida, Salida::Decon(..))
+    }
+
+    /// Pone, cambia o quita la capa de video. Vale desde la próxima vez que se muestre algo
+    /// (`mostrar`, o `mostrar_la_capa` si la interfaz no cambió). Devuelve si la pantalla la aceptó:
+    /// una capa que no cabe en el panel, o demasiado chica para el controlador, no se pone.
+    pub fn poner_capa(&mut self, capa: Option<Capa>) -> bool {
+        let (w, h) = (self.ancho, self.alto);
+        let Salida::Decon(_, d) = &mut self.salida else { return false };
+        let cabe = |c: &Capa| {
+            let (cw, ch) = (c.zona.x1.saturating_sub(c.zona.x0), c.zona.y1.saturating_sub(c.zona.y0));
+            c.fd >= 0 && cw >= 16 && ch >= 16 && c.zona.x1 <= w && c.zona.y1 <= h && cw <= c.ancho as usize && ch <= c.alto as usize
+        };
+        let nueva = capa.filter(cabe);
+        // Al aparecer o desaparecer la capa cambia cómo se marcan los píxeles de la interfaz
+        // (opacos todos, o cada uno con su transparencia): las dos imágenes se copian de nuevo.
+        if nueva.is_some() != d.capa.is_some() {
+            d.dos.repintar_todo();
+        }
+        d.capa = nueva;
+        nueva.is_some() == capa.is_some()
+    }
+
+    /// Muestra la capa de video que se haya puesto, con la interfaz tal como está en pantalla
+    /// (para cuando cambió la imagen del video y la interfaz no).
+    pub fn mostrar_la_capa(&mut self) -> io::Result<()> {
+        let (w, h) = (self.ancho as u32, self.alto as u32);
+        match &mut self.salida {
+            Salida::Decon(fb, d) if d.presentada => presentar_decon(fb.archivo.as_raw_fd(), d, w, h, false),
+            _ => Ok(()),
         }
     }
 
@@ -777,8 +875,12 @@ pub fn pixel_de_pantalla(p: u32, rojo: u32, verde: u32, azul: u32, opaco: u32) -
     }
 }
 
-/// Entrega la imagen de atrás al controlador de Samsung y pasa a dibujar en la otra.
-fn presentar_decon(fd: i32, d: &mut Decon, w: u32, h: u32) -> io::Result<()> {
+/// Entrega la imagen de atrás al controlador de Samsung y pasa a dibujar en la otra. Con
+/// `nueva` en falso entrega de nuevo la que ya está en pantalla (cambió solo la capa de video).
+/// Cada entrega describe la pantalla entera: la interfaz y, si hay, la capa de video debajo.
+fn presentar_decon(fd: i32, d: &mut Decon, w: u32, h: u32, nueva: bool) -> io::Result<()> {
+    // De a una: la entrega anterior tiene que estar ya en pantalla.
+    d.esperar_valla();
     let marco = Marco { x: 0, y: 0, w, h, f_w: w, f_h: h };
     let mut datos = WinConfigData { fence: -1, fd_odma: -1, ..Default::default() };
     for c in datos.config.iter_mut() {
@@ -788,31 +890,43 @@ fn presentar_decon(fd: i32, d: &mut Decon, w: u32, h: u32) -> io::Result<()> {
     }
     let c = &mut datos.config[VENTANA];
     c.state = DECON_WIN_STATE_BUFFER;
-    c.buf.fd_idma[0] = d.buffers[d.dos.atras].fd;
+    c.buf.fd_idma[0] = d.buffers[if nueva { d.dos.atras } else { 1 - d.dos.atras }].fd;
     c.buf.plane_alpha = 255;
-    c.buf.blending = 0; // sin mezcla: la imagen es opaca
+    // Sin capa de video debajo la imagen es opaca y no se mezcla con nada.
+    c.buf.blending = if d.capa.is_some() { MEZCLA_POR_PIXEL } else { MEZCLA_NINGUNA };
     c.buf.idma_type = IDMA_G0;
     c.buf.format = DECON_PIXEL_FORMAT_RGBA_8888;
     c.buf.src = marco;
     c.dst = marco;
+    if let Some(capa) = d.capa {
+        // (Ya se revisó en `poner_capa` que cabe: un pedido que el controlador rechaza deja mal
+        // sus avisos de sincronía de ahí en adelante.)
+        let (cw, ch) = ((capa.zona.x1 - capa.zona.x0) as u32, (capa.zona.y1 - capa.zona.y0) as u32);
+        let c = &mut datos.config[VENTANA_DE_VIDEO];
+        c.state = DECON_WIN_STATE_BUFFER;
+        c.buf.fd_idma[0] = capa.fd;
+        c.buf.plane_alpha = 255;
+        c.buf.blending = MEZCLA_NINGUNA;
+        c.buf.idma_type = IDMA_G1;
+        c.buf.format = if capa.azul_primero { DECON_PIXEL_FORMAT_BGRX_8888 } else { DECON_PIXEL_FORMAT_RGBX_8888 };
+        c.buf.src = Marco { x: 0, y: 0, w: cw, h: ch, f_w: capa.ancho, f_h: capa.alto };
+        c.dst = Marco { x: capa.zona.x0 as i32, y: capa.zona.y0 as i32, w: cw, h: ch, f_w: w, f_h: h };
+    }
     if unsafe { libc::ioctl(fd, S3CFB_WIN_CONFIG as _, &mut datos) } != 0 {
         return Err(etapa("entregar la imagen al controlador de pantalla (S3CFB_WIN_CONFIG)"));
     }
     // El kernel devuelve «vallas» (avisos de sincronía) como descriptores: la general
-    // avisa cuando la imagen ya está en pantalla. Se espera un momento y se cierran.
-    if datos.fence >= 0 {
-        let mut p = libc::pollfd { fd: datos.fence, events: libc::POLLIN, revents: 0 };
-        unsafe {
-            libc::poll(&mut p, 1, 100);
-            libc::close(datos.fence);
-        }
-    }
+    // avisa cuando la imagen ya está en pantalla. Se guarda para esperarla cuando haga falta.
+    d.valla = datos.fence;
     for c in datos.config.iter() {
         if c.buf.rel_fence >= 0 {
             unsafe { libc::close(c.buf.rel_fence) };
         }
     }
-    d.dos.alternar();
+    if nueva {
+        d.dos.alternar();
+        d.presentada = true;
+    }
     Ok(())
 }
 

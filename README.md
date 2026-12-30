@@ -114,6 +114,12 @@ Comprobado en la tablet real (SM-T510; el 25-12-2026 con LineageOS 21 de 32 bits
   Wi-Fi, y sigue conectada con la pantalla dormida. Ver «El Wi-Fi».
 - **El decodificador de video por hardware** (28-12-2026): decodifica H.264 de 720p y 1080p, todos
   los cuadros; en 720p, lo que entrega coincide con lo que decodifica un PC. Ver «El video».
+- **El reproductor de video** (30-12-2026), manejado por el puerto de diagnóstico: el chip de
+  video entrega las imágenes de a una y con su momento (H.264 de 720p y 1080p, y HEVC), el sonido
+  lleva el reloj y la imagen que está a la vista es la que toca. La imagen la pone el hardware:
+  el escalador la deja del tamaño justo y girada, y la pantalla la muestra en una capa por debajo
+  de la interfaz. Así un video de 30 cuadros por segundo muestra casi todos (de 1 a 9 saltados de
+  cada 200); pintándolo con el procesador se saltaba la mitad. Ver «El video».
 - **Lo que se ve de la tablet desde la red** (28-12-2026), revisado con `nmap` desde otro equipo de
   la misma red: sin cortafuegos, los 65 535 puertos TCP cerrados y sin respuesta al eco; con el
   cortafuegos, ninguna respuesta a nada (300 puertos probados), mientras la tablet sigue pudiendo
@@ -147,12 +153,11 @@ No comprobado:
   punto de acceso, renovar la dirección (en el emulador sí), sesiones largas, alcance y consumo.
   Lo que se ve desde la red se revisó por TCP y con eco, no por UDP. Y ningún programa de Óxido OS
   usa la red todavía.
-- **El reproductor de video en la tablet** (escrito el 30-12-2026, sin la tablet a mano): la app
-  Videos, la lectura de los archivos MP4, la cola de imágenes, el reloj y el dibujo están probados
-  en el PC, de punta a punta, con `ffmpeg` haciendo de decodificador. Lo que falta es justo lo que
-  solo existe en la tablet: que el chip de video entregue las imágenes de a una y con su momento
-  (hasta ahora se le pasaba un archivo entero), que el sonido y la imagen vayan juntos, a cuántos
-  cuadros por segundo alcanza a mostrarse, y verlo y oírlo una persona. Ver «El video».
+- **Del reproductor de video**: nadie lo ha mirado todavía en la pantalla de la tablet. Lo que
+  hay son cuentas y capturas (ver «El video»): falta que una persona diga si se ve derecho y
+  parejo, si los controles quedan bien encima y si el sonido va junto con la imagen (para eso
+  está el clic del video de ejemplo). Tampoco se ha visto la carpeta Videos desde un computador,
+  ni se han probado videos de verdad (de un teléfono, bajados) ni largos.
 - **Los audífonos** (escrito el 28-12-2026): nadie los ha enchufado todavía a la tablet con
   Óxido OS. Probado solo en el PC: la detección, con los avisos que manda ese controlador; y el
   cambio de salida a mitad de una canción, contra una tarjeta de sonido real, pero de PC.
@@ -857,11 +862,24 @@ muestra derecho. Archivos también los abre ahí («Abrir en Videos»).
    se salta no se nota, y un corte en el sonido se oye siempre. Por eso mismo, la salida de sonido
    es una sola: poner un video detiene la música, y poner una canción deja el video en pausa.
 
-**Las imágenes no se convierten antes de dibujarlas.** El decodificador las entrega como viaja el
+**Quién pone la imagen en la pantalla.** El decodificador entrega las imágenes como viaja el
 video: una hoja con el brillo de cada punto y otra, de la mitad del tamaño, con el color (NV12).
-El dibujante de Óxido OS (`src/raster.rs`) las pinta directo desde ahí: en una sola pasada pasa a
-rojo, verde y azul, cambia el tamaño (mezclando los puntos vecinos, para que un video agrandado no
-se vea a cuadritos) y lo gira si hace falta. Lo que queda debajo del video no se pinta.
+Hay que pasarlas a rojo, verde y azul, llevarlas al tamaño de la pantalla y, con la tablet
+acostada, girarlas. Hay dos caminos:
+
+- **Con el hardware del equipo** (en la tablet). Un chip, el escalador, hace las tres cosas de una
+  vez y deja la imagen lista en una memoria; el controlador de pantalla la muestra en una capa
+  propia, por debajo de la interfaz, sin que nadie la copie. El dibujante deja en ese lugar un
+  hueco transparente, y lo que va encima (los controles) se mezcla en la pantalla misma. Con el
+  video corriendo y los controles escondidos, el dibujante no tiene nada que hacer. Detalles en
+  «El escalador y la capa de video».
+- **Con el procesador** (el simulador del PC, un equipo sin escalador, o si el escalador falla:
+  el sistema cambia solo de camino). El dibujante (`src/raster.rs`) pinta la imagen directo desde
+  el formato del video: en una pasada pasa a colores, cambia el tamaño mezclando los puntos
+  vecinos y gira. Lo que queda debajo del video no se pinta.
+
+Las capturas (`adb exec-out captura`) no ven la capa del equipo: para que igual muestren el
+video, lo pintan aparte con el procesador y le ponen la interfaz encima.
 
 **Otras cosas que hace:** cada video de la lista lleva una miniatura, una imagen suya de un poco
 más allá del comienzo, que saca otro hilo sin detener la pantalla; con un video corriendo la
@@ -869,24 +887,68 @@ pantalla no se apaga sola; si se apaga con el
 botón, si se sale de la app o si se sacan los audífonos, el video queda en pausa; los botones del
 cable de los audífonos y los de un parlante Bluetooth pausan y saltan diez segundos.
 
-**Qué está comprobado.** En el PC, con 30 pruebas que corren solas: el lector de MP4 contra un video
+**Qué está comprobado.** En el PC, con 29 pruebas que corren solas: el lector de MP4 contra un video
 hecho con `ffmpeg` (con imágenes fuera de orden y sonido), otro en HEVC y otro cuyo sonido dura
 más que la imagen; el reproductor entregando cada imagen a su hora, saltar, el final, las
-miniaturas, la app entera manejada a toques y el sistema pintado como en la tablet (con el
-dibujante propio), con `ffmpeg` decodificando de verdad. **En la tablet todavía no se ha
-probado nada del reproductor**: el día en que se escribió no estaba conectada. Para probarlo desde
-el PC cuando lo esté: `adb shell reproducir Videos/<archivo>` lo abre, `adb shell reproducir` dice
-cómo va (por dónde, qué imagen está a la vista, cuántas se saltaron), `adb shell video
-Videos/<archivo>` lo decodifica entero sin mostrarlo y anota el ritmo, y `adb shell medir video`
-dice cuánto tarda el procesador en pintar una imagen a pantalla completa. El video de ejemplo que
-trae la app sirve para lo que ninguna orden puede medir: un punto recorre una línea y llega a su
-marca justo cuando suena un clic, una vez por segundo.
+miniaturas, el hueco del dibujante, la app entera manejada a toques y el sistema pintado como en
+la tablet, con `ffmpeg` decodificando de verdad.
 
-**Lo que falta.** Además de probarlo en la tablet: otros formatos de archivo (MKV, y los MP4
-«en pedazos» que usan las transmisiones); HEVC con el chip (en el PC ya se reproduce); subtítulos; y elegir entre varias pistas de sonido. Y el paso grande de
-rendimiento: hoy la imagen la pone el procesador; el equipo tiene
-chips para cambiarle el tamaño y girarla (`scaler`) y la pantalla sabe mostrar una capa de video
-por debajo de la interfaz, sin copiar nada.
+En la tablet (30-12-2026), por el puerto de diagnóstico, con el video de ejemplo y videos de
+prueba de ocho segundos:
+
+| Video | El chip, sin mostrar | Mostrado: imágenes saltadas |
+|---|---|---|
+| H.264 1280×720 a 30 | 239 por segundo | de 1 a 6 de unas 220 |
+| H.264 1920×1080 a 30 | 109 por segundo | de 1 a 7 de unas 230 |
+| HEVC 1280×720 a 30 | 273 por segundo | de 5 a 9 de unas 230 |
+| H.264 1280×720 a 60 | | de 10 a 88 de unas 450 |
+| H.264 1280×720 a 60, girado un cuarto | | de 3 a 42 de unas 450 |
+
+El chip entregó siempre todas las imágenes, en orden y con su momento. Lo que se salta es al
+mostrar: a 30 por segundo, casi nada; a 60 todavía es disparejo de una pasada a otra, y parte de
+esas pasadas fue con el sonido saliendo por un parlante Bluetooth, que también ocupa procesador.
+Pintando con el procesador, el mismo video de 30 por segundo se saltaba 199 de 360: pintar un
+cuadro toma 20 ms y llevarlo a la pantalla girada otros 21, y hay 33 para cada uno. Subirles la
+frecuencia a los procesadores no cambió eso.
+
+**Nadie lo ha visto todavía en la pantalla**: todo lo anterior son cuentas del propio sistema,
+la imagen que deja el escalador traída al PC (colores, tamaño y giro correctos) y capturas.
+
+Para repetirlo: `adb shell reproducir Videos/<archivo>` lo abre, `adb shell reproducir` dice
+cómo va (por dónde, qué imagen está a la vista, cuántas se saltaron), `adb shell video
+Videos/<archivo>` lo decodifica entero sin mostrarlo y anota el ritmo, `adb shell medir video`
+dice cuánto tarda el procesador en pintar una imagen, `adb shell reproducir capa no` (o `si`)
+cambia de camino para comparar, y `adb shell reproducir capa foto` guarda como `capa.png` la
+próxima imagen que deje el escalador. El video de ejemplo que trae la app sirve para lo que
+ninguna orden puede medir: un punto recorre una línea y llega a su marca justo cuando suena un
+clic, una vez por segundo.
+
+**Lo que falta.** Que una persona lo mire y lo oiga; que a 60 cuadros por segundo sea parejo;
+otros formatos de archivo (MKV, y los MP4 «en pedazos» que usan las transmisiones); subtítulos;
+elegir entre varias pistas de sonido; y descontar el atraso de un parlante Bluetooth, que suena
+un poco después de lo que la tablet cree. La imagen todavía se copia una vez, del decodificador
+a la memoria del escalador: los dos chips podrían compartirla.
+
+### El escalador y la capa de video
+
+Son dos piezas del equipo que Android usa juntas, y que aquí se manejan sin él:
+
+- **El escalador** (`src/directo/escalador.rs`). El kernel lo ofrece como otro dispositivo de
+  video de Linux (`exynos5-scaler:m2m`), de los que convierten de memoria a memoria: entra la
+  imagen del decodificador y sale en colores, del tamaño pedido y girada. Tres cosas de su
+  controlador que no son evidentes, leídas en su código: el cambio de tamaño lo calcula una sola
+  vez, al pedirle lugar para sus colas, así que todo (tamaños, recorte, giro) tiene que estar
+  dicho antes; el tamaño de salida es el final, ya girado; y la cuenta de colores viene puesta en
+  la de la televisión de siempre, no en la de alta definición.
+- **La capa** (`src/directo/pantalla.rs`). El controlador de pantalla de Samsung compone hasta
+  cuatro ventanas, apiladas por su número. La interfaz va en la de más arriba, ahora mezclada
+  según la transparencia de cada píxel; el video, en la de abajo, por un canal que no cambia el
+  tamaño (por eso el escalador entrega el tamaño exacto). Cada entrega a la pantalla describe la
+  escena entera, así que cada imagen nueva del video se entrega junto con la interfaz que ya
+  estaba. Y el sistema ya no se queda esperando el refresco de la pantalla después de cada
+  entrega: espera recién cuando necesita escribir de nuevo.
+
+Qué chip es el escalador lo dice el perfil del equipo (`sin_android.escalador_de_video`).
 
 ### El chip de video
 
@@ -1101,7 +1163,9 @@ src/directo/        sin Android: pantalla (pantalla.rs elige entre DRM/KMS —km
                     dispositivo USB), puerto/ (el puerto de diagnóstico: el protocolo de adb),
                     archivos_usb/ (los archivos por USB: el protocolo MTP), firmware.rs
                     (entregarles su firmware a los chips que lo piden), acelerometro.rs (el
-                    sensor de movimiento) y video.rs (el chip que decodifica video)
+                    sensor de movimiento), video.rs (el chip que decodifica video), escalador.rs (el
+                    chip que lo deja del tamaño de la pantalla) y empuje.rs (subirles la frecuencia
+                    a los procesadores, de diagnóstico)
 src/video/          el reproductor de video: mp4.rs (leer el archivo), programa.rs (decodificar con
                     ffmpeg, en el PC) y el hilo que tiene las imágenes listas a su hora
 src/sonido/         el sonido sin Android: alsa.rs (mezclador, salidas y entradas, hablándole al

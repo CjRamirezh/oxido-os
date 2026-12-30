@@ -937,3 +937,46 @@ fn con_ffmpeg_la_miniatura_es_una_imagen_del_video() {
     std::fs::write(&otro, "hola").unwrap();
     assert!(crate::video::miniatura(&otro, None, 80, 48).is_err());
 }
+
+/// Cuando el video lo muestra el equipo en una capa aparte, el dibujante deja un hueco
+/// transparente en su lugar, y lo que se dibuja encima (los controles) queda tan opaco como es.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn el_dibujante_deja_un_hueco_para_la_capa_de_video() {
+    use egui::{epaint::Vertex, pos2, vec2, Color32, Mesh, Rect};
+    let id = crate::videoapp::TEXTURA;
+    let mut dibujante = crate::raster::Dibujante::nuevo();
+    dibujante.poner_hueco(id);
+    let todo = Rect::from_min_size(pos2(0.0, 0.0), vec2(320.0, 256.0));
+    let mut fondo = Mesh::default();
+    fondo.add_colored_rect(todo, Color32::RED);
+    // El hueco, de (32, 32) a (288, 224); encima, un velo negro a medias a la izquierda y un
+    // rectángulo blanco opaco a la derecha.
+    let donde = Rect::from_min_max(pos2(32.0, 32.0), pos2(288.0, 224.0));
+    let mut hueco = Mesh::with_texture(id);
+    for (e, uv) in [(donde.left_top(), pos2(0.0, 0.0)), (donde.right_top(), pos2(1.0, 0.0)), (donde.right_bottom(), pos2(1.0, 1.0)), (donde.left_bottom(), pos2(0.0, 1.0))] {
+        hueco.vertices.push(Vertex { pos: e, uv, color: Color32::WHITE });
+    }
+    hueco.indices.extend([0, 1, 2, 0, 2, 3]);
+    let mut encima = Mesh::default();
+    encima.add_colored_rect(Rect::from_min_max(pos2(40.0, 40.0), pos2(100.0, 100.0)), Color32::from_black_alpha(170));
+    encima.add_colored_rect(Rect::from_min_max(pos2(200.0, 40.0), pos2(260.0, 100.0)), Color32::WHITE);
+    // Y un velo a medias fuera del hueco, sobre el fondo opaco.
+    encima.add_colored_rect(Rect::from_min_max(pos2(0.0, 230.0), pos2(30.0, 250.0)), Color32::from_black_alpha(128));
+    let primitivas: Vec<egui::ClippedPrimitive> = [fondo, hueco, encima].into_iter().map(|m| egui::ClippedPrimitive { clip_rect: todo, primitive: egui::epaint::Primitive::Mesh(m) }).collect();
+    let mut delta = egui::TexturesDelta::default();
+    delta.set.entry(egui::TextureId::default()).or_default().push(egui::epaint::ImageDelta::full(egui::ColorImage::filled([1, 1], Color32::WHITE), egui::TextureOptions::NEAREST));
+    dibujante.actualizar_texturas(&mut delta);
+    let mut l = crate::raster::Lienzo::nuevo(320, 256);
+    dibujante.pintar(&mut l, &primitivas, 1.0);
+    assert_eq!(l.pixel(150, 150), [0, 0, 0, 0], "el hueco es transparente");
+    assert_eq!(l.pixel(33, 33), [0, 0, 0, 0]);
+    assert_eq!(l.pixel(10, 10), [255, 0, 0, 255], "fuera del hueco, el fondo");
+    assert_eq!(l.pixel(70, 70), [0, 0, 0, 170], "el velo sobre el hueco conserva su transparencia");
+    assert_eq!(l.pixel(230, 70), [255, 255, 255, 255], "lo opaco sobre el hueco es opaco");
+    let [r, g, b, a] = l.pixel(15, 240);
+    assert!(a == 255 && (120..=130).contains(&r) && g == 0 && b == 0, "sobre el fondo opaco sigue todo opaco: {r} {g} {b} {a}");
+    // Pintar de nuevo lo mismo no repinta nada: el hueco no cambia con cada imagen del video.
+    dibujante.poner_hueco(id);
+    assert_eq!(dibujante.pintar(&mut l, &primitivas, 1.0), None);
+}

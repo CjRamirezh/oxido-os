@@ -6,6 +6,8 @@
 //! cambia quién pone los píxeles y de dónde vienen los toques.
 
 pub mod acelerometro;
+pub mod empuje;
+pub mod escalador;
 pub mod inicio;
 pub mod kms;
 pub mod pantalla;
@@ -395,6 +397,9 @@ pub struct Motor {
     /// bloquear, la imagen anterior sigue ahí hasta el fotograma siguiente; y si la pantalla
     /// se duerme, hasta que despierte.)
     pub muestra_escritorio: bool,
+    /// El video lo muestra el equipo en una capa aparte, por debajo de esta imagen: aquí, en su
+    /// lugar, se deja un hueco transparente en vez de pintarlo.
+    pub con_capa: bool,
 }
 
 impl Motor {
@@ -407,7 +412,7 @@ impl Motor {
         if let Some(n) = std::env::var("OXIDO_HILOS").ok().and_then(|v| v.parse().ok()) {
             dibujante.hilos = n;
         }
-        Motor { ctx, dibujante, lienzo: Lienzo::nuevo(ancho, alto), densidad, fotogramas: 0, tiempos: [0.0; 3], muestra_escritorio: false }
+        Motor { ctx, dibujante, lienzo: Lienzo::nuevo(ancho, alto), densidad, fotogramas: 0, tiempos: [0.0; 3], muestra_escritorio: false, con_capa: false }
     }
 
     pub fn cambiar_tamano(&mut self, ancho: usize, alto: usize) {
@@ -433,6 +438,7 @@ impl Motor {
         os.video.dibujante_propio = true;
         let mut salida = self.ctx.run_ui(entrada, |ui| os.frame(ui));
         match os.video.para_el_dibujante() {
+            crate::videoapp::ParaElDibujante::Poner(_) if self.con_capa => self.dibujante.poner_hueco(crate::videoapp::TEXTURA),
             crate::videoapp::ParaElDibujante::Poner(cuadro) => self.dibujante.poner_video(crate::videoapp::TEXTURA, cuadro),
             crate::videoapp::ParaElDibujante::Quitar => self.dibujante.quitar_video(crate::videoapp::TEXTURA),
             crate::videoapp::ParaElDibujante::Nada => {}
@@ -622,6 +628,19 @@ fn musica_en_una_linea(os: &OsApp, ahora: f64, idioma: puerto::ordenes::Idioma) 
     }
 }
 
+/// Lo que hay en la pantalla. Es lo dibujado, salvo cuando el video va en una capa aparte del
+/// equipo: ahí lo dibujado tiene un hueco, y para la captura se arma la imagen completa pintando
+/// el video por debajo (con el procesador: una captura puede darse ese tiempo).
+fn lo_que_se_ve<'a>(motor: &'a Motor, os: &OsApp) -> std::borrow::Cow<'a, Lienzo> {
+    match os.video.a_la_vista.zip(os.video.cuadro_a_la_vista()).filter(|_| motor.con_capa) {
+        Some(((donde, giro), cuadro)) => {
+            let d = motor.densidad;
+            std::borrow::Cow::Owned(crate::raster::con_el_video_debajo(&motor.lienzo, cuadro, [donde.left() * d, donde.top() * d, donde.right() * d, donde.bottom() * d], giro))
+        }
+        None => std::borrow::Cow::Borrowed(&motor.lienzo),
+    }
+}
+
 /// El video abierto en la app Videos, en una línea.
 fn video_en_una_linea(os: &mut OsApp, ahora: f64, idioma: puerto::ordenes::Idioma) -> String {
     let musica = &os.music;
@@ -792,7 +811,7 @@ pub fn orden_del_sistema(
         "captura" if os.pide_pin() && motor.muestra_escritorio => {
             Respuesta::mal(idioma.t("bloqueada con PIN y con la pantalla dormida: primero «despertar»\n", "locked with a PIN and the screen is asleep: «wake» it first\n"))
         }
-        "captura" => match png_en_memoria(&motor.lienzo) {
+        "captura" => match png_en_memoria(&lo_que_se_ve(motor, os)) {
             Ok(png) => Respuesta::bien(png),
             Err(e) => Respuesta::mal(format!("{}: {e}", idioma.t("no se pudo armar la captura", "could not build the screenshot"))),
         },
@@ -847,6 +866,24 @@ pub fn orden_del_sistema(
                 "saltar" | "seek" => "saltar",
                 "completa" | "fullscreen" => "completa",
                 "cerrar" | "close" => "cerrar",
+                // De diagnóstico: el camino por el escalador y la capa de la pantalla.
+                "capa" | "layer" => {
+                    return match palabras.next().unwrap_or("") {
+                        "si" | "on" => {
+                            escalador::permitir(true);
+                            hecho("el video va por el escalador y su capa, si el equipo los tiene", "video goes through the scaler and its layer, if the device has them")
+                        }
+                        "no" | "off" => {
+                            escalador::permitir(false);
+                            hecho("el video lo pinta el procesador", "video is painted by the processor")
+                        }
+                        "foto" | "photo" => {
+                            escalador::pedir_foto();
+                            hecho("la próxima imagen que convierta el escalador queda en capa.png", "the next frame the scaler converts is saved as capa.png")
+                        }
+                        _ => Respuesta::mal(idioma.t("reproducir capa si|no|foto\n", "play layer on|off|photo\n")),
+                    };
+                }
                 // Lo que no es una de esas palabras es el archivo que hay que abrir.
                 _ => {
                     let Some(ruta) = puerto::ordenes::ruta_segura(&os.data_dir, argumento) else { return Respuesta::mal(idioma.t("ese archivo queda fuera de la carpeta de datos\n", "that file is outside the data folder\n")) };
@@ -1220,7 +1257,20 @@ pub fn principal(mut o: Opciones) -> i32 {
     os.wifi.interfaz = donde_wifi.as_ref().map(|d| d.interfaz.clone());
     let mut wifi = donde_wifi.map(|d| crate::wifi::hilo::Encargado::nuevo(d, o.datos.clone()));
     os.wifi.disponible = wifi.is_some();
+    // El video en una capa propia de la pantalla, puesta ahí por el escalador: solo si el perfil
+    // dice cuál es el escalador y la pantalla sabe mostrar capas. Si no, lo pinta el procesador.
+    let nombre_del_escalador = &crate::perfil::actual().sin_android.escalador_de_video;
+    let mut escalador = (!nombre_del_escalador.is_empty() && pantalla.admite_capa()).then(|| escalador::Escalador::abrir(nombre_del_escalador)).and_then(|e| match e {
+        Ok(e) => Some(e),
+        Err(e) => {
+            registrar(&format!("video: sin escalador ({e}): las imágenes las pinta el procesador"));
+            None
+        }
+    });
+    // La última imagen puesta en la capa: cuál, dónde y con qué giro.
+    let mut ultima_capa: Option<(u64, pantalla::Zona, u16)> = None;
     let mut volumen_comun = crate::bluetooth::VolumenComun::default();
+
     let mut primer_fotograma_anotado = false;
     // Un PC espera que la persona conteste en pantalla si lo deja pasar.
     let mut permiso_en_espera: Option<(std::sync::mpsc::Sender<puerto::adb::Respuesta>, Instant)> = None;
@@ -1681,7 +1731,64 @@ pub fn principal(mut o: Opciones) -> i32 {
 
         // 4. Un fotograma: el sistema decide qué pintar y el dibujante pone los píxeles.
         let t0 = Instant::now();
+        motor.con_capa = escalador.is_some() && escalador::permitido();
         let (pedida, dano) = motor.fotograma(&mut os, ahora, eventos);
+        // El video, si está a la vista y hay escalador: se convierte la imagen que toca y se pone
+        // en su capa, justo donde el dibujante dejó el hueco.
+        let mut cambio_la_capa = false;
+        let mut falla_del_escalador = None;
+        if let Some(esc) = &mut escalador {
+            let (lw, lh) = (motor.lienzo.ancho, motor.lienzo.alto);
+            let a_la_vista = os.video.a_la_vista.zip(os.video.cuadro_a_la_vista()).filter(|_| motor.con_capa).and_then(|((donde, giro_del_video), cuadro)| {
+                // De puntos a píxeles de lo dibujado (un píxel es del video si su centro cae adentro,
+                // que es como lo decide el dibujante), y de ahí a píxeles del panel.
+                let borde = |v: f32| (v * motor.densidad - 0.5).ceil().max(0.0) as usize;
+                let hueco = Dano { x0: borde(donde.left()).min(lw), y0: borde(donde.top()).min(lh), x1: borde(donde.right()).min(lw), y1: borde(donde.bottom()).min(lh) };
+                let zona = giro.zona_del_panel(hueco, pantalla.ancho, pantalla.alto);
+                let grados = match giro {
+                    Giro::Normal => 0,
+                    Giro::Derecha => 90,
+                    Giro::Invertido => 180,
+                    Giro::Izquierda => 270,
+                };
+                (zona.x1 >= zona.x0 + 16 && zona.y1 >= zona.y0 + 16).then_some((cuadro, zona, (grados + giro_del_video) % 360))
+            });
+            match a_la_vista {
+                Some((cuadro, zona, grados)) if ultima_capa != Some((cuadro.serie, zona, grados)) => match esc.convertir(&cuadro, zona.x1 - zona.x0, zona.y1 - zona.y0, grados, &o.datos) {
+                    Ok(c) => {
+                        let habia = ultima_capa.is_some();
+                        if pantalla.poner_capa(Some(pantalla::Capa { fd: c.fd, ancho: c.ancho as u32, alto: c.alto as u32, azul_primero: c.azul_primero, zona })) {
+                            ultima_capa = Some((cuadro.serie, zona, grados));
+                            cambio_la_capa = true;
+                            // La primera vez, la interfaz entera se copia de nuevo (ahora con su transparencia).
+                            primero |= !habia;
+                        } else {
+                            falla_del_escalador = Some((cuadro, "la pantalla no aceptó la capa".to_string()));
+                        }
+                    }
+                    Err(e) => falla_del_escalador = Some((cuadro, e)),
+                },
+                Some(_) => {}
+                None => {
+                    if ultima_capa.take().is_some() {
+                        pantalla.poner_capa(None);
+                        cambio_la_capa = true;
+                        primero = true;
+                    }
+                }
+            }
+        }
+        if let Some((cuadro, motivo)) = falla_del_escalador {
+            // Sin escalador se sigue como antes: la imagen la pinta el procesador.
+            registrar(&format!("video: el escalador no resultó ({motivo}): las imágenes las pinta el procesador"));
+            escalador = None;
+            motor.con_capa = false;
+            ultima_capa = None;
+            pantalla.poner_capa(None);
+            motor.dibujante.poner_video(crate::videoapp::TEXTURA, cuadro);
+            primero = true;
+            os.video.pedir_fotograma = true;
+        }
         // En el fotograma pudo bloquearse o desbloquearse: el puerto lo sabe de inmediato.
         if let Some(p) = &puerto {
             p.fijar_bloqueo(os.pide_pin());
@@ -1697,12 +1804,19 @@ pub fn principal(mut o: Opciones) -> i32 {
                 return 3;
             }
             primero = false;
+            cambio_la_capa = false;
             if !primer_fotograma_anotado {
                 // Cuánto pasó desde que partió el kernel hasta que hubo algo que ver.
                 primer_fotograma_anotado = true;
                 if let Some(s) = std::fs::read_to_string("/proc/uptime").ok().and_then(|t| t.split_whitespace().next()?.parse::<f64>().ok()) {
                     registrar(&format!("primer fotograma en pantalla a los {s:.2} s de partir el kernel"));
                 }
+            }
+        }
+        if cambio_la_capa {
+            // Cambió la imagen del video y la interfaz no: se muestra la capa nueva con la interfaz de antes.
+            if let Err(e) = pantalla.mostrar_la_capa() {
+                registrar(&format!("video: no se pudo mostrar la capa: {e}"));
             }
         }
         if despertar {

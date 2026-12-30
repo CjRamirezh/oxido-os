@@ -60,6 +60,7 @@ const NOMBRES: &[(&str, &[&str])] = &[
     ("sonido", &["sound"]),
     ("movimiento", &["motion"]),
     ("video", &[]),
+    ("procesadores", &["cpus"]),
     ("reproducir", &["play"]),
     ("wifi", &[]),
     ("bluetooth", &[]),
@@ -114,6 +115,8 @@ Look
   bench [n]               how long it takes to draw n full frames, off screen (60)
   bench copy [n]          how long it takes to bring a full frame to the screen, for each rotation
   bench video [n]         how long it takes to paint a video frame full screen
+  cpus [push <part>|release]   the processors' frequency; (experimental) raise their floor to
+                          that part of their maximum (0 to 1), or give it back
   video <file> [n]        (experimental) decodes a whole video from the data folder without showing
                           it (an MP4, or a raw H.264 file) and logs how many frames came out and how
                           fast; with a raw H.264 file and n, it saves frame number n as video.png
@@ -190,6 +193,8 @@ Ver
   medir [n]               cuánto tarda en dibujar n fotogramas completos, sin pantalla (60)
   medir copia [n]         cuánto tarda en llevar un fotograma completo a la pantalla, con cada giro
   medir video [n]         cuánto tarda en pintar una imagen de video a pantalla completa
+  procesadores [empujar <parte>|soltar]   a qué frecuencia van los procesadores; (de prueba)
+                          subirles el piso a esa parte de su máximo (0 a 1), o devolvérselo
   video <archivo> [n]     (de prueba) decodifica entero, sin mostrarlo, un video de la carpeta de
                           datos (un MP4, o un H.264 crudo) y anota en el registro cuántas imágenes
                           salieron y a qué ritmo; con un H.264 crudo y n, guarda la imagen n como video.png
@@ -1095,13 +1100,33 @@ pub fn sin_el_sistema(orden: &str, entrada: Vec<u8>, datos: &Path, idioma: Idiom
                 Err(e) => Respuesta::mal(format!("{argumento}: {e}")),
             }
         }
+        "procesadores" => {
+            // De prueba: con «empujar <parte>» sube el piso de frecuencia a esa parte del máximo
+            // (0 a 1) mientras dure la orden «medir» que venga después; «soltar» lo devuelve.
+            static EMPUJE: std::sync::Mutex<Option<crate::directo::empuje::Empuje>> = std::sync::Mutex::new(None);
+            let mut empuje = EMPUJE.lock().unwrap_or_else(|e| e.into_inner());
+            let empuje = empuje.get_or_insert_with(crate::directo::empuje::Empuje::nuevo);
+            let mut palabras = argumento.split_whitespace();
+            match palabras.next().unwrap_or("") {
+                "empujar" | "push" => {
+                    let parte = palabras.next().and_then(|p| p.parse::<f32>().ok()).unwrap_or(1.0);
+                    empuje.poner(false, 0.0);
+                    empuje.poner(true, parte);
+                }
+                "soltar" | "release" => empuje.poner(false, 0.0),
+                _ => {}
+            }
+            Respuesta::bien(empuje.estado())
+        }
         "sonido" => sonido(argumento, datos, idioma),
         "movimiento" => movimiento(argumento, idioma),
         "video" => {
             // De prueba: decodifica con el chip de video un archivo H.264 crudo de la carpeta de
             // datos, en un hilo aparte; el resultado queda en el registro.
             let mut palabras = argumento.split_whitespace();
-            let Some(ruta) = palabras.next().and_then(|a| ruta_segura(datos, a)) else { return Respuesta::mal("uso: video <archivo.mp4 | archivo.h264> [imagen que se guarda como video.png]\n") };
+            // El nombre puede traer espacios: si todo lo que sigue es un archivo que existe, es ese.
+            let entero = ruta_segura(datos, argumento).filter(|r| r.is_file());
+            let Some(ruta) = entero.or_else(|| palabras.next().and_then(|a| ruta_segura(datos, a))) else { return Respuesta::mal("uso: video <archivo.mp4 | archivo.h264> [imagen que se guarda como video.png]\n") };
             // Un MP4 se decodifica como lo hace el reproductor, con el decodificador del equipo.
             if crate::app_que_abre(&ruta.to_string_lossy()) == Some(crate::AppId::Video) {
                 let lanzado = std::thread::Builder::new().name("video".into()).spawn(move || match crate::plataforma::protegido("medir un video", || crate::video::medir(&ruta)).and_then(|m| m) {
