@@ -283,6 +283,11 @@ impl Dibujante {
         self.texturas.len()
     }
 
+    /// ¿Tiene el dibujante una textura (o una imagen de video) con ese nombre?
+    pub fn tiene(&self, id: TextureId) -> bool {
+        self.texturas.contains_key(&id)
+    }
+
     /// Pone (o cambia) la imagen de video que se pinta donde egui pida la textura `id`. Una
     /// imagen a la que le falte memoria para sus medidas no se acepta.
     pub fn poner_video(&mut self, id: TextureId, cuadro: Arc<Cuadro>) {

@@ -863,14 +863,17 @@ El dibujante de Óxido OS (`src/raster.rs`) las pinta directo desde ahí: en una
 rojo, verde y azul, cambia el tamaño (mezclando los puntos vecinos, para que un video agrandado no
 se vea a cuadritos) y lo gira si hace falta. Lo que queda debajo del video no se pinta.
 
-**Otras cosas que hace:** con un video corriendo la pantalla no se apaga sola; si se apaga con el
+**Otras cosas que hace:** cada video de la lista lleva una miniatura, una imagen suya de un poco
+más allá del comienzo, que saca otro hilo sin detener la pantalla; con un video corriendo la
+pantalla no se apaga sola; si se apaga con el
 botón, si se sale de la app o si se sacan los audífonos, el video queda en pausa; los botones del
 cable de los audífonos y los de un parlante Bluetooth pausan y saltan diez segundos.
 
-**Qué está comprobado.** En el PC, con 22 pruebas que corren solas: el lector de MP4 contra un video
-hecho con `ffmpeg` (con imágenes fuera de orden y sonido), el reproductor entregando cada imagen a
-su hora, saltar, el final, la app entera manejada a toques y el sistema pintado como en la tablet
-(con el dibujante propio), con `ffmpeg` decodificando de verdad. **En la tablet todavía no se ha
+**Qué está comprobado.** En el PC, con 30 pruebas que corren solas: el lector de MP4 contra un video
+hecho con `ffmpeg` (con imágenes fuera de orden y sonido), otro en HEVC y otro cuyo sonido dura
+más que la imagen; el reproductor entregando cada imagen a su hora, saltar, el final, las
+miniaturas, la app entera manejada a toques y el sistema pintado como en la tablet (con el
+dibujante propio), con `ffmpeg` decodificando de verdad. **En la tablet todavía no se ha
 probado nada del reproductor**: el día en que se escribió no estaba conectada. Para probarlo desde
 el PC cuando lo esté: `adb shell reproducir Videos/<archivo>` lo abre, `adb shell reproducir` dice
 cómo va (por dónde, qué imagen está a la vista, cuántas se saltaron), `adb shell video
@@ -880,9 +883,8 @@ trae la app sirve para lo que ninguna orden puede medir: un punto recorre una l�
 marca justo cuando suena un clic, una vez por segundo.
 
 **Lo que falta.** Además de probarlo en la tablet: otros formatos de archivo (MKV, y los MP4
-«en pedazos» que usan las transmisiones); HEVC, que el lector ya entrega pero no se ha probado
-con el chip; subtítulos; elegir entre varias pistas de sonido; y miniaturas en la lista. Y el
-paso grande de rendimiento: hoy la imagen la pone el procesador; el equipo tiene
+«en pedazos» que usan las transmisiones); HEVC con el chip (en el PC ya se reproduce); subtítulos; y elegir entre varias pistas de sonido. Y el paso grande de
+rendimiento: hoy la imagen la pone el procesador; el equipo tiene
 chips para cambiarle el tamaño y girarla (`scaler`) y la pantalla sabe mostrar una capa de video
 por debajo de la interfaz, sin copiar nada.
 

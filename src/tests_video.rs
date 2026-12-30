@@ -9,6 +9,9 @@ use std::time::{Duration, Instant};
 /// imágenes fuera de orden (cuadros B) y una imagen clave cada 12; con sonido AAC.
 pub const PRUEBA: &[u8] = include_bytes!("video/prueba/prueba.mp4");
 
+/// Otro, donde el sonido dura más que la imagen: un segundo de imagen y dos de sonido.
+pub const SONIDO_LARGO: &[u8] = include_bytes!("video/prueba/sonido-largo.mp4");
+
 fn carpeta() -> std::path::PathBuf {
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let d = std::env::temp_dir().join(format!("oxido-video-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
@@ -516,11 +519,11 @@ fn el_sistema_muestra_el_video_con_sus_controles_encima() {
     let cuadro = os.video.abierto.as_ref().unwrap().a_la_vista().unwrap();
     assert_eq!(motor.lienzo.px[200 * 1280 + 300], cuadro.punto(0, 0, &cuadro.colores()));
     // Al cerrar el video, el dibujante suelta la imagen.
-    let texturas = motor.dibujante.texturas();
+    assert!(motor.dibujante.tiene(crate::videoapp::TEXTURA));
     os.video_back();
     reloj += 1.0 / 60.0;
     motor.fotograma(&mut os, reloj, Vec::new());
-    assert_eq!(motor.dibujante.texturas(), texturas - 1);
+    assert!(!motor.dibujante.tiene(crate::videoapp::TEXTURA));
 }
 
 /// Para mirar la app sin la tablet: abre el video de `OXIDO_VIDEO` con el decodificador del
@@ -844,4 +847,93 @@ fn el_dibujante_tambien_pinta_el_video_muy_achicado() {
     }
     assert_eq!(l.pixel(9, 10), [255, 0, 0, 255]);
     assert_eq!(l.pixel(110, 65), [255, 0, 0, 255]);
+}
+
+/// Un segundo de video en HEVC (H.265), el otro formato en que graban los teléfonos.
+pub const HEVC: &[u8] = include_bytes!("video/prueba/hevc.mp4");
+
+#[test]
+fn el_lector_de_mp4_tambien_entrega_hevc() {
+    let v = mp4::leer(&mut Cursor::new(HEVC)).unwrap();
+    let p = v.video.expect("trae video");
+    assert_eq!((p.codec, p.ancho, p.alto), (Codec::Hevc, 160, 96));
+    assert_eq!(p.muestras.len(), 24);
+    assert!(p.muestras[0].clave);
+    // Los tipos de trozo de HEVC van en otros bits: 32, 33 y 34 son los datos generales del
+    // video (VPS, SPS, PPS), y de 16 a 21, una imagen clave.
+    let tipos = |d: &[u8]| -> Vec<u8> {
+        let mut t = Vec::new();
+        let mut i = 0;
+        while i + 4 < d.len() {
+            if d[i..i + 4] == [0, 0, 0, 1] {
+                t.push((d[i + 4] >> 1) & 63);
+                i += 4;
+            } else {
+                i += 1;
+            }
+        }
+        t
+    };
+    let mut datos = Vec::new();
+    p.leer_muestra(&mut Cursor::new(HEVC), 0, &mut datos).unwrap();
+    let t = tipos(&datos);
+    assert_eq!(t[..3], [32, 33, 34], "la clave parte con los datos generales: {t:?}");
+    assert!(t.iter().any(|n| (16..=21).contains(n)), "{t:?}");
+}
+
+/// Y con un decodificador de verdad (ffmpeg, si está) salen sus 24 imágenes.
+#[cfg(not(target_os = "android"))]
+#[test]
+fn con_ffmpeg_tambien_se_decodifica_hevc() {
+    if !crate::video::programa::disponible() {
+        return;
+    }
+    let ruta = carpeta().join("hevc.mp4");
+    std::fs::write(&ruta, HEVC).unwrap();
+    let m = crate::video::medir(&ruta).unwrap();
+    assert_eq!((m.datos.codec, m.comprimidas, m.imagenes), (Codec::Hevc, 24, 24));
+}
+
+/// Una miniatura es la imagen achicada, recortada a lo que pide la lista, y derecha aunque el
+/// video venga girado.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn la_miniatura_sale_achicada_y_derecha() {
+    // La imagen de prueba tiene un color en cada cuarto: arriba a la izquierda tira a verde.
+    let cuadro = cuadro_de_colores(320, 180, 320);
+    let colores = cuadro.colores();
+    let parecidos = |a: [u8; 4], b: u32| a.iter().zip(b.to_le_bytes()).take(3).all(|(x, y)| (*x as i32 - y as i32).abs() <= 12);
+    let en = |m: &crate::video::Miniatura, x: usize, y: usize| -> [u8; 4] { m.rgba[(y * m.ancho + x) * 4..][..4].try_into().unwrap() };
+    // Sin giro y con la misma forma: cada esquina de la miniatura es la de la imagen.
+    let m = crate::video::achicar(&cuadro, 0, 80, 45);
+    assert_eq!((m.ancho, m.alto, m.rgba.len()), (80, 45, 80 * 45 * 4));
+    assert!(parecidos(en(&m, 2, 2), cuadro.punto(8, 8, &colores)), "{:?}", en(&m, 2, 2));
+    assert!(parecidos(en(&m, 77, 42), cuadro.punto(310, 170, &colores)));
+    assert!(m.rgba.chunks(4).all(|p| p[3] == 255), "opaca");
+    // Girada un cuarto a la derecha: lo de arriba a la izquierda de la imagen queda arriba a la derecha.
+    let m = crate::video::achicar(&cuadro, 90, 45, 80);
+    assert!(parecidos(en(&m, 42, 2), cuadro.punto(8, 8, &colores)), "{:?}", en(&m, 42, 2));
+    assert!(parecidos(en(&m, 2, 77), cuadro.punto(310, 170, &colores)));
+    // En un rectángulo de otra forma se recorta lo que sobra, sin deformar: al centro va el centro.
+    let m = crate::video::achicar(&cuadro, 0, 40, 40);
+    assert!(parecidos(en(&m, 20, 20), cuadro.punto(160, 90, &colores)));
+    // Y no se cae con medidas raras.
+    let _ = crate::video::achicar(&cuadro, 270, 1, 1);
+    let _ = crate::video::achicar(&cuadro, 180, 500, 3);
+}
+
+/// Con un decodificador de verdad, la miniatura del video de prueba tiene sus colores.
+#[cfg(not(target_os = "android"))]
+#[test]
+fn con_ffmpeg_la_miniatura_es_una_imagen_del_video() {
+    if !crate::video::programa::disponible() {
+        return;
+    }
+    let m = crate::video::miniatura(&archivo_de_prueba(), None, 80, 48).unwrap();
+    let distintos: std::collections::HashSet<[u8; 3]> = m.rgba.chunks(4).map(|p| [p[0] & 0xE0, p[1] & 0xE0, p[2] & 0xE0]).collect();
+    assert!(distintos.len() > 8, "solo {} colores", distintos.len());
+    // Un archivo que no es video no da miniatura, y lo dice.
+    let otro = carpeta().join("nota.mp4");
+    std::fs::write(&otro, "hola").unwrap();
+    assert!(crate::video::miniatura(&otro, None, 80, 48).is_err());
 }

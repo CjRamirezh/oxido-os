@@ -211,6 +211,12 @@ fn genera_las_capturas() {
     // Videos: la lista, y el video de ejemplo detenido en un momento fijo. Para lo segundo hace
     // falta con qué decodificar (en el PC, el programa ffmpeg): sin eso, esa captura no se rehace.
     let mut e = Escena::con(AppId::Video);
+    // (La miniatura la saca otro hilo: se espera a que llegue, si hay con qué decodificar.)
+    let partida = std::time::Instant::now();
+    while crate::video::hay_decodificador() && !e.os.video.con_miniatura("Óxido OS - Video de ejemplo") && partida.elapsed() < std::time::Duration::from_secs(20) {
+        e.fotograma(Vec::new());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     e.guardar(c, "videos");
     let ejemplo = e.os.video.dir.join("Óxido OS - Video de ejemplo.mp4");
     if crate::video::hay_decodificador() && e.os.video_abrir(&ejemplo, e.reloj).is_ok() {

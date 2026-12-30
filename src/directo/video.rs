@@ -459,6 +459,7 @@ pub fn decodificar(dispositivo: &Path, archivo: &Path, guardar: Option<(usize, &
 /// consultando para decodificar las que vienen), y se le devuelve de inmediato.
 pub struct Chip {
     d: std::fs::File,
+    codec: crate::video::mp4::Codec,
     hojas_max: usize,
     /// Los trozos de memoria para lo comprimido, y cuáles no están en uso.
     entrada: Vec<Vec<Vista>>,
@@ -514,7 +515,7 @@ impl Chip {
             return Err("el chip de video no dio memoria para lo comprimido".into());
         }
         let libres = (0..entrada.len()).rev().collect();
-        Ok(Chip { d, hojas_max, entrada, libres, imagenes: None, final_pedido: false, final_avisado: false, ultima: Instant::now() })
+        Ok(Chip { d, codec, hojas_max, entrada, libres, imagenes: None, final_pedido: false, final_avisado: false, ultima: Instant::now() })
     }
 
     /// Copia un trozo comprimido a la memoria número `indice` y se la entrega al chip.
@@ -634,11 +635,15 @@ impl crate::video::Decodificador for Chip {
         loop {
             self.recuperar();
             // El aviso de final: un trozo con la marca de «fin del video» del propio formato y la
-            // marca de «última» de este controlador (ver `decodificar`).
+            // marca de «última» de este controlador (ver `decodificar`). Cada formato tiene la
+            // suya: en H.264 es el trozo de tipo 11; en HEVC, el de tipo 36.
             if self.final_pedido && !self.final_avisado {
                 if let Some(indice) = self.libres.pop() {
-                    const FIN_DEL_VIDEO: [u8; 5] = [0, 0, 0, 1, 11];
-                    self.encolar(indice, &FIN_DEL_VIDEO, 0, ULTIMA_IMAGEN)?;
+                    let fin_del_video: &[u8] = match self.codec {
+                        crate::video::mp4::Codec::H264 => &[0, 0, 0, 1, 11],
+                        crate::video::mp4::Codec::Hevc => &[0, 0, 0, 1, 0x48, 0x01],
+                    };
+                    self.encolar(indice, fin_del_video, 0, ULTIMA_IMAGEN)?;
                     self.final_avisado = true;
                     self.ultima = Instant::now();
                 }

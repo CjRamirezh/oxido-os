@@ -57,6 +57,9 @@ fn videos_muestra_la_lista_y_dice_cual_no_se_puede_reproducir() {
     let d = v.videos[2].datos.as_ref().expect("el de ejemplo se puede reproducir");
     assert_eq!((d.ancho, d.alto, d.con_sonido), (1280, 720, true));
     assert!((d.duracion - 12.0).abs() < 0.1 && (d.cuadros_por_segundo - 30.0).abs() < 0.01);
+    // Cada video que se puede reproducir va teniendo su miniatura (la saca otro hilo); el roto, no.
+    correr_hasta(&mut h, |os| os.video.con_miniatura("Paseo") && os.video.con_miniatura("Óxido OS - Video de ejemplo"));
+    assert!(!h.state().video.con_miniatura("Roto"));
     // El que no es un video se dice en la lista, y tocarlo no abre nada.
     tap(&mut h, "Video Roto");
     assert!(h.state().video.abierto.is_none());
@@ -246,4 +249,33 @@ fn donde_quedo_un_video_se_recuerda_entre_encendidos() {
     correr_hasta(&mut h, |os| os.video.abierto.as_ref().is_some_and(|a| a.termino));
     h.run_steps(2);
     assert!(h.state().video.donde_quedaron().is_empty());
+}
+
+#[test]
+fn un_video_cuyo_sonido_dura_mas_que_la_imagen_termina_bien() {
+    let mut h = tablet_con_videos();
+    std::fs::write(h.state().video.dir.join("Largo.mp4"), crate::tests_video::SONIDO_LARGO).unwrap();
+    tap(&mut h, "Videos");
+    h.run_steps(3);
+    // Dura lo que dura el sonido, dos segundos, aunque la imagen se acabe al primero.
+    let d = h.state().video.videos.iter().find(|v| v.nombre == "Largo").unwrap().datos.clone().unwrap();
+    assert!((d.duracion - 2.0).abs() < 0.05, "dura {}", d.duracion);
+    tap(&mut h, "Video Largo");
+    correr_hasta(&mut h, |os| os.video.abierto.as_ref().is_some_and(|a| a.a_la_vista().is_some()));
+    let ahora = h.ctx.input(|i| i.time);
+    h.state_mut().video_pedir("pausa", None, ahora).unwrap();
+    // En pausa, un salto a donde ya no hay imágenes (1,5 s) no se queda esperando una: es el final.
+    h.state_mut().video_pedir("saltar", Some(1.5), ahora).unwrap();
+    correr_hasta(&mut h, |os| os.video.abierto.as_ref().is_some_and(|a| a.termino));
+    assert!(!abierto(&h).reproduciendo);
+    // Y corriendo desde el principio (aquí sin sonido), termina al acabarse la imagen.
+    tap(&mut h, "Reproducir");
+    assert!(abierto(&h).reproduciendo && !abierto(&h).termino);
+    correr_hasta(&mut h, |os| os.video.abierto.as_ref().is_some_and(|a| a.termino));
+    // A pantalla completa, el aviso del volumen se ve igual.
+    let ahora = h.ctx.input(|i| i.time);
+    h.state_mut().video_pedir("completa", None, ahora).unwrap();
+    h.state_mut().boton_de_volumen(true, ahora);
+    h.run_steps(2);
+    assert!(h.state().toast.is_some());
 }

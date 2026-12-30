@@ -292,6 +292,111 @@ pub fn medir(ruta: &Path) -> Result<Medida, String> {
     Ok(Medida { datos, comprimidas: pista.muestras.len(), imagenes, segundos: (ultima - partida).as_secs_f64(), en_orden })
 }
 
+/// Una imagen chica de un video, para mostrarlo en una lista: de `ancho`×`alto` píxeles, en
+/// colores corrientes (cuatro bytes por píxel: rojo, verde, azul y opaco).
+pub struct Miniatura {
+    pub ancho: usize,
+    pub alto: usize,
+    pub rgba: Vec<u8>,
+}
+
+/// Saca una imagen de un video y la achica hasta llenar un rectángulo de `ancho`×`alto` (lo que
+/// sobre por los lados se recorta), ya derecha si el video viene girado. La imagen es de un poco
+/// más allá del comienzo, que suele ser negro. Con `fabrica`, decodifica con eso; si no, con lo
+/// que tenga el equipo.
+pub fn miniatura(ruta: &Path, fabrica: Option<&Fabrica>, ancho: usize, alto: usize) -> Result<Miniatura, String> {
+    let mut archivo = std::fs::File::open(ruta).map_err(|e| format!("no se pudo abrir: {e}"))?;
+    let mp4 = mp4::leer(&mut archivo)?;
+    let (datos, pista) = datos(&mp4)?;
+    let mut d = match fabrica {
+        Some(f) => f(pista)?,
+        None => decodificador_del_equipo(pista)?,
+    };
+    // Se busca una imagen de la décima parte del video (a lo más, de los diez segundos): la
+    // primera imagen clave de ahí en adelante, que sale con decodificar una sola. Si no hay
+    // ninguna (un video corto, de una sola tanda), se parte de la clave anterior y se avanza
+    // hasta ese momento, sin pasar de unas decenas de imágenes.
+    let objetivo = ((datos.duracion * 0.1).min(10.0) * 1e6) as i64;
+    let desde = pista.muestras.iter().position(|m| m.clave && m.pts >= objetivo).unwrap_or_else(|| pista.clave_para(objetivo));
+    let saltar = pista.muestras[desde..].iter().filter(|m| m.pts < objetivo).count().min(90);
+    let hasta = desde + saltar + 24;
+    let mut cuadro = Cuadro::default();
+    let (mut siguiente, mut avisado, mut comprimida, mut leida, mut salieron) = (desde, false, Vec::new(), false, 0usize);
+    let partida = std::time::Instant::now();
+    loop {
+        while siguiente < pista.muestras.len() && siguiente < hasta {
+            if !leida {
+                pista.leer_muestra(&mut archivo, siguiente, &mut comprimida)?;
+                leida = true;
+            }
+            if !d.entregar(&comprimida, pista.muestras[siguiente].pts)? {
+                break;
+            }
+            siguiente += 1;
+            leida = false;
+        }
+        if (siguiente >= pista.muestras.len() || siguiente >= hasta) && !avisado {
+            avisado = true;
+            d.terminar()?;
+        }
+        match d.recoger(&mut cuadro, Duration::from_millis(20))? {
+            Recogida::Imagen(_) => {
+                salieron += 1;
+                if salieron > saltar && cuadro.completo() {
+                    break;
+                }
+            }
+            Recogida::Nada => {}
+            // Se acabó antes de llegar: sirve la última que salió, si salió alguna.
+            Recogida::Fin if salieron > 0 && cuadro.completo() => break,
+            Recogida::Fin => return Err("el decodificador no entregó ninguna imagen".into()),
+        }
+        if partida.elapsed() > Duration::from_secs(4) {
+            return Err("el decodificador tardó demasiado".into());
+        }
+    }
+    Ok(achicar(&cuadro, datos.giro, ancho.max(1), alto.max(1)))
+}
+
+/// Achica una imagen hasta llenar `ancho`×`alto`, girándola `giro` grados a la derecha.
+pub fn achicar(cuadro: &Cuadro, giro: u16, ancho: usize, alto: usize) -> Miniatura {
+    let colores = cuadro.colores();
+    // Las medidas con que se ve, ya girada.
+    let (a_la_vista, alto_a_la_vista) = if giro == 90 || giro == 270 { (cuadro.alto, cuadro.ancho) } else { (cuadro.ancho, cuadro.alto) };
+    // Cuántos puntos de la imagen caben en un píxel de la miniatura.
+    let paso = (a_la_vista as f32 / ancho as f32).min(alto_a_la_vista as f32 / alto as f32);
+    let mut rgba = Vec::with_capacity(ancho * alto * 4);
+    let punto = |x: f32, y: f32| -> [u32; 3] {
+        // De la imagen girada a la original.
+        let (gx, gy) = (x.clamp(0.0, a_la_vista as f32 - 1.0) as usize, y.clamp(0.0, alto_a_la_vista as f32 - 1.0) as usize);
+        let (ox, oy) = match giro {
+            90 => (gy, cuadro.alto - 1 - gx),
+            180 => (cuadro.ancho - 1 - gx, cuadro.alto - 1 - gy),
+            270 => (cuadro.ancho - 1 - gy, gx),
+            _ => (gx, gy),
+        };
+        let [r, g, b, _] = cuadro.punto(ox.min(cuadro.ancho - 1), oy.min(cuadro.alto - 1), &colores).to_le_bytes();
+        [r as u32, g as u32, b as u32]
+    };
+    for y in 0..alto {
+        for x in 0..ancho {
+            // El centro del píxel, llevado a la imagen; se promedian cuatro puntos a su alrededor
+            // para que al achicar mucho no queden dientes.
+            let cx = a_la_vista as f32 / 2.0 + (x as f32 + 0.5 - ancho as f32 / 2.0) * paso;
+            let cy = alto_a_la_vista as f32 / 2.0 + (y as f32 + 0.5 - alto as f32 / 2.0) * paso;
+            let mut suma = [0u32; 3];
+            for (dx, dy) in [(-0.25, -0.25), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25)] {
+                let p = punto(cx + dx * paso, cy + dy * paso);
+                for (s, v) in suma.iter_mut().zip(p) {
+                    *s += v;
+                }
+            }
+            rgba.extend([(suma[0] / 4) as u8, (suma[1] / 4) as u8, (suma[2] / 4) as u8, 255]);
+        }
+    }
+    Miniatura { ancho, alto, rgba }
+}
+
 /// Cuántas imágenes se tienen decodificadas por adelantado. Pocas: cada una pesa (1,4 MB en 720p,
 /// 3 MB en 1080p), y si son muchas un salto tarda en notarse.
 const ADELANTADAS: usize = 4;

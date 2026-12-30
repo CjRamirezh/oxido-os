@@ -13,6 +13,8 @@ use crate::{labeled, OsApp, Palette};
 use egui::{self, pos2, vec2, Align2, Color32, FontId, Id, Order, Rect, RichText, Sense, Shape, Stroke, TextureId, Ui, UiBuilder};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
 /// Las clases de archivo que abre la app (todas son la misma caja, MP4, con otro apellido).
@@ -29,6 +31,13 @@ const EJEMPLO: (&str, &[u8]) = ("Óxido OS - Video de ejemplo.mp4", include_byte
 /// Cuántas carpetas hacia adentro se buscan videos, y cuántos se llegan a mostrar.
 const HONDURA: usize = 6;
 const MAXIMO: usize = 2000;
+/// El tamaño de las miniaturas de la lista, en píxeles (el doble de como se muestran, para que
+/// se vean nítidas en una pantalla densa).
+const MINIATURA: (usize, usize) = (240, 136);
+
+/// A lo más tantos videos llevan miniatura (cada una ocupa 130 KB de memoria); los demás, el dibujo de siempre.
+const CON_MINIATURA: usize = 240;
+
 /// Cuánto antes de su momento se pide cada imagen: lo que tarda en llegar a la pantalla desde
 /// que se decide mostrarla. (Sin medir todavía en la tablet: por ahora, casi nada.)
 const ADELANTO: f64 = 0.004;
@@ -76,10 +85,30 @@ pub struct Abierto {
     arrastre: Option<f64>,
 }
 
+/// La miniatura de un video de la lista.
+enum Miniatura {
+    /// Pedida al hilo que las saca; todavía no llega.
+    Pendiente,
+    Lista(egui::TextureHandle),
+    /// No se pudo sacar (no hay con qué decodificar, o el video no dio ninguna imagen).
+    Ninguna,
+}
+
+/// El hilo que saca las miniaturas, una por una, sin detener la pantalla.
+struct Miniaturas {
+    pedidos: Sender<PathBuf>,
+    listas: Receiver<(PathBuf, Result<crate::video::Miniatura, String>)>,
+}
+
 pub struct VideoState {
     pub dir: PathBuf,
     pub videos: Vec<Video>,
     mirada: bool,
+    /// La miniatura de cada video, con el tamaño y la fecha del archivo del que salió.
+    miniaturas: HashMap<PathBuf, (Option<(u64, std::time::SystemTime)>, Miniatura)>,
+    hilo_de_miniaturas: Option<Miniaturas>,
+    /// Hay un video abierto: mientras tanto no se sacan miniaturas (el decodificador es para él).
+    ocupado: Arc<AtomicBool>,
     pub abierto: Option<Abierto>,
     pub mensaje: Option<String>,
     /// Quien pinta el sistema es el dibujante de Óxido OS (y no el chip gráfico de un PC): la
@@ -280,7 +309,7 @@ impl Abierto {
 
 impl VideoState {
     pub fn new(dir: PathBuf) -> Self {
-        VideoState { dir, videos: Vec::new(), mirada: false, abierto: None, mensaje: None, dibujante_propio: false, para_el_dibujante: None, quitar_del_dibujante: false, fabrica: None, quedo_en: HashMap::new(), completa: false }
+        VideoState { dir, videos: Vec::new(), mirada: false, miniaturas: HashMap::new(), hilo_de_miniaturas: None, ocupado: Arc::new(AtomicBool::new(false)), abierto: None, mensaje: None, dibujante_propio: false, para_el_dibujante: None, quitar_del_dibujante: false, fabrica: None, quedo_en: HashMap::new(), completa: false }
     }
 
     /// La carpeta de videos lista, con el video de ejemplo la primera vez. (Si la persona lo
@@ -316,6 +345,64 @@ impl VideoState {
         lista.sort_by_cached_key(|v| v.ruta.strip_prefix(&self.dir).unwrap_or(&v.ruta).to_string_lossy().to_lowercase());
         self.videos = lista;
         self.mirada = true;
+        self.pedir_miniaturas();
+    }
+
+    /// Pide la miniatura de cada video que se pueda reproducir y todavía no la tenga (o cuyo
+    /// archivo haya cambiado), y olvida las de los videos que ya no están.
+    fn pedir_miniaturas(&mut self) {
+        self.miniaturas.retain(|ruta, _| self.videos.iter().any(|v| &v.ruta == ruta));
+        let faltan: Vec<(PathBuf, Option<(u64, std::time::SystemTime)>)> =
+            self.videos.iter().filter(|v| v.datos.is_ok() && self.miniaturas.get(&v.ruta).is_none_or(|(sello, _)| *sello != v.sello)).map(|v| (v.ruta.clone(), v.sello)).take(CON_MINIATURA.saturating_sub(self.miniaturas.len())).collect();
+        if faltan.is_empty() {
+            return;
+        }
+        if self.hilo_de_miniaturas.is_none() {
+            let (pedidos, por_hacer) = channel::<PathBuf>();
+            let (hechas, listas) = channel();
+            let (ocupado, fabrica) = (self.ocupado.clone(), self.fabrica);
+            let hilo = std::thread::Builder::new().name("video-miniaturas".into()).spawn(move || {
+                for ruta in por_hacer {
+                    // Con un video abierto se espera: el decodificador es para él.
+                    while ocupado.load(Ordering::Relaxed) {
+                        std::thread::sleep(std::time::Duration::from_millis(150));
+                    }
+                    let fabrica = fabrica.map(|f| f());
+                    let miniatura = crate::plataforma::protegido("sacar la miniatura de un video", || crate::video::miniatura(&ruta, fabrica.as_ref(), MINIATURA.0, MINIATURA.1)).and_then(|m| m);
+                    if hechas.send((ruta, miniatura)).is_err() {
+                        break;
+                    }
+                }
+            });
+            if hilo.is_ok() {
+                self.hilo_de_miniaturas = Some(Miniaturas { pedidos, listas });
+            }
+        }
+        let Some(hilo) = &self.hilo_de_miniaturas else { return };
+        for (ruta, sello) in faltan {
+            if hilo.pedidos.send(ruta.clone()).is_ok() {
+                self.miniaturas.insert(ruta, (sello, Miniatura::Pendiente));
+            }
+        }
+    }
+
+    /// Recoge las miniaturas que el hilo ya sacó. Devuelve si todavía falta alguna.
+    fn recoger_miniaturas(&mut self, ctx: &egui::Context) -> bool {
+        if let Some(hilo) = &self.hilo_de_miniaturas {
+            while let Ok((ruta, miniatura)) = hilo.listas.try_recv() {
+                let Some((_, lugar)) = self.miniaturas.get_mut(&ruta) else { continue };
+                *lugar = match miniatura {
+                    Ok(m) => Miniatura::Lista(ctx.load_texture("miniatura_de_video", egui::ColorImage::from_rgba_premultiplied([m.ancho, m.alto], &m.rgba), egui::TextureOptions::LINEAR)),
+                    Err(_) => Miniatura::Ninguna,
+                };
+            }
+        }
+        self.miniaturas.values().any(|(_, m)| matches!(m, Miniatura::Pendiente))
+    }
+
+    /// ¿Tiene ya su miniatura el video de ese nombre? (Para las pruebas.)
+    pub fn con_miniatura(&self, nombre: &str) -> bool {
+        self.videos.iter().find(|v| v.nombre == nombre).and_then(|v| self.miniaturas.get(&v.ruta)).is_some_and(|(_, m)| matches!(m, Miniatura::Lista(_)))
     }
 
     /// La carpeta cambió por fuera (un computador copió o borró videos por USB).
@@ -378,12 +465,14 @@ impl VideoState {
         a.reproducir(ahora, musica);
         self.mensaje = None;
         self.abierto = Some(a);
+        self.ocupado.store(true, Ordering::Relaxed);
         Ok(())
     }
 
     /// Cierra el video abierto, y recuerda por dónde iba.
     pub fn cerrar(&mut self, musica: &mut MusicState) {
         let Some(a) = self.abierto.take() else { return };
+        self.ocupado.store(false, Ordering::Relaxed);
         self.completa = a.completa;
         if a.termino {
             self.quedo_en.remove(&a.ruta);
@@ -468,12 +557,19 @@ impl VideoState {
         a.reciclar();
         let mut nueva = None;
         let mut volver = None;
+        // Se saltó a un momento desde el que ya no queda ninguna imagen (el sonido puede durar
+        // un poco más que la imagen): es el final, aunque el video esté en pausa.
+        let mut sin_mas_imagenes = false;
         if a.esperando_primera {
             match a.reproductor.primera() {
                 Some(c) => {
                     a.esperando_primera = false;
                     nueva = Some(a.mostrar(c));
                     volver = Some(0.0);
+                }
+                None if a.reproductor.termino() => {
+                    a.esperando_primera = false;
+                    sin_mas_imagenes = true;
                 }
                 None => volver = Some(0.01),
             }
@@ -486,7 +582,13 @@ impl VideoState {
             // Se vuelve a dibujar cuando le toque a la siguiente; si aún no está lista, pronto.
             volver = Some(turno.falta.map_or(0.008, |f| f.clamp(0.0, 0.1)));
         }
-        if a.reproduciendo && !a.esperando_primera && a.reproductor.termino() {
+        // El sonido puede durar un poco más que la imagen: mientras siga sonando, queda la última
+        // imagen a la vista y el video no se da por terminado.
+        let sigue_el_sonido = a.reproduciendo && a.con_sonido && musica.prestada() && musica.prestada_posicion().is_some();
+        if sigue_el_sonido && a.reproductor.termino() {
+            volver = Some(0.1);
+        }
+        if (a.reproduciendo || sin_mas_imagenes) && !a.esperando_primera && !sigue_el_sonido && a.reproductor.termino() {
             // Se mostró la última: el video queda detenido al final.
             a.pausar(musica);
             (a.base, a.ultima, a.termino) = (a.duracion(), a.duracion(), true);
@@ -636,6 +738,10 @@ impl OsApp {
         if !v.mirada {
             v.mirar();
         }
+        // Las miniaturas van llegando de a una: mientras falte alguna, se vuelve a mirar pronto.
+        if v.recoger_miniaturas(ui.ctx()) {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+        }
         let hay_decodificador = v.fabrica.is_some() || crate::video::hay_decodificador();
         let mut abrir: Option<PathBuf> = None;
         let mut actualizar = false;
@@ -672,7 +778,16 @@ impl OsApp {
                         p.rect_filled(fila, 12.0, pal.panel2);
                     }
                     let cuadro = Rect::from_min_size(fila.min + vec2(8.0, 8.0), vec2(120.0, 68.0));
-                    caratula(p, cuadro, video.datos.is_ok());
+                    match v.miniaturas.get(&video.ruta) {
+                        Some((_, Miniatura::Lista(imagen))) => {
+                            p.image(imagen.id(), cuadro, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                            // El triángulo de «reproducir», chico, en una esquina.
+                            let c = cuadro.left_bottom() + vec2(16.0, -16.0);
+                            p.circle_filled(c, 11.0, Color32::from_black_alpha(150));
+                            triangulo(p, c + vec2(1.0, 0.0), 9.0, 1.0, Color32::WHITE);
+                        }
+                        _ => caratula(p, cuadro, video.datos.is_ok()),
+                    }
                     p.text(pos2(cuadro.right() + 16.0, fila.top() + 30.0), Align2::LEFT_CENTER, &video.nombre, FontId::proportional(17.0), pal.text);
                     let peso = crate::tamano_legible(video.peso);
                     let (detalle, color) = match &video.datos {
@@ -712,6 +827,7 @@ impl OsApp {
         }
         let ctx = ui.ctx().clone();
         let propio = self.video.dibujante_propio;
+        let aviso = self.toast.clone();
         let musica = &mut self.music;
         let Some(a) = self.video.abierto.as_mut() else { return };
         let mut pedido: Option<Pedido> = None;
@@ -864,6 +980,17 @@ impl OsApp {
             if a.reproduciendo {
                 // Para que se escondan solos cuando les toque.
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64((a.controles_hasta - ahora).clamp(0.02, 0.5)));
+            }
+        }
+        // A pantalla completa los avisos del sistema quedan tapados: el del volumen se repite aquí.
+        if a.completa {
+            if let Some((texto, cuando)) = aviso.filter(|(_, cuando)| ahora - cuando < 2.5) {
+                let _ = cuando;
+                let letras = p.layout_no_wrap(texto, FontId::proportional(15.0), Color32::WHITE);
+                let caja = Rect::from_center_size(pos2(zona.center().x, zona.bottom() - 110.0), letras.size() + vec2(32.0, 18.0));
+                p.rect_filled(caja, 18.0, Color32::from_black_alpha(200));
+                p.galley(caja.center() - letras.size() / 2.0, letras, Color32::WHITE);
+                ctx.request_repaint_after(std::time::Duration::from_millis(300));
             }
         }
         // Con un teclado: espacio, flechas y Escape.
