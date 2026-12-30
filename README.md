@@ -334,7 +334,7 @@ scripts/tablet.sh foto a.png   # captura · tocar X Y · deslizar · registro
 Para dejarla (o quitarla) como pantalla de inicio:
 
 ```sh
-adb shell cmd package set-home-activity cl.oxido.os/.OxidoActivity
+adb shell cmd package set-home-activity io.github.cjramirezh.oxido/.OxidoActivity
 adb shell cmd package set-home-activity com.android.launcher3/.uioverrides.QuickstepLauncher
 ```
 

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Óxido OS como app nativa: Android carga liboxido_os.so; OxidoActivity solo oculta las barras de Android. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="cl.oxido.os"
+    package="io.github.cjramirezh.oxido"
     android:versionCode="1"
     android:versionName="0.2.0">
 

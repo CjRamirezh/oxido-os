@@ -76,8 +76,13 @@ scripts/tablet.sh registro        # debe decir «equipo: … (perfil «<id>»)»
 
 Es el mismo sistema, dibujado con el chip gráfico. La arquitectura sale de `android.abi` en el
 perfil. Para dejarlo como pantalla de inicio:
-`adb shell cmd package set-home-activity cl.oxido.os/.OxidoActivity`. Se deshace eligiendo otra
-app de inicio en los ajustes de Android, o con `adb uninstall cl.oxido.os`.
+
+```sh
+adb shell cmd package set-home-activity io.github.cjramirezh.oxido/.OxidoActivity
+```
+
+Se deshace eligiendo otra app de inicio en los ajustes de Android, o con
+`adb uninstall io.github.cjramirezh.oxido`.
 
 En la SM-T510 dibuja por Vulkan. No se ha probado en un equipo sin Vulkan.
 

@@ -1,4 +1,4 @@
-package cl.oxido.os;
+package io.github.cjramirezh.oxido;
 
 import android.app.NativeActivity;
 import android.content.Context;

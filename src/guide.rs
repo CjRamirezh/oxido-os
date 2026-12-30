@@ -56,7 +56,7 @@ inicio. La tablet enciende y muestra Óxido OS; por debajo, LineageOS pone los c
 sonido, Wi-Fi). La batería, la memoria y el brillo que ves son los reales, Música suena por los parlantes y desde \
 el Gestor de apps se abren las apps de Android.\n\nPara deshacerlo: Ajustes de Android › Apps › Apps \
 predeterminadas › App de inicio.",
-        code: Some("scripts/android.sh instalar\nadb shell cmd package set-home-activity cl.oxido.os/.OxidoActivity"),
+        code: Some("scripts/android.sh instalar\nadb shell cmd package set-home-activity io.github.cjramirezh.oxido/.OxidoActivity"),
         warning: None,
     },
     Step {

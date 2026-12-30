@@ -61,7 +61,9 @@ fi
 ls -lh "$OUT/oxido-os.apk"
 
 if [ "${1:-}" = "instalar" ]; then
+  # El nombre del paquete se escribe en un solo lugar: el manifiesto.
+  PAQUETE="$(sed -n 's/.*package="\([^"]*\)".*/\1/p' android/AndroidManifest.xml)"
   ADB=(adb ${SERIE:+-s "$SERIE"})
   "${ADB[@]}" install -r "$OUT/oxido-os.apk"
-  "${ADB[@]}" shell am start -n cl.oxido.os/.OxidoActivity
+  "${ADB[@]}" shell am start -n "$PAQUETE/.OxidoActivity"
 fi
