@@ -457,6 +457,14 @@ impl OsApp {
                         };
                         ui.label(RichText::new(estado).size(13.0).color(if self.puerto.conectado { pal.accent } else { pal.sub }));
                     });
+                    card(ui, pal, |ui| {
+                        ui.label(RichText::new("Segunda pantalla").size(16.0).color(pal.text));
+                        ui.label(
+                            RichText::new("Con el puerto de diagnóstico abierto, la tablet puede ser otro monitor de un computador con Linux: allá se corre scripts/segunda_pantalla.py, del código de Óxido OS. Los toques mueven su puntero; para volver aquí, se toca con tres dedos.")
+                                .size(13.0)
+                                .color(pal.sub),
+                        );
+                    });
                 }
             }
             0 => {

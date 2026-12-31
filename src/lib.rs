@@ -27,6 +27,7 @@ pub mod movimiento;
 mod music;
 mod pin;
 mod tunes;
+pub mod segunda;
 pub mod video;
 pub mod wifi;
 // PDFCraft es un proyecto aparte: solo entra en la compilación «con PDFCraft»
@@ -69,6 +70,8 @@ mod tests_archivos_usb;
 mod tests_sonido;
 #[cfg(test)]
 mod tests_video;
+#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+mod tests_segunda;
 // Capturas de las apps de ArtCraft, para mirarlas sin la tablet (no corre sola).
 #[cfg(all(test, feature = "gridcraft", feature = "wordcraft", feature = "deckcraft", any(target_os = "linux", target_os = "android")))]
 mod tests_capturas_artcraft;
@@ -446,6 +449,8 @@ pub struct OsApp {
     pub deck: deckapp::DeckState,
     pub music: music::MusicState,
     pub video: videoapp::VideoState,
+    /// La tablet como otro monitor de un computador (ver `segunda.rs`).
+    pub segunda: segunda::SegundaPantalla,
     pub fotos: fotosapp::FotosState,
     pub store: store::StoreState,
     pub installed: Vec<AppId>,
@@ -534,6 +539,7 @@ impl OsApp {
             deck: deckapp::DeckState::new(data.join("Documentos"), data.join("Tipografías")),
             music: music::MusicState::new(data.join("Música")),
             video: videoapp::VideoState::new(data.join("Videos")),
+            segunda: Default::default(),
             fotos: fotosapp::FotosState::new(data.join("Fotos"), data.join("cache").join("fotos")),
             store: store::StoreState::new(),
             installed: store::load_installed(&data),
@@ -1279,6 +1285,8 @@ impl OsApp {
         } else {
             self.kb.target = None;
         }
+        // La pantalla de un computador, si está transmitiendo: tapa todo lo demás.
+        self.segunda_al_dia(&ctx, full, now);
         // Un PC pide pasar por el puerto de diagnóstico: se pregunta por encima de todo,
         // también de la pantalla de bloqueo, salvo que tenga PIN: ahí contesta solo quien lo
         // sabe. Para ver los archivos se pregunta solo con el equipo desbloqueado.

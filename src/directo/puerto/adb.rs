@@ -103,6 +103,9 @@ pub enum Servicio {
     Orden { texto: String, modo: Modo },
     /// `reboot:` con su destino («», «recovery»…).
     Reinicio(String),
+    /// Un canal que queda abierto, con datos en los dos sentidos (`pantalla:…`, la segunda
+    /// pantalla). Va el nombre entero.
+    Corriente(String),
     /// Algo que Óxido OS no ofrece.
     Desconocido(String),
 }
@@ -113,6 +116,9 @@ pub fn servicio(nombre: &[u8]) -> Servicio {
     let texto = texto.trim_end_matches('\0');
     if let Some(resto) = texto.strip_prefix("reboot:") {
         return Servicio::Reinicio(resto.trim().to_string());
+    }
+    if texto.starts_with(crate::segunda::SERVICIO) {
+        return Servicio::Corriente(texto.to_string());
     }
     if let Some(orden) = texto.strip_prefix("exec:") {
         return Servicio::Orden { texto: orden.trim().to_string(), modo: Modo::Crudo };
@@ -180,6 +186,29 @@ pub trait Atencion {
     fn reiniciar(&mut self, destino: &str) -> Respuesta;
     /// Lo que la respuesta dejó pedido (ya con el canal cerrado).
     fn despues(&mut self, que: &str);
+    /// El PC pide un canal de los que quedan abiertos. `None` = no se le da.
+    fn abrir_corriente(&mut self, _nombre: &str) -> Option<Box<dyn Corriente>> {
+        None
+    }
+}
+
+/// Un canal que queda abierto: los datos del PC se le entregan apenas llegan, y lo que tenga
+/// para el PC sale cuando el PC acusa lo anterior. No hay orden ni respuesta: dura hasta que
+/// uno de los dos lo cierra. (Al soltarlo, sabe que se cerró.)
+pub trait Corriente {
+    /// Llegaron datos del PC. `false` = cerrar el canal.
+    fn recibir(&mut self, datos: &[u8]) -> bool;
+    /// Lo próximo que hay para mandarle al PC, si hay algo: a lo más `max` bytes.
+    fn por_enviar(&mut self, max: usize) -> Option<Vec<u8>>;
+}
+
+/// Un canal abierto de esos.
+struct Abierta {
+    suyo: u32,
+    mio: u32,
+    corriente: Box<dyn Corriente>,
+    /// Se le mandó algo al PC y todavía no lo acusa: hasta entonces no se le manda más.
+    sin_acuse: bool,
 }
 
 /// Un canal abierto por el PC que está recibiendo datos para una orden.
@@ -204,13 +233,14 @@ pub struct Sesion<'a> {
     saludado: bool,
     proximo: u32,
     entrantes: Vec<Entrante>,
+    corrientes: Vec<Abierta>,
     /// Mensajes que llegaron mientras se esperaba otra cosa.
     pendientes: std::collections::VecDeque<Mensaje>,
 }
 
 impl<'a> Sesion<'a> {
     pub fn nueva(canal: &'a mut dyn Canal, atencion: &'a mut dyn Atencion) -> Sesion<'a> {
-        Sesion { canal, atencion, max: 4096, saludado: false, proximo: 1, entrantes: Vec::new(), pendientes: Default::default() }
+        Sesion { canal, atencion, max: 4096, saludado: false, proximo: 1, entrantes: Vec::new(), corrientes: Vec::new(), pendientes: Default::default() }
     }
 
     /// Parte con un mensaje que ya se leyó (el saludo encontrado al resincronizar).
@@ -228,10 +258,26 @@ impl<'a> Sesion<'a> {
                     Err(e) => return e,
                 },
             };
-            if let Err(e) = self.un_mensaje(m) {
+            if let Err(e) = self.un_mensaje(m).and_then(|()| self.bombear()) {
                 return e;
             }
         }
+    }
+
+    /// Manda lo que los canales abiertos tengan para el PC (uno por canal, y solo si el PC ya
+    /// acusó el anterior).
+    fn bombear(&mut self) -> io::Result<()> {
+        for i in 0..self.corrientes.len() {
+            if self.corrientes[i].sin_acuse {
+                continue;
+            }
+            if let Some(datos) = self.corrientes[i].corriente.por_enviar(self.max) {
+                let (mio, suyo) = (self.corrientes[i].mio, self.corrientes[i].suyo);
+                self.corrientes[i].sin_acuse = true;
+                self.enviar(A_WRTE, mio, suyo, &datos)?;
+            }
+        }
+        Ok(())
     }
 
     fn enviar(&mut self, orden: u32, arg0: u32, arg1: u32, datos: &[u8]) -> io::Result<()> {
@@ -251,6 +297,7 @@ impl<'a> Sesion<'a> {
                 // Un saludo empieza de cero: lo que hubiera a medias ya no vale.
                 self.saludado = false;
                 self.entrantes.clear();
+                self.corrientes.clear();
                 self.max = (m.arg1 as usize).clamp(4096, MAX_DATOS);
                 if self.atencion.permitir(None) {
                     return self.saludo();
@@ -274,7 +321,15 @@ impl<'a> Sesion<'a> {
             _ if !self.saludado => Ok(()), // nada antes del saludo
             A_OPEN => self.abrir(m.arg0, &m.datos),
             A_WRTE => self.recibir(m.arg0, m.arg1, &m.datos),
+            A_OKAY => {
+                // El acuse de algo que se mandó por un canal abierto: ya se le puede mandar más.
+                if let Some(c) = self.corrientes.iter_mut().find(|c| c.mio == m.arg1) {
+                    c.sin_acuse = false;
+                }
+                Ok(())
+            }
             A_CLSE => {
+                self.corrientes.retain(|c| c.suyo != m.arg0);
                 // El PC cerró un canal. Si estaba mandando datos en crudo, ese es su «terminé».
                 if let Some(i) = self.entrantes.iter().position(|e| e.suyo == m.arg0) {
                     let e = self.entrantes.remove(i);
@@ -297,6 +352,13 @@ impl<'a> Sesion<'a> {
         self.proximo = self.proximo.wrapping_add(1).max(1);
         match servicio(nombre) {
             Servicio::Desconocido(_) => self.enviar(A_CLSE, 0, suyo, &[]),
+            Servicio::Corriente(nombre) => match self.atencion.abrir_corriente(&nombre) {
+                Some(corriente) => {
+                    self.corrientes.push(Abierta { suyo, mio, corriente, sin_acuse: false });
+                    self.enviar(A_OKAY, mio, suyo, &[])
+                }
+                None => self.enviar(A_CLSE, 0, suyo, &[]),
+            },
             Servicio::Reinicio(destino) => {
                 self.enviar(A_OKAY, mio, suyo, &[])?;
                 let r = self.atencion.reiniciar(&destino);
@@ -316,6 +378,22 @@ impl<'a> Sesion<'a> {
 
     /// Llegaron datos del PC para un canal.
     fn recibir(&mut self, suyo: u32, mio: u32, datos: &[u8]) -> io::Result<()> {
+        // Un canal abierto: se le entregan los datos y recién entonces se acusa (si quien los
+        // recibe va atrasado, el PC espera).
+        if let Some(i) = self.corrientes.iter().position(|c| c.suyo == suyo) {
+            if self.corrientes[i].corriente.recibir(datos) {
+                return self.enviar(A_OKAY, self.corrientes[i].mio, suyo, &[]);
+            }
+            // Lo último que tenga para el PC (su despedida) alcanza a salir si el PC no debe acuses.
+            let mut c = self.corrientes.remove(i);
+            self.enviar(A_OKAY, c.mio, suyo, &[])?;
+            if !c.sin_acuse {
+                if let Some(datos) = c.corriente.por_enviar(self.max) {
+                    self.enviar(A_WRTE, c.mio, suyo, &datos)?;
+                }
+            }
+            return self.enviar(A_CLSE, c.mio, suyo, &[]);
+        }
         // Datos para un canal que ya no existe (una orden que no lee entrada y ya contestó):
         // se ignoran, sin acuse, como hace Android.
         let Some(i) = self.entrantes.iter().position(|e| e.suyo == suyo) else { return Ok(()) };

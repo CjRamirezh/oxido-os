@@ -14,6 +14,8 @@ else
 fi
 echo "== El revisor de datos personales"
 python3 scripts/privacidad.py autoprueba
+echo "== La segunda pantalla, del lado del computador"
+python3 scripts/segunda_pantalla.py autoprueba
 echo "== Sistema base (sin las apps de ArtCraft)"
 OXIDO_SIN_SONIDO=1 cargo test "$@"
 esta() { [ -f "externos/$1/Cargo.toml" ]; }

@@ -175,6 +175,23 @@ pub fn decodificador_del_equipo(pista: &Datos) -> Result<Box<dyn Decodificador>,
     Err("este equipo no tiene con qué decodificar video".into())
 }
 
+/// Lo mismo, para video en vivo sin imágenes fuera de orden (la segunda pantalla): al chip se
+/// le pide que entregue cada imagen apenas la decodifica, sin retener ninguna.
+pub fn decodificador_al_instante(pista: &Datos) -> Result<Box<dyn Decodificador>, String> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let nombre = &crate::perfil::actual().sin_android.decodificador_de_video;
+        if let Some(dispositivo) = (!nombre.is_empty()).then(|| crate::directo::video::buscar(nombre)).flatten() {
+            let mut chip = crate::directo::video::Chip::abrir(&dispositivo, pista.codec, pista.ancho, pista.alto)?;
+            if let Err(e) = chip.sin_retener() {
+                crate::plataforma::registrar(&format!("video: el chip no aceptó entregar las imágenes al instante ({e})"));
+            }
+            return Ok(Box::new(chip));
+        }
+    }
+    decodificador_del_equipo(pista)
+}
+
 /// ¿Hay en este equipo con qué decodificar video?
 pub fn hay_decodificador() -> bool {
     #[cfg(any(target_os = "linux", target_os = "android"))]

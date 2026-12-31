@@ -56,6 +56,9 @@ pub(super) const DQBUF: libc::c_ulong = orden(3, 17, 88);
 pub(super) const STREAMON: libc::c_ulong = orden(1, 18, 4);
 pub(super) const STREAMOFF: libc::c_ulong = orden(1, 19, 4);
 const G_CTRL: libc::c_ulong = orden(3, 27, 8);
+const S_CTRL: libc::c_ulong = orden(3, 28, 8);
+/// Cuántas imágenes retiene el chip antes de entregar una (V4L2_CID_MPEG_MFC51_VIDEO_DECODER_H264_DISPLAY_DELAY).
+const IMAGENES_RETENIDAS: u32 = 0x0099_1100;
 
 /// `struct v4l2_format`, con la parte de varias hojas adentro (va sin relleno entre campos).
 /// Tiene lugar para la variante más grande; `hojas_max` dice cuál se habla (8 o 17).
@@ -521,6 +524,15 @@ impl Chip {
         Ok(Chip { d, codec, hojas_max, entrada, libres, imagenes: None, final_pedido: false, final_avisado: false, ultima: Instant::now(), a_la_vista })
     }
 
+    /// Le pide al chip que entregue cada imagen apenas la decodifica. Por omisión retiene las
+    /// últimas, por si el video trae imágenes fuera de orden: con un video que no las trae (lo
+    /// que transmite un computador en vivo) eso solo agrega atraso. Vale si se pide antes de
+    /// entregar el comienzo del video.
+    pub fn sin_retener(&mut self) -> Result<(), String> {
+        let mut c = [IMAGENES_RETENIDAS, 0u32];
+        pedir(self.d.as_raw_fd(), S_CTRL, &mut c, "pedirle al chip que no retenga imágenes")
+    }
+
     /// Copia un trozo comprimido a la memoria número `indice` y se la entrega al chip.
     fn encolar(&mut self, indice: usize, datos: &[u8], pts: i64, marca: u32) -> Result<(), String> {
         let vista = &self.entrada[indice][0];
@@ -695,10 +707,11 @@ impl crate::video::Decodificador for Chip {
             if falta.is_zero() {
                 return Ok(Recogida::Nada);
             }
-            // Se espera a que haya una imagen lista (o un trozo comprimido libre, si falta avisar el final).
-            let que = if self.final_pedido && !self.final_avisado { libc::POLLIN | libc::POLLOUT } else { libc::POLLIN };
-            let mut p = libc::pollfd { fd, events: que, revents: 0 };
-            unsafe { libc::poll(&mut p, 1, falta.as_millis().clamp(1, 100) as i32) };
+            // Se espera a que haya una imagen lista. Este controlador no avisa eso: lo único que
+            // avisa (leído en su código) es que terminó con un trozo comprimido, que es casi el
+            // mismo momento. Se espera ese aviso, y de a poco, por si la imagen sale un instante después.
+            let mut p = libc::pollfd { fd, events: libc::POLLIN | libc::POLLOUT, revents: 0 };
+            unsafe { libc::poll(&mut p, 1, falta.as_millis().clamp(1, 4) as i32) };
         }
     }
 }

@@ -315,4 +315,37 @@ impl Atencion for Portero<'_> {
         let _ = self.hilo.tx.send(Pedido { texto: que.to_string(), entrada: Vec::new(), idioma: ordenes::Idioma::Es, respuesta: None });
         self.hilo.avisar();
     }
+
+    fn abrir_corriente(&mut self, nombre: &str) -> Option<Box<dyn adb::Corriente>> {
+        // La segunda pantalla: el PC manda la imagen de una pantalla suya y recibe los toques.
+        // Con el equipo bloqueado con PIN no se abre: mostraría algo sin que nadie haya entrado.
+        let (ancho, alto) = crate::segunda::medidas_del_servicio(nombre)?;
+        if self.hilo.compartido.con_pin.load(Ordering::SeqCst) {
+            return None;
+        }
+        self.hilo.compartido.uso.store(true, Ordering::Relaxed);
+        let enlace = crate::segunda::Enlace::nuevo(ancho, alto);
+        crate::segunda::ofrecer(enlace.clone());
+        // El sistema la toma (despierta la pantalla, lanza el decodificador) o dice por qué no.
+        let r = self.hilo.al_sistema("pantalla llega", Vec::new(), ordenes::Idioma::Es, Duration::from_secs(10));
+        if r.codigo != 0 {
+            crate::segunda::tomar_ofrecido();
+            registrar(&format!("segunda pantalla: no se abrió: {}", String::from_utf8_lossy(&r.errores).trim()));
+            return None;
+        }
+        Some(Box::new(DePantalla(crate::segunda::Receptor::nuevo(enlace))))
+    }
+}
+
+/// El canal de la segunda pantalla, visto desde el protocolo del puerto.
+struct DePantalla(crate::segunda::Receptor);
+
+impl adb::Corriente for DePantalla {
+    fn recibir(&mut self, datos: &[u8]) -> bool {
+        self.0.recibir(datos)
+    }
+
+    fn por_enviar(&mut self, max: usize) -> Option<Vec<u8>> {
+        self.0.por_enviar(max)
+    }
 }

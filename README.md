@@ -60,6 +60,14 @@ los píxeles en la tablet sin Android; `scripts/capturas.sh` las rehace cuando c
 
 Comprobado en la tablet real (SM-T510; el 25-12-2026 con LineageOS 21 de 32 bits, el 26 ya sin Android):
 
+- **La segunda pantalla** (31-12-2026): la tablet como otro monitor de un computador con Linux,
+  por el cable USB. El computador agrega una pantalla a su escritorio y la tablet la muestra: a
+  1280×800, unas 55 imágenes por segundo con 32 milésimas de atraso entre que el computador
+  termina de comprimir una imagen y la tablet avisa que la mostró; a 1920×1200, 58 por segundo
+  con 50 milésimas. Un toque en la tablet deja el puntero del computador en el punto justo
+  (probado en tres puntos), la imagen se acomoda si la tablet se gira, y al dormir la tablet o
+  tocar «Salir» el computador quita la pantalla. Medido por el puerto de diagnóstico y visto en
+  capturas; falta lo que solo dice una persona. Ver «La segunda pantalla».
 - **Las apps de ArtCraft** (29-12-2026): con GridCraft, WordCraft y DeckCraft además de PDFCraft,
   el sistema arranca igual (primer fotograma a los 1,9 segundos de partir el kernel) y cada app
   abre su archivo de ejemplo con el motor de su proyecto: GridCraft calcula los totales de un
@@ -173,6 +181,12 @@ No comprobado:
   punto de acceso, renovar la dirección (en el emulador sí), sesiones largas, alcance y consumo.
   Lo que se ve desde la red se revisó por TCP y con eco, no por UDP. Lo único que usa la red es
   la hora, probada una sola vez con una red de verdad.
+- **De la segunda pantalla**: que una persona diga cómo se ve y cómo se siente el atraso, los
+  gestos con dedos de verdad (los toques se mandaron por el puerto de diagnóstico: arrastrar,
+  desplazar con dos dedos y el botón derecho solo están probados en el computador, con un
+  servidor X de mentira, y el gesto de tres dedos, en las pruebas del sistema), otro computador
+  que no sea el de desarrollo (uno solo: tarjeta Intel, Cinnamon sobre X11), varias horas
+  seguidas, y video o juegos en esa pantalla. Con Wayland no funciona.
 - **Del reproductor de video**: nadie lo ha mirado todavía en la pantalla de la tablet. Lo que
   hay son cuentas y capturas (ver «El video»): falta que una persona diga si se ve derecho y
   parejo, si los controles quedan bien encima y si el sonido va junto con la imagen (para eso
@@ -504,6 +518,7 @@ intérprete de Unix: entiende sus propias órdenes y nada más.
 | Abrir una app, volver al inicio, bloquear | `adb shell abrir terminal` · `inicio` · `atras` · `bloquear` |
 | Copiar archivos de su carpeta de datos | `scripts/usb.sh llevar a.txt` · `scripts/usb.sh traer registro.txt` |
 | Cambiar el programa del sistema | `scripts/usb.sh actualizar` |
+| Usar la tablet como otro monitor | `scripts/segunda_pantalla.py` (ver «La segunda pantalla») · `adb shell pantalla` dice cómo va |
 | Reiniciar | `adb reboot` · `adb reboot recovery` |
 
 `adb shell ayuda` las lista todas, y `scripts/usb.sh` envuelve las más usadas y verifica las
@@ -540,7 +555,11 @@ Un defecto conocido (visto el 29-12-2026, dos veces de dos): una orden que se de
 segundos en contestar vuelve vacía, y la conexión de `adb` se corta y se rearma sola unos
 segundos después. Se vio con `medir copia`, que pasado el primer minuto de encendida tarda más
 que eso; con menos repeticiones (`medir copia 5`) contesta bien. No se sabe de dónde salen esos
-5 segundos: la espera que el puerto le da al sistema es de 10.
+5 segundos: la espera que el puerto le da al sistema es de 10. Una sospecha, sin comprobar
+(31-12-2026): la herramienta `adb` del computador le da 5 segundos al equipo para recibir cada
+envío, y mientras el hilo del puerto espera la respuesta de una orden no recibe nada; si en ese
+rato el computador quiere mandar algo más, se cansa y corta. Se vio lo mismo al escribir la
+segunda pantalla, cada vez que el puerto se quedaba esperando al decodificador.
 
 Comprobado en la tablet real el 26-12-2026: `adb devices` la muestra como `oxido-sm-t510`;
 estado, capturas y manejo de la pantalla; archivos de varios megabytes de ida y vuelta con suma
@@ -1032,6 +1051,98 @@ Medido en la SM-T510 el 28-12-2026, con la prueba que le pasa un archivo H.264 c
 Para saber si lo que sale está bien, el video de 720p se decodificó también en un PC por software
 y se compararon cuadros sueltos (el primero, varios del medio y los dos últimos): coinciden, salvo
 el redondeo al pasar a colores (48 dB). Del de 1080p solo se contaron los cuadros.
+
+## La segunda pantalla: la tablet como otro monitor
+
+Con la tablet conectada por el cable USB y el puerto de diagnóstico abierto, en un computador
+con Linux:
+
+```sh
+scripts/segunda_pantalla.py                  # 1280×800, a la derecha de la pantalla principal
+scripts/segunda_pantalla.py --nitida         # 1920×1200: un punto del PC por cada punto de la tablet
+scripts/segunda_pantalla.py --lado izquierda # o arriba, o abajo
+scripts/segunda_pantalla.py --espejo         # sin pantalla nueva: repite la principal
+scripts/segunda_pantalla.py --medir          # dice cada segundo cuántas imágenes van y con qué atraso
+```
+
+El escritorio del computador gana una pantalla, y esa pantalla es la tablet: se le arrastran
+ventanas como a cualquier monitor. La tablet se despierta sola y la muestra entera, sin barras
+ni nada de Óxido OS encima. **Los toques mueven el puntero del computador**: un dedo es el
+botón izquierdo (tocar, arrastrar), dos dedos desplazan, y un toque corto con dos dedos es el
+botón derecho. **Para volver a Óxido OS**, tocar con tres dedos: aparece un letrero con el botón
+«Salir» (también sale los primeros segundos). Se termina igual con Ctrl+C en el computador,
+durmiendo la tablet o desenchufando el cable; en todos los casos el computador quita la pantalla
+y sus ventanas vuelven a la principal. Si al programa lo matan y la pantalla queda puesta:
+`scripts/segunda_pantalla.py --quitar`.
+
+Con 1280×800 las letras y las ventanas se ven de un tamaño parecido al de un notebook (la
+tablet agranda la imagen a toda su pantalla); con `--nitida` todo se ve más chico y más nítido,
+y pesa más. Si la tablet se gira a vertical, la imagen se acomoda con franjas arriba y abajo.
+
+**Qué necesita el computador:** una sesión X11 (con Wayland no funciona), `xrandr`, `ffmpeg`,
+`adb` y, para los toques, `python3-xlib`. Y una salida de video sin nada enchufado (un HDMI
+libre, por ejemplo): la pantalla nueva se «enciende» sobre esa salida, sin monitor. Eso lo
+aceptan las tarjetas Intel con el controlador corriente de Linux; con otras tarjetas puede que
+no, y entonces queda `--espejo`. Comprimir gasta procesador del computador: a 60 imágenes por
+segundo, medio procesador con la tarjeta de video (VAAPI, lo que se elige solo si funciona) y
+uno entero con `--codificador x264`; con `--cuadros 30`, la mitad.
+
+**Es una puerta más del puerto de diagnóstico**, con sus mismas llaves: hay que tenerlo abierto
+(y aceptar al computador, si está en «Preguntar cada vez»), y con la tablet bloqueada con PIN no
+se abre. Mientras dura, la tablet no se apaga sola; si se bloquea, termina. Lo que el computador
+puede hacer por aquí es mostrar una imagen y recibir toques, que es menos de lo que ya puede
+hacer por el puerto.
+
+### Qué se midió (31-12-2026, en la SM-T510)
+
+| | 1280×800 | 1920×1200 (`--nitida`) |
+|---|---|---|
+| Imágenes mostradas por segundo (de 60 enviadas) | 54 a 56 | 57 a 58 |
+| Atraso, del compresor del PC a la pantalla de la tablet | 32 ms (peor: 60) | 50 ms (peor: 60) |
+| Lo que tarda la tablet en decodificar cada imagen | 9 ms | 17 ms |
+
+El atraso es el que mide el propio programa: desde que una imagen sale del compresor hasta que
+vuelve el aviso de la tablet de que ya está en su pantalla. No incluye capturar y comprimir en
+el computador (más o menos una imagen: 17 ms), y nadie lo ha medido con una cámara. Con la
+pantalla quieta viajan unos 0,3 megabits por segundo; el cable da para cientos.
+
+Lo demás que se comprobó ese día está en «Qué se ha comprobado y qué no», arriba. `adb shell
+pantalla` dice cómo va una transmisión, y al terminar queda una línea en el registro con las
+cuentas (recibidas, decodificadas, mostradas, cuánto tardó el decodificador).
+
+### Cómo está hecho
+
+En el computador, `scripts/segunda_pantalla.py`: `xrandr` pone la pantalla, `ffmpeg` la captura
+y la comprime en H.264 sin imágenes que dependan de las siguientes, y el programa le habla al
+servidor de `adb` para abrir en la tablet un servicio propio, `pantalla:<ancho>x<alto>`. Los
+toques los convierte en puntero con XTEST. Si la tablet va atrasada, deja de sacarle imágenes a
+`ffmpeg` (nunca hay más de tres en camino): salen menos por segundo, pero lo que se ve no es viejo.
+
+En la tablet, `src/segunda.rs` y un agregado al protocolo del puerto (`adb.rs`): hasta ahora
+cada canal era una orden con su respuesta; este queda abierto, con datos en los dos sentidos.
+La tablet le habla al computador cuando este le da la ocasión (por eso, sin video, el programa
+manda un paso vacío cada 8 milésimas: así los toques no esperan). Un hilo decodifica con el chip
+de video y deja siempre la última imagen; mostrarla es el mismo camino del reproductor de video:
+el escalador la agranda y la gira, y la pantalla la pone en una capa propia, bajo la interfaz.
+La tabla de lo que viaja está al comienzo de `src/segunda.rs`.
+
+Dos cosas del chip de video que costó saber, las dos leídas en el código de su controlador:
+
+- Por omisión retiene cada imagen hasta que llega la siguiente, por si el video trae imágenes
+  fuera de orden. Para video en vivo se le pide que no (`sin_retener`, un control propio de este chip).
+- No avisa cuando hay una imagen lista: quien espera ese aviso se queda esperando. Lo único que
+  avisa es que terminó con un trozo comprimido, que es casi el mismo momento. Antes de saberlo,
+  cada imagen esperaba 40 milésimas y la transmisión iba a 24 por segundo, acumulando atraso.
+  (El reproductor de video esperaba igual; como decodifica por adelantado, no se notaba.)
+
+Probar sin la tablet: `cargo test --lib segunda` (el protocolo, el hilo con un decodificador de
+mentira, la imagen en pantalla y los toques) y `scripts/segunda_pantalla.py autoprueba` (el
+lector de lo que escribe `ffmpeg` y los gestos del puntero).
+
+Sin hacer: que funcione por Wi-Fi, que el teclado en pantalla de la tablet escriba en el
+computador, toques de verdad en el computador (hoy son puntero: no hay pellizco para agrandar),
+el sonido, y que el decodificador y el escalador compartan la memoria (hoy cada imagen se copia
+dos veces, y es lo que más pesa a 1920×1200).
 
 ## Las fotos
 

@@ -443,6 +443,13 @@ impl Motor {
             crate::videoapp::ParaElDibujante::Quitar => self.dibujante.quitar_video(crate::videoapp::TEXTURA),
             crate::videoapp::ParaElDibujante::Nada => {}
         }
+        // Lo mismo con la pantalla de un computador (la segunda pantalla).
+        match os.segunda.para_el_dibujante() {
+            crate::videoapp::ParaElDibujante::Poner(_) if self.con_capa => self.dibujante.poner_hueco(crate::segunda::TEXTURA),
+            crate::videoapp::ParaElDibujante::Poner(cuadro) => self.dibujante.poner_video(crate::segunda::TEXTURA, cuadro),
+            crate::videoapp::ParaElDibujante::Quitar => self.dibujante.quitar_video(crate::segunda::TEXTURA),
+            crate::videoapp::ParaElDibujante::Nada => {}
+        }
         self.muestra_escritorio = antes || os.phase == Phase::Desktop;
         let t1 = Instant::now();
         self.dibujante.actualizar_texturas(&mut salida.textures_delta);
@@ -632,12 +639,22 @@ fn musica_en_una_linea(os: &OsApp, ahora: f64, idioma: puerto::ordenes::Idioma) 
 /// equipo: ahí lo dibujado tiene un hueco, y para la captura se arma la imagen completa pintando
 /// el video por debajo (con el procesador: una captura puede darse ese tiempo).
 fn lo_que_se_ve<'a>(motor: &'a Motor, os: &OsApp) -> std::borrow::Cow<'a, Lienzo> {
-    match os.video.a_la_vista.zip(os.video.cuadro_a_la_vista()).filter(|_| motor.con_capa) {
-        Some(((donde, giro), cuadro)) => {
+    match imagen_para_la_capa(os).filter(|_| motor.con_capa) {
+        Some((donde, giro, cuadro, _)) => {
             let d = motor.densidad;
             std::borrow::Cow::Owned(crate::raster::con_el_video_debajo(&motor.lienzo, cuadro, [donde.left() * d, donde.top() * d, donde.right() * d, donde.bottom() * d], giro))
         }
         None => std::borrow::Cow::Borrowed(&motor.lienzo),
+    }
+}
+
+/// La imagen que va en la capa de video del equipo, si hay una a la vista: dónde (en puntos),
+/// cuánto hay que girarla, la imagen, y si es de la segunda pantalla (que tapa a la app Videos).
+fn imagen_para_la_capa(os: &OsApp) -> Option<(egui::Rect, u16, std::sync::Arc<crate::video::Cuadro>, bool)> {
+    match os.segunda.fuente() {
+        Some((donde, cuadro)) => Some((donde, 0, cuadro, true)),
+        None if os.segunda.activa() => None,
+        None => os.video.a_la_vista.zip(os.video.cuadro_a_la_vista()).map(|((donde, giro), cuadro)| (donde, giro, cuadro, false)),
     }
 }
 
@@ -860,6 +877,31 @@ pub fn orden_del_sistema(
             None => Respuesta::mal(match idioma {
                 Idioma::Es => format!("no existe la app «{argumento}»"),
                 Idioma::En => format!("there is no app «{argumento}»"),
+            }),
+        },
+        "pantalla" => match argumento {
+            // Lo pide el hilo del puerto cuando un computador abre el canal de la segunda pantalla.
+            "llega" => {
+                let Some(enlace) = crate::segunda::tomar_ofrecido() else { return Respuesta::mal(idioma.t("ningún computador está pidiendo transmitir\n", "no computer is asking to stream\n")) };
+                if !os.entrar() {
+                    return puerto::ordenes::bloqueada_con_pin(idioma);
+                }
+                match os.segunda.empezar(enlace, (motor.lienzo.ancho, motor.lienzo.alto), ahora) {
+                    Ok(()) => {
+                        // Un video que corría queda en pausa: la pantalla del computador lo tapa.
+                        os.video.pausar(&os.music);
+                        hecho("transmitiendo", "streaming")
+                    }
+                    Err(e) => Respuesta::mal(e),
+                }
+            }
+            "salir" | "exit" => {
+                os.segunda.salir("se cerró por el puerto");
+                hecho("hecho", "done")
+            }
+            _ => Respuesta::bien(match os.segunda.en_una_linea() {
+                Some(linea) => format!("{}: {linea}\n", idioma.t("transmitiendo", "streaming")),
+                None => idioma.t("ningún computador está transmitiendo (se empieza desde el computador: scripts/segunda_pantalla.py)\n", "no computer is streaming (it starts from the computer: scripts/segunda_pantalla.py)\n").to_string(),
             }),
         },
         "reproducir" => {
@@ -1276,6 +1318,15 @@ pub fn principal(mut o: Opciones) -> i32 {
     let mut ultima_capa: Option<(u64, pantalla::Zona, u16)> = None;
     let mut volumen_comun = crate::bluetooth::VolumenComun::default();
 
+    // La segunda pantalla: su hilo avisa por aquí cuando hay una imagen nueva del computador.
+    let aviso_de_la_segunda = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+    if aviso_de_la_segunda >= 0 {
+        crate::segunda::fijar_despertador(Box::new(move || {
+            let uno = 1u64.to_ne_bytes();
+            unsafe { libc::write(aviso_de_la_segunda, uno.as_ptr() as *const libc::c_void, 8) };
+        }));
+    }
+
     let mut primer_fotograma_anotado = false;
     // Un PC espera que la persona conteste en pantalla si lo deja pasar.
     let mut permiso_en_espera: Option<(std::sync::mpsc::Sender<puerto::adb::Respuesta>, Instant)> = None;
@@ -1293,8 +1344,12 @@ pub fn principal(mut o: Opciones) -> i32 {
         let tope = if o.control.is_some() { 250 } else { 1000 };
         let ms = espera.as_millis().min(tope) as i32;
         if ms > 0 {
-            let avisos: Vec<i32> = puerto.iter().map(|p| p.aviso).chain(archivos_usb.iter().map(|a| a.aviso)).chain(bluetooth.iter().filter_map(|b| b.aviso())).chain(wifi.iter().filter_map(|w| w.aviso())).chain(sensor.iter().map(|s| s.aviso)).collect();
+            let avisos: Vec<i32> = puerto.iter().map(|p| p.aviso).chain(archivos_usb.iter().map(|a| a.aviso)).chain(bluetooth.iter().filter_map(|b| b.aviso())).chain(wifi.iter().filter_map(|w| w.aviso())).chain(sensor.iter().map(|s| s.aviso)).chain((aviso_de_la_segunda >= 0).then_some(aviso_de_la_segunda)).collect();
             tactil::esperar(&entradas, ms, &avisos);
+        }
+        if aviso_de_la_segunda >= 0 {
+            let mut cuenta = [0u8; 8];
+            unsafe { libc::read(aviso_de_la_segunda, cuenta.as_mut_ptr() as *mut libc::c_void, 8) };
         }
         let ahora = inicio.elapsed().as_secs_f64();
         if o.segundos.is_some_and(|s| ahora >= s) {
@@ -1533,6 +1588,14 @@ pub fn principal(mut o: Opciones) -> i32 {
                         os.pedidos.push(texto.to_string());
                         continue;
                     }
+                    // Un computador empieza a transmitir su pantalla: se despierta para mostrarla.
+                    "pantalla" if puerto::ordenes::resto(texto) == "llega" => {
+                        if dormida && !os.pide_pin() {
+                            dormida = false;
+                            despertar = true;
+                        }
+                        orden_del_sistema(texto, pedido.idioma, &mut os, &motor, &mut dedo_remoto, &mut eventos, dormida, giro, ahora)
+                    }
                     "despertar" => {
                         if dormida {
                             dormida = false;
@@ -1634,7 +1697,7 @@ pub fn principal(mut o: Opciones) -> i32 {
             break;
         }
         // Con un video corriendo la pantalla no se apaga sola: mirarlo es usarla.
-        if despertar || os.video.corriendo() {
+        if despertar || os.video.corriendo() || os.segunda.activa() {
             ultimo_uso = ahora;
         }
         // Sin uso, la pantalla se apaga sola. Un momento antes baja la luz.
@@ -1654,6 +1717,7 @@ pub fn principal(mut o: Opciones) -> i32 {
             atenuada = false;
             // Dormir: sin luz, bloqueado, con el panel de imagen y el táctil apagados.
             luz.luz(0.0);
+            os.segunda.salir("la tablet se durmió");
             os.bloquear();
             if let Some(p) = &puerto {
                 p.fijar_bloqueo(os.pide_pin());
@@ -1742,10 +1806,15 @@ pub fn principal(mut o: Opciones) -> i32 {
         // El video, si está a la vista y hay escalador: se convierte la imagen que toca y se pone
         // en su capa, justo donde el dibujante dejó el hueco.
         let mut cambio_la_capa = false;
+        // La imagen de la segunda pantalla que queda a la vista con este fotograma (su marca).
+        let mut mostrada_de_la_segunda: Option<i64> = None;
         let mut falla_del_escalador = None;
         if let Some(esc) = &mut escalador {
             let (lw, lh) = (motor.lienzo.ancho, motor.lienzo.alto);
-            let a_la_vista = os.video.a_la_vista.zip(os.video.cuadro_a_la_vista()).filter(|_| motor.con_capa).and_then(|((donde, giro_del_video), cuadro)| {
+            let a_la_vista = imagen_para_la_capa(&os).filter(|_| motor.con_capa).and_then(|(donde, giro_del_video, cuadro, de_la_segunda)| {
+                if de_la_segunda {
+                    mostrada_de_la_segunda = Some(cuadro.pts);
+                }
                 // De puntos a píxeles de lo dibujado (un píxel es del video si su centro cae adentro,
                 // que es como lo decide el dibujante), y de ahí a píxeles del panel.
                 let borde = |v: f32| (v * motor.densidad - 0.5).ceil().max(0.0) as usize;
@@ -1791,7 +1860,7 @@ pub fn principal(mut o: Opciones) -> i32 {
             motor.con_capa = false;
             ultima_capa = None;
             pantalla.poner_capa(None);
-            motor.dibujante.poner_video(crate::videoapp::TEXTURA, cuadro);
+            motor.dibujante.poner_video(if os.segunda.activa() { crate::segunda::TEXTURA } else { crate::videoapp::TEXTURA }, cuadro);
             primero = true;
             os.video.pedir_fotograma = true;
         }
@@ -1827,6 +1896,11 @@ pub fn principal(mut o: Opciones) -> i32 {
         }
         if despertar {
             luz.luz(os.settings.brightness.max(0.04));
+        }
+        // La imagen del computador ya está en la pantalla: se le avisa, y así mide el atraso.
+        // (Sin capa la pinta el dibujante: la que está a la vista es la última que se le pasó.)
+        if let Some(marca) = mostrada_de_la_segunda.or_else(|| os.segunda.fuente().map(|(_, c)| c.pts)) {
+            os.segunda.se_mostro(marca);
         }
         let t2 = Instant::now();
         t_pintar += (t1 - t0).as_secs_f64();

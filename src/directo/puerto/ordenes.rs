@@ -62,6 +62,7 @@ const NOMBRES: &[(&str, &[&str])] = &[
     ("video", &[]),
     ("procesadores", &["cpus"]),
     ("reproducir", &["play"]),
+    ("pantalla", &["display"]),
     ("wifi", &[]),
     ("bluetooth", &[]),
     ("reiniciar", &["reboot", "restart"]),
@@ -131,6 +132,8 @@ Drive (x and y are pixels of the screenshot)
   open <app>              open an app (notes, terminal, settings…)
   play <file>             open a video from the data folder in the Videos app (Videos/trip.mp4)
   play [pause|resume|seek <seconds>|fullscreen|close]   drive the open video (no word: how it goes)
+  display [exit]          the second screen (the tablet as one more monitor of a computer, with
+                          scripts/segunda_pantalla.py): how the stream is going, or end it
   home · back             the buttons of the bottom bar
   lock · unlock · sleep · wake · rotate
 
@@ -210,6 +213,8 @@ Manejar (x e y son píxeles de la captura)
   reproducir <archivo>    abrir un video de la carpeta de datos en la app Videos (Videos/paseo.mp4)
   reproducir [pausa|sigue|saltar <segundos>|completa|cerrar]   manejar el video abierto
                           (sin palabra: cómo va)
+  pantalla [salir]        la segunda pantalla (la tablet como otro monitor de un computador, con
+                          scripts/segunda_pantalla.py): cómo va la transmisión, o terminarla
   inicio · atras          los botones de la barra de abajo
   bloquear · desbloquear · dormir · despertar · girar
 
@@ -320,7 +325,7 @@ pub fn lee_entrada(orden: &str) -> bool {
 pub fn es_del_sistema(orden: &str) -> bool {
     matches!(
         verbo(orden),
-        "estado" | "captura" | "tocar" | "deslizar" | "texto" | "intro" | "tecla" | "abrir" | "inicio" | "atras" | "bloquear" | "desbloquear" | "dormir" | "despertar" | "girar" | "compartir" | "bluetooth" | "wifi" | "reproducir"
+        "estado" | "captura" | "tocar" | "deslizar" | "texto" | "intro" | "tecla" | "abrir" | "inicio" | "atras" | "bloquear" | "desbloquear" | "dormir" | "despertar" | "girar" | "compartir" | "bluetooth" | "wifi" | "reproducir" | "pantalla"
     )
 }
 
