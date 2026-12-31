@@ -63,6 +63,16 @@ pub fn meta(id: AppId) -> AppMeta {
             &["Reproducir sonido", "Leer y escribir la música", "Traer música de la computadora"],
             false,
         ),
+        AppId::Second => m(
+            "0.1.0",
+            0.3,
+            "Óxido OS",
+            "Utilidades",
+            "La tablet como otro monitor",
+            "Convierte la tablet en una pantalla más de un computador con Linux, por el cable USB: se le arrastran ventanas como a cualquier monitor y los toques mueven su puntero. En el computador tiene que estar corriendo el programa que la atiende (scripts/segunda_pantalla.py --esperar, del código de Óxido OS). Para volver, se toca con tres dedos.",
+            &["Mostrar la pantalla de un computador", "Mandarle los toques"],
+            false,
+        ),
         AppId::Photos => m(
             "0.1.0",
             1.4,
@@ -162,7 +172,7 @@ fn known_path(data: &Path) -> PathBuf {
 
 /// Apps que llegaron con una actualización del sistema: en una tablet que ya estaba en uso
 /// aparecen instaladas, igual que en una recién estrenada.
-const ADDED_LATER: [AppId; 6] = [AppId::Music, AppId::Grid, AppId::Word, AppId::Deck, AppId::Video, AppId::Photos];
+const ADDED_LATER: [AppId; 7] = [AppId::Music, AppId::Grid, AppId::Word, AppId::Deck, AppId::Video, AppId::Photos, AppId::Second];
 
 pub fn load_installed(data: &Path) -> Vec<AppId> {
     let Ok(text) = std::fs::read_to_string(list_path(data)) else { return default_installed() };

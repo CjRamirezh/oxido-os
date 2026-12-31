@@ -460,7 +460,7 @@ impl OsApp {
                     card(ui, pal, |ui| {
                         ui.label(RichText::new("Segunda pantalla").size(16.0).color(pal.text));
                         ui.label(
-                            RichText::new("Con el puerto de diagnóstico abierto, la tablet puede ser otro monitor de un computador con Linux: allá se corre scripts/segunda_pantalla.py, del código de Óxido OS. Los toques mueven su puntero; para volver aquí, se toca con tres dedos.")
+                            RichText::new("Con el puerto de diagnóstico abierto, la tablet puede ser otro monitor de un computador con Linux. Se empieza con la app «Segunda pantalla», que dice qué tiene que estar corriendo en el computador. Los toques mueven su puntero; para volver aquí, se toca con tres dedos.")
                                 .size(13.0)
                                 .color(pal.sub),
                         );

@@ -8,7 +8,7 @@ use crate::directo::{Motor, Traductor};
 use crate::directo::pantalla::Giro;
 use crate::segunda::{medidas_del_servicio, trama, Enlace, Fabrica, Receptor, T_DEDO, T_FIN, T_MOSTRADA, T_PASO, T_SALUDO, T_VIDEO};
 use crate::video::{Cuadro, Decodificador, Recogida};
-use crate::{OsApp, Phase};
+use crate::{AppId, OsApp, Phase};
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -250,6 +250,71 @@ fn si_el_decodificador_no_abre_la_transmision_termina_diciendo_por_que() {
     os.segunda.empezar(enlace.clone(), (1920, 1200), 0.0).unwrap();
     esperar(|| enlace.terminado());
     assert!(enlace.motivo().contains("no hay chip"));
+}
+
+// ---------- El pedido desde la tablet (la app «Segunda pantalla») ----------
+
+/// El pedido es uno solo para todo el programa: las pruebas que lo usan van de a una.
+static DE_A_UNA: Mutex<()> = Mutex::new(());
+
+#[test]
+fn abrir_la_app_le_pide_la_pantalla_al_computador_que_este_atento() {
+    use crate::segunda::{atentos, error_del_pc, pedido_pendiente, Espera, T_ERROR, T_PEDIDO};
+    let _turno = DE_A_UNA.lock().unwrap_or_else(|e| e.into_inner());
+    let mut os = sistema();
+    let mut motor = Motor::nuevo(1920, 1200, 1.5);
+    // Sin puerto (el simulador) no hay a quién pedirle: abrir la app solo explica.
+    os.open_app(AppId::Second);
+    motor.fotograma(&mut os, 0.1, Vec::new());
+    assert!(!pedido_pendiente());
+    os.close_app(AppId::Second);
+    // Con el puerto abierto, abrir la app es pedir. Mientras ningún computador esté atento, el pedido espera.
+    os.puerto.disponible = true;
+    os.puerto.permiso = crate::plataforma::PermisoUsb::Siempre;
+    os.settings.pantalla_nitida = true;
+    os.settings.pantalla_a_la_izquierda = true;
+    assert_eq!(atentos(), 0);
+    os.open_app(AppId::Second);
+    motor.fotograma(&mut os, 0.2, Vec::new());
+    assert!(pedido_pendiente());
+    // Llega un computador a esperar: recibe el pedido, con lo que la persona eligió, una sola vez.
+    let mut espera = Espera::nueva();
+    assert_eq!(atentos(), 1);
+    assert!(espera.recibir(&trama(T_PASO, &[])));
+    assert_eq!(espera.por_enviar(), Some(trama(T_PEDIDO, b"tamano=1920x1200 lado=izquierda")));
+    assert_eq!(espera.por_enviar(), None);
+    assert!(!pedido_pendiente());
+    // Si el computador no pudo, lo dice, y la app lo muestra; pedir de nuevo lo borra.
+    let aviso = trama(T_ERROR, "no hay una salida de video libre".as_bytes());
+    assert!(espera.recibir(&aviso[..7]) && espera.recibir(&aviso[7..]));
+    assert_eq!(error_del_pc().as_deref(), Some("no hay una salida de video libre"));
+    motor.fotograma(&mut os, 0.3, Vec::new());
+    os.segunda_pedir();
+    assert_eq!(error_del_pc(), None);
+    assert_eq!(espera.por_enviar(), Some(trama(T_PEDIDO, b"tamano=1920x1200 lado=izquierda")));
+    // Con el puerto cerrado no se pide nada.
+    os.puerto.permiso = crate::plataforma::PermisoUsb::Cerrado;
+    os.segunda_pedir();
+    assert!(!pedido_pendiente());
+    // El computador se va: ya no hay nadie atento.
+    drop(espera);
+    assert_eq!(atentos(), 0);
+    motor.fotograma(&mut os, 0.4, Vec::new());
+}
+
+#[test]
+fn un_pedido_viejo_no_convierte_la_tablet_en_pantalla_de_repente() {
+    use crate::segunda::{pedir, Espera, VIGENCIA_DEL_PEDIDO};
+    let _turno = DE_A_UNA.lock().unwrap_or_else(|e| e.into_inner());
+    assert!(VIGENCIA_DEL_PEDIDO <= Duration::from_secs(30));
+    // Un mensaje desmedido del computador cierra el canal de espera.
+    let mut espera = Espera::nueva();
+    assert!(!espera.recibir(&[b'E', 0xFF, 0xFF, 0xFF, 0x7F]));
+    // Y un pedido se entrega a un solo computador, aunque haya dos atentos.
+    let mut otra = Espera::nueva();
+    pedir("tamano=1280x800 lado=derecha");
+    assert!(espera.por_enviar().is_some());
+    assert!(otra.por_enviar().is_none());
 }
 
 // ---------- Por el puerto ----------

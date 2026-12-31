@@ -23,6 +23,13 @@
 //! | tablet → PC | `T` | un dedo: su número, la fase (0 toca, 1 se mueve, 2 se levanta) y dónde, en dos números de 16 bits (0 a 65535 a lo ancho y a lo alto de la imagen) |
 //! | tablet → PC | `M` | la marca de la imagen que se acaba de mostrar |
 //! | los dos | `F` | se acabó |
+//!
+//! **El pedido desde la tablet.** Para que la transmisión se pueda empezar tocando un icono en
+//! la tablet (la app «Segunda pantalla»), el programa del computador puede quedarse atento: abre
+//! el servicio `pantalla:espera` y manda un paso (`P`) cada tanto. Cuando en la tablet abren la
+//! app, por ahí le llega `Q` con lo que se pide, en texto (`tamano=1280x800 lado=derecha`), y
+//! entonces abre el servicio de más arriba. Si no pudo, lo dice con `E` y el motivo en texto,
+//! que la app muestra.
 
 use crate::plataforma::registrar;
 use crate::video::mp4::Codec;
@@ -54,6 +61,14 @@ pub const T_FIN: u8 = b'F';
 pub const T_SALUDO: u8 = b'H';
 pub const T_DEDO: u8 = b'T';
 pub const T_MOSTRADA: u8 = b'M';
+pub const T_PEDIDO: u8 = b'Q';
+pub const T_ERROR: u8 = b'E';
+
+/// El servicio por el que un computador espera a que la tablet pida ser su pantalla.
+pub const SERVICIO_DE_ESPERA: &str = "pantalla:espera";
+/// Cuánto vale un pedido: si en ese rato ningún computador lo toma, se olvida (que la tablet
+/// no se convierta en pantalla de repente, mucho después de haber tocado el icono).
+pub const VIGENCIA_DEL_PEDIDO: Duration = Duration::from_secs(15);
 
 /// Arma un mensaje: tipo, largo y datos.
 pub fn trama(tipo: u8, datos: &[u8]) -> Vec<u8> {
@@ -251,6 +266,89 @@ pub fn tomar_ofrecido() -> Option<Arc<Enlace>> {
     con(&OFRECIDO).take()
 }
 
+// ---------- El pedido desde la tablet ----------
+
+/// El pedido que hizo la persona al abrir la app, y cuándo.
+static PEDIDO: Mutex<Option<(std::time::Instant, String)>> = Mutex::new(None);
+/// Cuántos computadores están esperando un pedido.
+static ATENTOS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Lo último que un computador dijo que salió mal al atender un pedido.
+static ERROR_DEL_PC: Mutex<Option<String>> = Mutex::new(None);
+
+/// La persona pide que la tablet sea la pantalla de un computador, con esas opciones.
+pub fn pedir(opciones: &str) {
+    *con(&ERROR_DEL_PC) = None;
+    *con(&PEDIDO) = Some((std::time::Instant::now(), opciones.to_string()));
+}
+
+/// ¿Hay un pedido que todavía ningún computador tomó?
+pub fn pedido_pendiente() -> bool {
+    con(&PEDIDO).as_ref().is_some_and(|(desde, _)| desde.elapsed() < VIGENCIA_DEL_PEDIDO)
+}
+
+fn tomar_pedido() -> Option<String> {
+    con(&PEDIDO).take().filter(|(desde, _)| desde.elapsed() < VIGENCIA_DEL_PEDIDO).map(|(_, opciones)| opciones)
+}
+
+/// ¿Hay algún computador esperando un pedido?
+pub fn atentos() -> usize {
+    ATENTOS.load(Ordering::SeqCst)
+}
+
+/// Lo que un computador dijo que salió mal al atender el último pedido.
+pub fn error_del_pc() -> Option<String> {
+    con(&ERROR_DEL_PC).clone()
+}
+
+/// Un computador que espera el pedido. Mientras exista, cuenta como atento.
+pub struct Espera {
+    a_medias: Vec<u8>,
+}
+
+impl Espera {
+    #[allow(clippy::new_without_default)]
+    pub fn nueva() -> Espera {
+        ATENTOS.fetch_add(1, Ordering::SeqCst);
+        despertar();
+        Espera { a_medias: Vec::new() }
+    }
+
+    /// Lo que manda el computador mientras espera: pasos, y si algo le salió mal, el motivo.
+    pub fn recibir(&mut self, datos: &[u8]) -> bool {
+        self.a_medias.extend_from_slice(datos);
+        let mut pos = 0;
+        while self.a_medias.len() - pos >= 5 {
+            let largo = u32::from_le_bytes(self.a_medias[pos + 1..pos + 5].try_into().unwrap()) as usize;
+            if largo > 4096 {
+                return false;
+            }
+            if self.a_medias.len() - pos < 5 + largo {
+                break;
+            }
+            if self.a_medias[pos] == T_ERROR {
+                let texto: String = String::from_utf8_lossy(&self.a_medias[pos + 5..pos + 5 + largo]).chars().filter(|c| !c.is_control()).take(300).collect();
+                *con(&ERROR_DEL_PC) = Some(texto);
+                despertar();
+            }
+            pos += 5 + largo;
+        }
+        self.a_medias.drain(..pos);
+        true
+    }
+
+    /// El pedido, si la persona lo hizo: se le entrega a un solo computador.
+    pub fn por_enviar(&mut self) -> Option<Vec<u8>> {
+        tomar_pedido().map(|opciones| trama(T_PEDIDO, opciones.as_bytes()))
+    }
+}
+
+impl Drop for Espera {
+    fn drop(&mut self) {
+        ATENTOS.fetch_sub(1, Ordering::SeqCst);
+        despertar();
+    }
+}
+
 /// Quien recibe por el puerto lo que manda el computador: junta los bytes en mensajes y los
 /// reparte. Cuando se suelta (el computador cerró, o se desenchufó), la transmisión termina.
 pub struct Receptor {
@@ -410,6 +508,8 @@ pub struct SegundaPantalla {
     ignorados: Vec<u64>,
     /// La marca de la última imagen que se avisó como mostrada.
     avisada: i64,
+    /// Cuándo se pidió desde la app (para decir qué está pasando con el pedido).
+    pidio: Option<std::time::Instant>,
 }
 
 impl SegundaPantalla {
@@ -440,6 +540,7 @@ impl SegundaPantalla {
         std::thread::Builder::new().name("segunda-pantalla".into()).spawn(move || decodificar(para_el_hilo, fabrica)).map_err(|e| format!("no se pudo lanzar el hilo que decodifica: {e}"))?;
         registrar(&format!("segunda pantalla: un computador empieza a transmitir ({}×{})", enlace.ancho, enlace.alto));
         self.enlace = Some(enlace);
+        self.pidio = None;
         self.letrero_hasta = ahora + 5.0;
         self.dedos.clear();
         self.ignorados.clear();
@@ -579,6 +680,106 @@ fn letrero(donde: Rect) -> Rect {
 }
 
 impl OsApp {
+    /// La persona pide que la tablet sea la pantalla de un computador (abrió la app, o tocó
+    /// «Conectar»). Vale si hay puerto por donde pedirlo.
+    pub fn segunda_pedir(&mut self) {
+        if !self.puerto.disponible || self.puerto.permiso == crate::plataforma::PermisoUsb::Cerrado || self.segunda.activa() {
+            return;
+        }
+        let tamano = if self.settings.pantalla_nitida { "1920x1200" } else { "1280x800" };
+        let lado = if self.settings.pantalla_a_la_izquierda { "izquierda" } else { "derecha" };
+        pedir(&format!("tamano={tamano} lado={lado}"));
+        self.segunda.pidio = Some(std::time::Instant::now());
+    }
+
+    /// La app «Segunda pantalla»: lo que pasa con el pedido, y cómo se quiere la pantalla.
+    pub fn app_segunda(&mut self, ui: &mut egui::Ui, content: Rect, pal: crate::Palette) {
+        use crate::apps::{card, heading};
+        use crate::plataforma::PermisoUsb;
+        use egui::RichText;
+        let esperando = self.segunda.pidio.is_some_and(|d| d.elapsed() < VIGENCIA_DEL_PEDIDO) && pedido_pendiente();
+        let vencido = self.segunda.pidio.is_some() && !esperando;
+        let atentos = atentos();
+        // Qué decir, y si es un problema.
+        let (estado, mal): (String, bool) = if !self.puerto.disponible {
+            ("Esto funciona con Óxido OS como sistema de la tablet y el cable USB puesto. Aquí no hay un puerto por donde hablarle a un computador.".into(), true)
+        } else if self.puerto.permiso == PermisoUsb::Cerrado {
+            ("El puerto de diagnóstico está cerrado, y es por ahí que la tablet le habla al computador. Se abre en Ajustes › Conexiones.".into(), true)
+        } else if let Some(e) = error_del_pc() {
+            (format!("El computador contestó que no pudo: {e}"), true)
+        } else if esperando && atentos > 0 {
+            ("Avisándole al computador…".into(), false)
+        } else if esperando {
+            ("Buscando un computador que esté atento…".into(), false)
+        } else if atentos == 0 {
+            ("Ningún computador está atento. Conecta el cable USB y deja corriendo en el computador el programa que atiende a la tablet (más abajo dice cómo).".into(), vencido)
+        } else if vencido {
+            ("El computador no contestó a tiempo. Toca «Conectar» para pedirlo de nuevo.".into(), true)
+        } else {
+            ("Hay un computador atento. Toca «Conectar» y la tablet pasa a ser una pantalla suya.".into(), false)
+        };
+        if esperando {
+            ui.ctx().request_repaint_after(Duration::from_millis(200));
+        }
+        let mut conectar = false;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(content.shrink2(vec2(28.0, 18.0))), |ui| {
+            egui::ScrollArea::vertical().id_salt("segunda_app").show(ui, |ui| {
+                heading(ui, pal, "Segunda pantalla");
+                ui.label(RichText::new("La tablet como otro monitor de un computador con Linux, por el cable USB. Se le arrastran ventanas como a cualquier pantalla y los toques mueven su puntero.").size(14.0).color(pal.sub));
+                ui.add_space(4.0);
+                card(ui, pal, |ui| {
+                    ui.label(RichText::new(estado).size(15.0).color(if mal { Color32::from_rgb(235, 120, 90) } else { pal.text }));
+                    ui.add_space(6.0);
+                    let puede = self.puerto.disponible && self.puerto.permiso != PermisoUsb::Cerrado && !esperando;
+                    let texto = RichText::new(if esperando { "Conectando…" } else { "Conectar" }).size(16.0).color(Color32::WHITE);
+                    if ui.add_enabled(puede, egui::Button::new(texto).fill(pal.accent).min_size(vec2(160.0, 40.0))).clicked() {
+                        conectar = true;
+                    }
+                });
+                let s = &mut self.settings;
+                card(ui, pal, |ui| {
+                    ui.label(RichText::new("Tamaño").size(16.0).color(pal.text));
+                    ui.label(RichText::new("Cómoda: letras y ventanas de un tamaño parecido al de un notebook. Nítida: un punto del computador por cada punto de la tablet; todo se ve más chico.").size(13.0).color(pal.sub));
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        for (nitida, letrero) in [(false, "Cómoda · 1280×800"), (true, "Nítida · 1920×1200")] {
+                            let elegido = s.pantalla_nitida == nitida;
+                            let texto = RichText::new(letrero).size(15.0).color(if elegido { Color32::WHITE } else { pal.text });
+                            if ui.add(egui::Button::new(texto).fill(if elegido { pal.accent } else { pal.panel2 })).clicked() {
+                                s.pantalla_nitida = nitida;
+                            }
+                        }
+                    });
+                });
+                card(ui, pal, |ui| {
+                    ui.label(RichText::new("Dónde queda la tablet").size(16.0).color(pal.text));
+                    ui.label(RichText::new("Respecto de la pantalla principal del computador: hacia ese lado se sale el puntero para llegar a la tablet.").size(13.0).color(pal.sub));
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        for (izquierda, letrero) in [(true, "A la izquierda"), (false, "A la derecha")] {
+                            let elegido = s.pantalla_a_la_izquierda == izquierda;
+                            let texto = RichText::new(letrero).size(15.0).color(if elegido { Color32::WHITE } else { pal.text });
+                            if ui.add(egui::Button::new(texto).fill(if elegido { pal.accent } else { pal.panel2 })).clicked() {
+                                s.pantalla_a_la_izquierda = izquierda;
+                            }
+                        }
+                    });
+                });
+                card(ui, pal, |ui| {
+                    ui.label(RichText::new("En el computador").size(16.0).color(pal.text));
+                    ui.label(
+                        RichText::new("Tiene que estar corriendo el programa que atiende a la tablet, que viene con el código de Óxido OS:\n\n    scripts/segunda_pantalla.py --esperar\n\nPara que parta solo cada vez que se inicia sesión:\n\n    scripts/segunda_pantalla.py --instalar\n\nPara volver de la pantalla del computador a Óxido OS, se toca con tres dedos.")
+                            .size(13.0)
+                            .color(pal.sub),
+                    );
+                });
+            });
+        });
+        if conectar {
+            self.segunda_pedir();
+        }
+    }
+
     /// Lo de la segunda pantalla en cada fotograma: mostrarla si hay una transmisión, y
     /// cerrarla si terminó o si el equipo se bloqueó.
     pub(crate) fn segunda_al_dia(&mut self, ctx: &egui::Context, todo: Rect, ahora: f64) {

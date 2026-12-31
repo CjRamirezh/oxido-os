@@ -215,6 +215,8 @@ pub enum AppId {
     Music,
     Video,
     Photos,
+    /// La tablet como otro monitor de un computador (`segunda.rs`).
+    Second,
     Store,
 }
 
@@ -240,6 +242,7 @@ impl AppId {
         AppId::Music,
         AppId::Video,
         AppId::Photos,
+        AppId::Second,
         AppId::Store,
     ];
 
@@ -261,6 +264,7 @@ impl AppId {
             AppId::Music => "musica",
             AppId::Video => "videos",
             AppId::Photos => "fotos",
+            AppId::Second => "segunda",
             AppId::Store => "apps",
         }
     }
@@ -282,6 +286,7 @@ impl AppId {
             AppId::Music => "Música",
             AppId::Video => "Videos",
             AppId::Photos => "Fotos",
+            AppId::Second => "Segunda pantalla",
             AppId::Store => "Gestor de apps",
         }
     }
@@ -303,6 +308,7 @@ impl AppId {
             AppId::Music => (Color32::from_rgb(255, 110, 140), Color32::from_rgb(120, 50, 200)),
             AppId::Video => (Color32::from_rgb(235, 70, 80), Color32::from_rgb(110, 24, 60)),
             AppId::Photos => (Color32::from_rgb(250, 190, 60), Color32::from_rgb(210, 90, 40)),
+            AppId::Second => (Color32::from_rgb(40, 190, 170), Color32::from_rgb(16, 110, 120)),
             AppId::Store => (Color32::from_rgb(70, 200, 220), Color32::from_rgb(30, 120, 190)),
         }
     }
@@ -331,6 +337,7 @@ impl AppId {
             "musica" | "música" | "reproductor" | "music" => AppId::Music,
             "videos" | "video" | "peliculas" | "movies" => AppId::Video,
             "fotos" | "foto" | "imagenes" | "galeria" | "photos" => AppId::Photos,
+            "segunda" | "segundapantalla" | "pantalla" | "monitorexterno" | "secondscreen" | "display" => AppId::Second,
             "apps" | "gestor" | "gestordeapps" | "tienda" | "store" => AppId::Store,
             _ => return None,
         })
@@ -372,6 +379,10 @@ pub struct Settings {
     pub doble_toque: bool,
     /// Con el Wi-Fi conectado, el sistema le pregunta la hora a un servidor público y corrige el reloj.
     pub hora_por_red: bool,
+    /// Como segunda pantalla de un computador: un punto del computador por cada punto de la
+    /// tablet (1920×1200), y a qué lado de su pantalla principal queda.
+    pub pantalla_nitida: bool,
+    pub pantalla_a_la_izquierda: bool,
     pub page: usize,
 }
 
@@ -574,6 +585,8 @@ impl OsApp {
                 apagar_tras: 5,
                 doble_toque: true,
                 hora_por_red: true,
+                pantalla_nitida: false,
+                pantalla_a_la_izquierda: false,
                 brightness: 0.85,
                 wallpaper: 0,
                 icon_size: 76.0,
@@ -628,6 +641,10 @@ impl OsApp {
         self.quick_panel = false;
         if id == AppId::Terminal {
             self.term_focus = true;
+        }
+        // Abrir «Segunda pantalla» es pedirla: se le avisa al computador de inmediato.
+        if id == AppId::Second {
+            self.segunda_pedir();
         }
     }
 
@@ -1078,6 +1095,14 @@ fn draw_symbol(p: &egui::Painter, rect: Rect, id: AppId) {
             p.rect_stroke(marco, s * 0.06, st, StrokeKind::Middle);
             p.circle_filled(marco.left_top() + vec2(s * 0.17, s * 0.15), s * 0.055, w);
             p.add(Shape::convex_polygon(vec![marco.left_bottom() + vec2(s * 0.08, -s * 0.06), marco.left_bottom() + vec2(s * 0.3, -s * 0.27), marco.left_bottom() + vec2(s * 0.52, -s * 0.06)], w, Stroke::NONE));
+        }
+        AppId::Second => {
+            // Un monitor con su pie y, delante, una tablet.
+            let monitor = Rect::from_center_size(c + vec2(-s * 0.06, -s * 0.07), vec2(s * 0.5, s * 0.34));
+            p.rect_stroke(monitor, s * 0.05, st, StrokeKind::Middle);
+            p.line_segment([pos2(monitor.center().x, monitor.bottom()), pos2(monitor.center().x, monitor.bottom() + s * 0.1)], st);
+            p.line_segment([pos2(monitor.center().x - s * 0.12, monitor.bottom() + s * 0.11), pos2(monitor.center().x + s * 0.12, monitor.bottom() + s * 0.11)], st);
+            p.rect_filled(Rect::from_center_size(c + vec2(s * 0.17, s * 0.1), vec2(s * 0.34, s * 0.25)), s * 0.045, w);
         }
         AppId::Video => {
             // Una pantalla con el triángulo de «reproducir».
@@ -1741,6 +1766,7 @@ impl OsApp {
                 AppId::Music => self.app_music(ui, content, pal),
                 AppId::Video => self.app_video(ui, content, pal),
                 AppId::Photos => self.app_fotos(ui, content, pal),
+                AppId::Second => self.app_segunda(ui, content, pal),
                 AppId::Store => self.app_store(ui, content, pal),
             }
         });

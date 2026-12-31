@@ -14,7 +14,7 @@ corre de cinco maneras:
 | Tablet, como su sistema | Lo que el kernel arranca al encender; Android ya no está | `scripts/sistema.sh` |
 
 Las apps (Ajustes, Notas, Terminal, Dibujo, Calculadora, Archivos, Monitor, Guía tablet,
-Música, Videos, Fotos, Gestor de apps y, si está su código, las de ArtCraft: PDFCraft, GridCraft,
+Música, Videos, Fotos, Segunda pantalla, Gestor de apps y, si está su código, las de ArtCraft: PDFCraft, GridCraft,
 WordCraft y DeckCraft) son las mismas en los cinco casos.
 
 Sin Android el sistema hace él mismo lo que normalmente hace Android: pone los píxeles, lee el
@@ -66,7 +66,10 @@ Comprobado en la tablet real (SM-T510; el 25-12-2026 con LineageOS 21 de 32 bits
   termina de comprimir una imagen y la tablet avisa que la mostró; a 1920×1200, 58 por segundo
   con 50 milésimas. Un toque en la tablet deja el puntero del computador en el punto justo
   (probado en tres puntos), la imagen se acomoda si la tablet se gira, y al dormir la tablet o
-  tocar «Salir» el computador quita la pantalla. Medido por el puerto de diagnóstico y visto en
+  tocar «Salir» el computador quita la pantalla. Se puede empezar desde el computador o desde
+  la tablet: con el programa del computador atento, tocar el icono «Segunda pantalla» la deja
+  transmitiendo en un par de segundos, con el tamaño y el lado elegidos en la app, y si el
+  computador no puede, la app dice por qué. Medido por el puerto de diagnóstico y visto en
   capturas; falta lo que solo dice una persona. Ver «La segunda pantalla».
 - **Las apps de ArtCraft** (29-12-2026): con GridCraft, WordCraft y DeckCraft además de PDFCraft,
   el sistema arranca igual (primer fotograma a los 1,9 segundos de partir el kernel) y cada app
@@ -186,7 +189,10 @@ No comprobado:
   desplazar con dos dedos y el botón derecho solo están probados en el computador, con un
   servidor X de mentira, y el gesto de tres dedos, en las pruebas del sistema), otro computador
   que no sea el de desarrollo (uno solo: tarjeta Intel, Cinnamon sobre X11), varias horas
-  seguidas, y video o juegos en esa pantalla. Con Wayland no funciona.
+  seguidas, y video o juegos en esa pantalla. Con Wayland no funciona. Del programa atento:
+  que parta solo al iniciar sesión (`--instalar` escribe el archivo; no se ha cerrado y abierto
+  una sesión para verlo), y qué pasa al desenchufar y volver a enchufar la tablet con él corriendo
+(reiniciar la tablet sí se probó: se vuelve a conectar solo).
 - **Del reproductor de video**: nadie lo ha mirado todavía en la pantalla de la tablet. Lo que
   hay son cuentas y capturas (ver «El video»): falta que una persona diga si se ve derecho y
   parejo, si los controles quedan bien encima y si el sonido va junto con la imagen (para eso
@@ -1054,8 +1060,28 @@ el redondeo al pasar a colores (48 dB). Del de 1080p solo se contaron los cuadro
 
 ## La segunda pantalla: la tablet como otro monitor
 
-Con la tablet conectada por el cable USB y el puerto de diagnóstico abierto, en un computador
-con Linux:
+Con la tablet conectada por el cable USB y el puerto de diagnóstico abierto, hay dos maneras de
+empezar.
+
+**Desde la tablet**, tocando el icono **Segunda pantalla**. Para eso el computador tiene que
+tener corriendo el programa que la atiende:
+
+```sh
+scripts/segunda_pantalla.py --esperar      # se queda atento al pedido de la tablet
+scripts/segunda_pantalla.py --instalar     # eso mismo, solo, en cada inicio de sesión (y desde ahora)
+scripts/segunda_pantalla.py --desinstalar  # lo quita y lo detiene
+```
+
+Con el programa atento, abrir la app es pedir: en un par de segundos la tablet pasa a ser una
+pantalla del computador. La app deja elegir el tamaño (cómoda, 1280×800, o nítida, 1920×1200)
+y a qué lado de la pantalla principal queda la tablet, y lo recuerda. Si no hay ningún
+computador atento, o si el computador no pudo (no tiene una salida de video libre, por
+ejemplo), la app lo dice. Al salir se vuelve a la app, y «Conectar» lo pide de nuevo. Un
+pedido vale 15 segundos: si en ese rato nadie lo toma, se olvida. El programa atento sigue ahí
+si la tablet se desenchufa o se reinicia, y no deja que haya dos a la vez. `--instalar` deja un
+archivo en la carpeta de inicio automático del escritorio (`~/.config/autostart`); no toca nada más.
+
+**Desde el computador**, sin nada instalado:
 
 ```sh
 scripts/segunda_pantalla.py                  # 1280×800, a la derecha de la pantalla principal
@@ -1118,6 +1144,10 @@ servidor de `adb` para abrir en la tablet un servicio propio, `pantalla:<ancho>x
 toques los convierte en puntero con XTEST. Si la tablet va atrasada, deja de sacarle imágenes a
 `ffmpeg` (nunca hay más de tres en camino): salen menos por segundo, pero lo que se ve no es viejo.
 
+El programa atento abre otro servicio, `pantalla:espera`, por el que solo viaja el pedido de la
+tablet (y de vuelta, si algo salió mal, el motivo). No pasa por el bucle del sistema ni cuenta
+como uso: tenerlo atento no impide que la tablet se duerma.
+
 En la tablet, `src/segunda.rs` y un agregado al protocolo del puerto (`adb.rs`): hasta ahora
 cada canal era una orden con su respuesta; este queda abierto, con datos en los dos sentidos.
 La tablet le habla al computador cuando este le da la ocasión (por eso, sin video, el programa
@@ -1136,8 +1166,9 @@ Dos cosas del chip de video que costó saber, las dos leídas en el código de s
   (El reproductor de video esperaba igual; como decodifica por adelantado, no se notaba.)
 
 Probar sin la tablet: `cargo test --lib segunda` (el protocolo, el hilo con un decodificador de
-mentira, la imagen en pantalla y los toques) y `scripts/segunda_pantalla.py autoprueba` (el
-lector de lo que escribe `ffmpeg` y los gestos del puntero).
+mentira, la imagen en pantalla, los toques y el pedido desde la app) y
+`scripts/segunda_pantalla.py autoprueba` (el lector de lo que escribe `ffmpeg`, los gestos del
+puntero y cómo se lee el pedido).
 
 Sin hacer: que funcione por Wi-Fi, que el teclado en pantalla de la tablet escriba en el
 computador, toques de verdad en el computador (hoy son puntero: no hay pellizco para agrandar),

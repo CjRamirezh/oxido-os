@@ -64,6 +64,9 @@ pub struct Ajustes {
     pub doble_toque: bool,
     /// Poner la hora por la red.
     pub hora_por_red: bool,
+    /// Como segunda pantalla de un computador: a 1920×1200, y a la izquierda de su pantalla.
+    pub pantalla_nitida: bool,
+    pub pantalla_a_la_izquierda: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
@@ -98,6 +101,8 @@ impl Default for Ajustes {
             apagar_tras: 5,
             doble_toque: true,
             hora_por_red: true,
+            pantalla_nitida: false,
+            pantalla_a_la_izquierda: false,
         }
     }
 }
@@ -159,6 +164,8 @@ impl OsApp {
                 apagar_tras: s.apagar_tras,
                 doble_toque: s.doble_toque,
                 hora_por_red: s.hora_por_red,
+                pantalla_nitida: s.pantalla_nitida,
+                pantalla_a_la_izquierda: s.pantalla_a_la_izquierda,
                 brillo: s.brightness,
                 fondo: s.wallpaper,
                 tamano_iconos: s.icon_size,
@@ -202,6 +209,8 @@ impl OsApp {
             apagar_tras: if crate::APAGAR_TRAS.contains(&a.apagar_tras) { a.apagar_tras } else { 5 },
             doble_toque: a.doble_toque,
             hora_por_red: a.hora_por_red,
+            pantalla_nitida: a.pantalla_nitida,
+            pantalla_a_la_izquierda: a.pantalla_a_la_izquierda,
             brightness: if a.brillo.is_finite() { a.brillo.clamp(0.15, 1.0) } else { 0.85 },
             wallpaper: a.fondo % crate::WALLPAPERS.len(),
             icon_size: if a.tamano_iconos.is_finite() { a.tamano_iconos.clamp(56.0, 110.0) } else { 76.0 },

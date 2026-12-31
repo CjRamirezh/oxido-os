@@ -319,6 +319,11 @@ impl Atencion for Portero<'_> {
     fn abrir_corriente(&mut self, nombre: &str) -> Option<Box<dyn adb::Corriente>> {
         // La segunda pantalla: el PC manda la imagen de una pantalla suya y recibe los toques.
         // Con el equipo bloqueado con PIN no se abre: mostraría algo sin que nadie haya entrado.
+        // Antes de eso, el programa del computador puede quedarse esperando a que en la tablet
+        // abran la app «Segunda pantalla»: por ese canal solo viaja el pedido.
+        if nombre == crate::segunda::SERVICIO_DE_ESPERA {
+            return Some(Box::new(DeEspera(crate::segunda::Espera::nueva())));
+        }
         let (ancho, alto) = crate::segunda::medidas_del_servicio(nombre)?;
         if self.hilo.compartido.con_pin.load(Ordering::SeqCst) {
             return None;
@@ -334,6 +339,19 @@ impl Atencion for Portero<'_> {
             return None;
         }
         Some(Box::new(DePantalla(crate::segunda::Receptor::nuevo(enlace))))
+    }
+}
+
+/// El canal por el que un computador espera el pedido de la tablet.
+struct DeEspera(crate::segunda::Espera);
+
+impl adb::Corriente for DeEspera {
+    fn recibir(&mut self, datos: &[u8]) -> bool {
+        self.0.recibir(datos)
+    }
+
+    fn por_enviar(&mut self, _max: usize) -> Option<Vec<u8>> {
+        self.0.por_enviar()
     }
 }
 

@@ -14,6 +14,13 @@ dedos desplazan, y un toque corto con dos dedos es el botón derecho.
 Se termina con Ctrl+C aquí, o en la tablet (tres dedos y «Salir»). Al terminar, la pantalla
 agregada se quita y las ventanas vuelven a la principal.
 
+Para empezar desde la tablet, tocando su app «Segunda pantalla», este programa tiene que estar
+atento en el computador:
+
+    scripts/segunda_pantalla.py --esperar       # se queda esperando el pedido de la tablet
+    scripts/segunda_pantalla.py --instalar      # eso mismo, solo, en cada inicio de sesión
+    scripts/segunda_pantalla.py --desinstalar
+
 Necesita: una sesión X11 (no Wayland), `xrandr`, `ffmpeg` con libx264, `adb` con la tablet a
 la vista (`adb devices`) y, para los toques, python3-xlib. La forma de lo que viaja está
 descrita en `src/segunda.rs`.
@@ -163,8 +170,8 @@ def buscar_tablet(pedida=None):
     return propios[0]
 
 
-def abrir_canal(serie, ancho, alto):
-    """Abre con la tablet el canal de la segunda pantalla, a través del servidor de adb."""
+def abrir_servicio(serie, servicio):
+    """Abre con la tablet un servicio del puerto de diagnóstico, a través del servidor de adb."""
     s = socket.create_connection(("127.0.0.1", 5037))
     s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 
@@ -176,14 +183,23 @@ def abrir_canal(serie, ancho, alto):
             motivo = leer_justo(s, largo).decode(errors="replace") if largo else "sin respuesta"
             raise RuntimeError(f"adb no aceptó «{texto}»: {motivo}")
 
-    pedir(f"host:transport:{serie}")
     try:
-        pedir(f"pantalla:{ancho}x{alto}")
+        pedir(f"host:transport:{serie}")
+        pedir(servicio)
+    except Exception:
+        s.close()
+        raise
+    return s
+
+
+def abrir_canal(serie, ancho, alto):
+    """Abre con la tablet el canal de la segunda pantalla."""
+    try:
+        return abrir_servicio(serie, f"pantalla:{ancho}x{alto}")
     except RuntimeError:
         raise RuntimeError(
             "la tablet no abrió la segunda pantalla: puede estar bloqueada con PIN, o tener un Óxido OS anterior a esta función"
         ) from None
-    return s
 
 
 def leer_justo(s, n):
@@ -525,42 +541,11 @@ class Transmision:
             self.terminar(f"se cortó la conexión con la tablet ({e})")
 
 
-def principal():
-    p = argparse.ArgumentParser(description="La tablet con Óxido OS como otro monitor de este computador, por USB.")
-    p.add_argument("--tamano", default="1280x800", help="medidas de la pantalla nueva (1280x800)")
-    p.add_argument("--nitida", action="store_true", help="1920x1200: un punto del PC por cada punto de la tablet")
-    p.add_argument("--lado", default="derecha", choices=list(PantallaAgregada.LADOS), help="dónde queda respecto de la pantalla principal")
-    p.add_argument("--salida", help="la salida de video donde poner la pantalla nueva (por omisión, la primera libre)")
-    p.add_argument("--espejo", action="store_true", help="no agregar una pantalla: repetir la principal")
-    p.add_argument("--cuadros", type=int, default=60, help="imágenes por segundo (60)")
-    p.add_argument("--megabits", type=int, default=16, help="tope de datos por segundo, con x264 (16)")
-    p.add_argument("--codificador", default="auto", choices=["auto", "x264", "vaapi"],
-                   help="con qué se comprime: vaapi (la tarjeta de video: gasta la mitad de procesador), x264 (el procesador) o auto (vaapi si funciona)")
-    p.add_argument("--equipo", help="el nombre de la tablet en `adb devices` (por omisión, la que empiece con oxido-)")
-    p.add_argument("--sin-toques", action="store_true", help="los toques en la tablet no mueven el puntero")
-    p.add_argument("--medir", action="store_true", help="decir cada segundo cuántas imágenes van y con qué atraso")
-    p.add_argument("--segundos", type=float, help="terminar solo después de este tiempo (para pruebas)")
-    p.add_argument("--quitar", action="store_true", help="solo quitar la pantalla agregada, si quedó puesta de una vez anterior")
-    o = p.parse_args()
-    if o.quitar:
-        quitar_las_que_quedaron()
-        return 0
-
-    if os.environ.get("XDG_SESSION_TYPE") == "wayland" or not os.environ.get("DISPLAY"):
-        sys.exit("segunda pantalla: hace falta una sesión X11 (con Wayland todavía no funciona)")
-    for programa in ("xrandr", "cvt", "ffmpeg", "adb"):
-        if not shutil.which(programa):
-            sys.exit(f"segunda pantalla: falta el programa «{programa}»")
-    try:
-        ancho, alto = (1920, 1200) if o.nitida else (int(v) for v in o.tamano.lower().split("x"))
-    except ValueError:
-        sys.exit("segunda pantalla: --tamano se escribe como 1280x800")
-    # El compresor pide medidas pares.
-    ancho, alto = ancho & ~1, alto & ~1
-
+def transmitir(o, ancho, alto, lado):
+    """Una transmisión entera: pone la pantalla, transmite hasta que alguien termine y la quita.
+    Devuelve None si alcanzó a empezar, o el motivo por el que no se pudo."""
     agregada = ffmpeg = canal = puntero = None
-    codigo = 0
-    signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
+    motivo = None
     try:
         serie = buscar_tablet(o.equipo)
         if o.espejo:
@@ -569,7 +554,7 @@ def principal():
             escala = min(ancho / geo[0], alto / geo[1])
             ancho, alto = int(geo[0] * escala) & ~1, int(geo[1] * escala) & ~1
         else:
-            agregada = PantallaAgregada(ancho, alto, o.lado, o.salida)
+            agregada = PantallaAgregada(ancho, alto, lado, o.salida)
             geo = agregada.geometria
         if not o.sin_toques:
             try:
@@ -593,17 +578,16 @@ def principal():
         t = Transmision(canal, puntero, o.medir)
         for trabajo in (lambda: t.enviar_video(ffmpeg), t.pasos, t.recibir):
             threading.Thread(target=trabajo, daemon=True).start()
-        decir(f"transmitiendo a {serie} ({ancho}×{alto}, {o.cuadros} imágenes por segundo, comprimidas con {codificador}). Ctrl+C para terminar.")
+        decir(f"transmitiendo a {serie} ({ancho}×{alto}, {o.cuadros} imágenes por segundo, comprimidas con {codificador}).")
         t.fin.wait(o.segundos)
         decir(t.motivo or "tiempo cumplido")
         t.terminar("fin")
-    except KeyboardInterrupt:
-        decir("terminado aquí")
     except (RuntimeError, OSError) as e:
         decir(e)
-        codigo = 1
+        motivo = str(e)
     finally:
-        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        # Lo que sigue deja el escritorio como estaba: que un Ctrl+C no lo corte a medias.
+        anterior = signal.signal(signal.SIGINT, signal.SIG_IGN)
         if puntero:
             puntero.soltar()
         if ffmpeg:
@@ -622,7 +606,189 @@ def principal():
         if agregada:
             agregada.quitar()
             decir("pantalla quitada")
-    return codigo
+        signal.signal(signal.SIGINT, anterior)
+    return motivo
+
+
+# ---------- Atento a la tablet: la transmisión empieza cuando allá abren la app ----------
+
+
+def medidas(texto):
+    """«1280x800» → (1280, 800), con medidas pares; None si no se entiende o no son razonables."""
+    try:
+        ancho, alto = (int(v) for v in texto.lower().split("x"))
+    except (ValueError, AttributeError):
+        return None
+    if not (64 <= ancho <= 4096 and 64 <= alto <= 4096):
+        return None
+    return ancho & ~1, alto & ~1
+
+
+def leer_pedido(texto, o):
+    """Lo que pide la tablet (`tamano=1280x800 lado=derecha`), completado con lo de la línea de órdenes."""
+    opciones = dict(par.split("=", 1) for par in texto.split() if "=" in par)
+    ancho, alto = medidas(opciones.get("tamano")) or medidas("1920x1200" if o.nitida else o.tamano) or (1280, 800)
+    lado = opciones.get("lado") if opciones.get("lado") in PantallaAgregada.LADOS else o.lado
+    return ancho, alto, lado
+
+
+def archivo_de_turno():
+    return os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "oxido-segunda-pantalla.turno")
+
+
+def atender(o):
+    """Se queda esperando a que en la tablet abran la app «Segunda pantalla», y entonces transmite.
+    Vuelve a esperar cuando la transmisión termina. Sigue ahí si la tablet se desenchufa o se reinicia."""
+    # Uno solo a la vez: dos se pelearían por la misma salida de video.
+    turno = open(archivo_de_turno(), "a+")
+    try:
+        fcntl.flock(turno, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        decir("ya hay un programa atento a la tablet en esta sesión")
+        return 0
+    turno.seek(0)
+    turno.truncate()
+    turno.write(str(os.getpid()))
+    turno.flush()
+    decir("atento: cuando en la tablet abran «Segunda pantalla», empieza la transmisión. Ctrl+C para terminar.")
+    error = avisado = None
+    while True:
+        try:
+            serie = buscar_tablet(o.equipo)
+            canal = abrir_servicio(serie, "pantalla:espera")
+        except (RuntimeError, OSError) as e:
+            if str(e) != avisado:
+                avisado = str(e)
+                decir(f"esperando a la tablet ({e})")
+            time.sleep(3)
+            continue
+        avisado = None
+        decir(f"{serie}: a la espera de que pidan la pantalla")
+        pedido, a_medias = None, b""
+        try:
+            if error:
+                # Lo que salió mal la vez anterior: la app de la tablet lo muestra.
+                canal.sendall(trama(b"E", error.encode()[:300]))
+                error = None
+            while pedido is None:
+                canal.sendall(trama(b"P"))  # la ocasión de la tablet para hablar
+                listo, _, _ = select.select([canal], [], [], 0.25)
+                if not listo:
+                    continue
+                trozo = canal.recv(4096)
+                if not trozo:
+                    raise ConnectionError("la tablet cerró el canal")
+                a_medias += trozo
+                while len(a_medias) >= 5:
+                    largo = struct.unpack_from("<I", a_medias, 1)[0]
+                    if len(a_medias) < 5 + largo:
+                        break
+                    tipo, cuerpo, a_medias = a_medias[:1], a_medias[5:5 + largo], a_medias[5 + largo:]
+                    if tipo == b"Q":
+                        pedido = cuerpo.decode(errors="replace")
+        except OSError:
+            canal.close()
+            time.sleep(1)
+            continue
+        canal.close()
+        ancho, alto, lado = leer_pedido(pedido, o)
+        decir(f"la tablet pide ser pantalla: {ancho}×{alto}, {lado} de la principal")
+        error = transmitir(o, ancho, alto, lado)
+
+
+def archivo_de_inicio():
+    carpeta = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(carpeta, "autostart", "oxido-segunda-pantalla.desktop")
+
+
+def instalar():
+    """Deja el programa atento en cada inicio de sesión, y lo echa a andar ahora."""
+    programa = os.path.abspath(__file__)
+    archivo = archivo_de_inicio()
+    os.makedirs(os.path.dirname(archivo), exist_ok=True)
+    with open(archivo, "w") as f:
+        f.write(
+            "[Desktop Entry]\n"
+            "Type=Application\n"
+            "Name=Óxido OS: segunda pantalla\n"
+            "Comment=Atiende a la tablet con Óxido OS cuando pide ser otro monitor de este computador\n"
+            f'Exec=python3 "{programa}" --esperar\n'
+            "Terminal=false\n"
+            "NoDisplay=true\n"
+            "X-GNOME-Autostart-enabled=true\n"
+        )
+    decir(f"instalado: parte solo en cada inicio de sesión ({archivo})")
+    subprocess.Popen([sys.executable, programa, "--esperar"], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    decir("y quedó corriendo desde ahora. En la tablet: abrir la app «Segunda pantalla».")
+    return 0
+
+
+def desinstalar():
+    """Quita el inicio automático y detiene el programa atento, si está corriendo."""
+    try:
+        os.remove(archivo_de_inicio())
+        decir("ya no parte solo al iniciar sesión")
+    except FileNotFoundError:
+        decir("no estaba instalado")
+    try:
+        with open(archivo_de_turno()) as f:
+            pid = int(f.read().strip())
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            es_este = b"segunda_pantalla" in f.read()
+        if es_este:
+            os.kill(pid, signal.SIGTERM)
+            decir("detenido el que estaba corriendo")
+    except (OSError, ValueError):
+        pass
+    return 0
+
+
+def principal():
+    p = argparse.ArgumentParser(description="La tablet con Óxido OS como otro monitor de este computador, por USB.")
+    p.add_argument("--tamano", default="1280x800", help="medidas de la pantalla nueva (1280x800)")
+    p.add_argument("--nitida", action="store_true", help="1920x1200: un punto del PC por cada punto de la tablet")
+    p.add_argument("--lado", default="derecha", choices=list(PantallaAgregada.LADOS), help="dónde queda respecto de la pantalla principal")
+    p.add_argument("--salida", help="la salida de video donde poner la pantalla nueva (por omisión, la primera libre)")
+    p.add_argument("--espejo", action="store_true", help="no agregar una pantalla: repetir la principal")
+    p.add_argument("--cuadros", type=int, default=60, help="imágenes por segundo (60)")
+    p.add_argument("--megabits", type=int, default=16, help="tope de datos por segundo, con x264 (16)")
+    p.add_argument("--codificador", default="auto", choices=["auto", "x264", "vaapi"],
+                   help="con qué se comprime: vaapi (la tarjeta de video: gasta la mitad de procesador), x264 (el procesador) o auto (vaapi si funciona)")
+    p.add_argument("--equipo", help="el nombre de la tablet en `adb devices` (por omisión, la que empiece con oxido-)")
+    p.add_argument("--sin-toques", action="store_true", help="los toques en la tablet no mueven el puntero")
+    p.add_argument("--medir", action="store_true", help="decir cada segundo cuántas imágenes van y con qué atraso")
+    p.add_argument("--segundos", type=float, help="terminar solo después de este tiempo (para pruebas)")
+    p.add_argument("--quitar", action="store_true", help="solo quitar la pantalla agregada, si quedó puesta de una vez anterior")
+    p.add_argument("--esperar", action="store_true",
+                   help="quedarse atento: la transmisión empieza cuando en la tablet abren la app «Segunda pantalla» (el tamaño y el lado los dice la app)")
+    p.add_argument("--instalar", action="store_true", help="dejar --esperar corriendo en cada inicio de sesión, y desde ahora")
+    p.add_argument("--desinstalar", action="store_true", help="quitar lo que hizo --instalar")
+    o = p.parse_args()
+    if o.quitar:
+        quitar_las_que_quedaron()
+        return 0
+    if o.desinstalar:
+        return desinstalar()
+
+    if os.environ.get("XDG_SESSION_TYPE") == "wayland" or not os.environ.get("DISPLAY"):
+        sys.exit("segunda pantalla: hace falta una sesión X11 (con Wayland todavía no funciona)")
+    for programa in ("xrandr", "cvt", "ffmpeg", "adb"):
+        if not shutil.which(programa):
+            sys.exit(f"segunda pantalla: falta el programa «{programa}»")
+    if o.instalar:
+        return instalar()
+    tamano = medidas("1920x1200" if o.nitida else o.tamano)
+    if not tamano:
+        sys.exit("segunda pantalla: --tamano se escribe como 1280x800")
+    # Si lo terminan desde fuera (al cerrar la sesión, por ejemplo), igual quita la pantalla.
+    signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
+    try:
+        if o.esperar:
+            return atender(o)
+        return 1 if transmitir(o, tamano[0], tamano[1], o.lado) else 0
+    except KeyboardInterrupt:
+        decir("terminado aquí")
+        return 0
 
 
 # ---------- Autoprueba (sin tablet, sin pantalla): scripts/segunda_pantalla.py autoprueba ----------
@@ -714,6 +880,14 @@ def autoprueba():
     orden = orden_de_ffmpeg((1920, 1080, 0, 0), (1280, 720), 60, "x264", 16)
     assert "scale=1280:720" in orden and "1920x1080" in orden and orden[-1] == "pipe:1", orden
     assert "-vf" not in orden_de_ffmpeg((1280, 800, 1920, 0), (1280, 800), 60, "x264", 16)
+    # El pedido de la tablet: lo que dice vale; lo que no dice o dice mal, sale de la línea de órdenes.
+    class Opciones:
+        nitida, tamano, lado = False, "1280x800", "derecha"
+
+    assert leer_pedido("tamano=1920x1200 lado=izquierda", Opciones) == (1920, 1200, "izquierda")
+    assert leer_pedido("", Opciones) == (1280, 800, "derecha")
+    assert leer_pedido("tamano=99999x1 lado=adentro otra=cosa suelta", Opciones) == (1280, 800, "derecha")
+    assert medidas("1281x801") == (1280, 800) and medidas("axb") is None and medidas(None) is None
     print("segunda_pantalla.py: autoprueba bien")
     return 0
 
